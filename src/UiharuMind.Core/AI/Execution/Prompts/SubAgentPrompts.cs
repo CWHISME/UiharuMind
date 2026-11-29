@@ -56,7 +56,7 @@ public static class SubAgentPrompts
     /// <summary>
     /// 评审档（ADR 0112）的身份纪律。工具集与通用档相同（能不能改由权限档定），区别全在这里：
     /// </summary>
-    public const string ReviewDiscipline = "**对抗性评审**——目标是挑出问题，不是确认它做得对。看清现状，给出判断——你的活是评，不是改，发现问题写进结论里。";
+    public const string ReviewDiscipline = "**对抗性评审**——从整体出发考虑，目标是挑出问题，不是确认它做得对。看清现状，给出判断——你的活是评，不是改，发现问题写进结论里。";
     
     /// <summary>
     /// 协作段正文
