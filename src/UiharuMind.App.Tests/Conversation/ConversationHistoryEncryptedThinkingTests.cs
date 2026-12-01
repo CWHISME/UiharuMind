@@ -62,6 +62,30 @@ public class ConversationHistoryEncryptedThinkingTests
         Assert.True(card.IsContentUnavailable);
     }
 
+    /// <summary>
+    /// 补画必须幂等：同一条消息画两遍只能留下一张卡。占位卡也是条目，接来源时就该拿到身份
+    /// ——没有身份的话判重挡不住，每补一次就多一张「加密思考」卡。
+    /// </summary>
+    [Fact]
+    public void Replay_PlaceholderCard_IsDedupedOnRepeatedCatchUp()
+    {
+        ObservableCollection<ConversationItemBase> items = new();
+        ConversationHistoryRenderer renderer = Renderer(items);
+
+        ChatMessage reply = new(ChatRole.Assistant,
+        [
+            new TextReasoningContent(string.Empty) { ProtectedData = "BLOB" },
+            new TextContent("答"),
+        ]);
+        ChatMessageAnnotations.WriteThinkingUnavailable(reply, 790);
+        List<ChatMessage> history = [new(ChatRole.User, "开工"), reply];
+
+        renderer.AppendPersisted(history, 0, ownTurn: false, streaming: false);
+        renderer.AppendPersisted(history, 0, ownTurn: false, streaming: false);
+
+        Assert.Single(items.OfType<ThinkingItem>());
+    }
+
     private static ConversationHistoryRenderer Renderer(ObservableCollection<ConversationItemBase> items)
     {
         ConversationItemSink sink = new(items);

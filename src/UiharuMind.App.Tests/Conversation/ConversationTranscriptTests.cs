@@ -187,12 +187,12 @@ public class ConversationTranscriptTests
     }
 
     /// <summary>
-    /// 切会话复用转录器：Reset 必须清掉「上一段的身份键」，否则新会话的条目若带着同名键
-    /// （回放缓冲里不会，但界面集合重建后可能是任意对象），一次没画任何内容的重发
-    /// 会拿旧键当撤销依据，误删新会话的条目。
+    /// 切会话复用转录器：Reset 必须把「本段还开着」这个状态关掉，否则新会话的条目若带着
+    /// 同一个段键（界面集合重建后可能是任意对象），一次没画任何内容的重发会拿旧段键
+    /// 当撤销依据，误删新会话的条目。
     /// </summary>
     [Fact]
-    public void Reset_ClearsSegmentKey_SoRestartCannotDropNewSessionItems()
+    public void Reset_ClosesSegment_SoRestartCannotDropNewSessionItems()
     {
         var (transcript, items) = Create();
 
@@ -203,17 +203,33 @@ public class ConversationTranscriptTests
         transcript.Reset();
         items.Clear(); //调用方 ClearStreamState 会 DiscardAll，这里照做
 
-        // 新会话：渲染出若干条（直接塞进落点，模拟历史回放）。键沿用旧的——
-        // 撤销只认键，Reset 不把它清掉的话这批条目就会被当成上一发的半成品
-        // （用助手气泡：用户气泡本来就会被撤销跳过，测不出键清没清）
+        // 新会话：渲染出若干条（直接塞进落点，模拟历史回放）。段键沿用旧的——
+        // 撤销只认段键，Reset 不把「本段还开着」关掉的话，这批条目就会被当成这一发的半成品
+        // （用助手气泡：用户气泡本来就会被撤销跳过，测不出状态清没清）
         for (int i = 1; i <= 3; i++)
             items.Add(new TextConversationItem(false) { Message = $"新会话第 {i} 条", StreamSegmentKey = oldKey });
 
-        // 第一发还没画出任何内容就重发。若上一段的键没被 Reset 清掉，重发会去撤销
-        // 那一批（它们此刻属于新会话），把这三条当成上一发的半成品删掉。
+        // 第一发还没画出任何内容就重发。若本段没被 Reset 关掉，重发会去撤销
+        // 那一批（它们此刻属于新会话），把这三条当成这一发的半成品删掉。
         transcript.Apply(StreamRestartContent.Instance);
 
         Assert.Equal(3, items.Count); //新会话条目一条不少
+    }
+
+    /// <summary>
+    /// 重发只撤销<b>本段</b>。这一发一个字都没画就失败重发时，界面上属于它的是空的——
+    /// 上一段是上一发的产物（已经结束、多半已落盘），撤它等于把别人那一发的内容抹掉。
+    /// </summary>
+    [Fact]
+    public void RestartBeforeAnyContent_KeepsThePreviousCallsItems()
+    {
+        var (transcript, items) = Create();
+
+        transcript.Apply(new TextReasoningContent("上一发的思考")); //上一发画的，还没配对
+        transcript.Apply(ServiceCallStartedContent.Instance); //新的一发开始
+        transcript.Apply(StreamRestartContent.Instance); //这一发一个字没画就重发
+
+        Assert.Single(items); //上一发的卡留着
     }
 
     /// <summary>中途插话的用户气泡不属于这一发，重发不能把它一起摘掉</summary>

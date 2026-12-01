@@ -64,7 +64,6 @@ public sealed class ConversationTranscript : ITurnSink
     private TextConversationItem? _streamingText;
     private ThinkingItem? _streamingThinking;
     private bool _segmentOpen; //本段是否已开(第一条内容到达时开),决定收段时机与身份作用域
-    private string? _lastSegmentKey; //上一段(已收尾)的身份键,供断流重发时撤销——那时本段游标已清零
     private bool _segmentHadThinking; //本段已经有过带正文的思考卡(含已收尾的)
     private bool _offThreadReported; //跨线程写入只报一次,否则流式期间会刷屏
     private readonly ConversationItemOrdinals _ordinals = new(); //本段内按种类计数的序号
@@ -205,22 +204,15 @@ public sealed class ConversationTranscript : ITurnSink
     public void BeginMessageScope()
     {
         _segmentOpen = false;
-        _lastSegmentKey = null;
         _segmentHadThinking = false;
         BeginSegmentIdentity();
     }
 
     /// <summary>
-    /// 收段：把本段的身份键留给「下一发重发时撤销」，再清游标。
-    /// 新服务调用与「没有在流内容时的落盘边界」都会走到这里——断流重发常发生在边界之后。
-    /// 本段一条都没画过时不记：那时没有可撤销的对象，留着上一段的值反而会让
-    /// 「什么都没画就失败的重发」去删更早那一发（已提交、只是还没配对）。
+    /// 收段：清掉本段游标。重发只撤销<b>本段</b>画出来的东西，所以这里不保留任何
+    /// 「上一段」的位置或键——上一段属于上一发，而重发是同一发之内的重试。
     /// </summary>
-    private void CloseSegmentCursor()
-    {
-        _lastSegmentKey = _segmentOpen ? _segmentKey : null;
-        _segmentOpen = false;
-    }
+    private void CloseSegmentCursor() => _segmentOpen = false;
 
     /// <summary>这一发是否还有内容挂在界面上没收（正文气泡或思考卡）</summary>
     private bool HasContentInFlight => _streamingText != null || _streamingThinking != null;
@@ -533,9 +525,9 @@ public sealed class ConversationTranscript : ITurnSink
         _streamingThinking?.StopTiming(); //不摘掉跑表，泵会一直攥着一张已经不在集合里的卡
         _streamingThinking = null;
 
-        // 段还开着就撤当前段；已被边界/新调用收掉就撤上一段——断流重发常落在边界之后，
-        // 那时游标已经清零，只有上一段的键还记得这一发画了哪些条目
-        string? key = _segmentOpen ? _segmentKey : _lastSegmentKey;
+        // 只撤本段：本段还没画东西就什么都不撤——那时「这一发」在界面上是空的，
+        // 而上一段属于上一发（它已经结束、多半已落盘），重发无权带走它。
+        string? key = _segmentOpen ? _segmentKey : null;
         if (key != null)
         {
             for (int i = _target.Count - 1; i >= 0; i--)
@@ -569,7 +561,6 @@ public sealed class ConversationTranscript : ITurnSink
         }
 
         _segmentOpen = false;
-        _lastSegmentKey = null;
         _segmentHadThinking = false;
         // 段作废了，它的身份登记也得销掉：不销的话重发那一发的新条目会被当成重复
         _sink?.Reindex();
@@ -774,7 +765,6 @@ public sealed class ConversationTranscript : ITurnSink
         _streamingThinking?.StopTiming(); //切会话时卡片跟着走人，跑表得一起停
         _streamingThinking = null;
         _segmentOpen = false;
-        _lastSegmentKey = null; //切会话后残留的旧键会指向新会话条目，重发时误删
         _segmentHadThinking = false;
         _thinkParser.Reset();
     }
