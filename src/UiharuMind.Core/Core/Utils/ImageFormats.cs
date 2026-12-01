@@ -5,6 +5,7 @@ namespace UiharuMind.Core.Core.Utils;
 /// <summary>
 /// 图片格式的唯一认定处：扩展名与 MIME 互推、按编码头识别、读宽高。
 /// 不解码像素——Core 不引用图像库，这里只看文件头。
+/// 「是不是图片」按路径后缀判定；具体格式按内容嗅探，不信消息里声明的 MIME。
 /// </summary>
 public static class ImageFormats
 {
@@ -52,13 +53,14 @@ public static class ImageFormats
     public static string? Sniff(ReadOnlySpan<byte> bytes)
     {
         if (IsPng(bytes)) return "image/png";
-        if (bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) return "image/jpeg";
+        if (IsJpeg(bytes)) return "image/jpeg";
         if (IsWebp(bytes)) return "image/webp";
+        if (IsGif(bytes)) return "image/gif";
         return null;
     }
 
     /// <summary>
-    /// 读图片宽高（PNG / JPEG / WebP）
+    /// 读图片宽高（PNG / JPEG / WebP / GIF）
     /// </summary>
     /// <param name="bytes">编码后的字节</param>
     /// <param name="width">宽</param>
@@ -78,13 +80,30 @@ public static class ImageFormats
         {
             TryReadWebpSize(bytes, out width, out height);
         }
-        else if (bytes.Length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8)
+        else if (IsJpeg(bytes))
         {
             TryReadJpegSize(bytes, out width, out height);
+        }
+        else if (IsGif(bytes) && bytes.Length >= 10)
+        {
+            // 逻辑屏幕描述符紧跟文件头：宽高各 16 位小端
+            width = bytes[6] | bytes[7] << 8;
+            height = bytes[8] | bytes[9] << 8;
         }
 
         return width > 0 && height > 0;
     }
+
+    /// <summary>
+    /// 是不是支持的四种图片格式，可以原样作为视觉输入发出去（GIF 也是，不静态化）
+    /// </summary>
+    /// <param name="mediaType">MIME 类型</param>
+    /// <returns>支持为 true</returns>
+    public static bool CanServeToVision(string? mediaType) => mediaType switch
+    {
+        "image/png" or "image/jpeg" or "image/webp" or "image/gif" => true,
+        _ => false,
+    };
 
     /// <summary>
     /// 拼 Data URL（<c>data:{mime};base64,{data}</c>）
@@ -99,6 +118,13 @@ public static class ImageFormats
 
     private static bool IsPng(ReadOnlySpan<byte> bytes) =>
         bytes.Length >= 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47;
+
+    private static bool IsJpeg(ReadOnlySpan<byte> bytes) =>
+        bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
+
+    private static bool IsGif(ReadOnlySpan<byte> bytes) =>
+        bytes.Length >= 6 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38
+        && bytes[4] is 0x37 or 0x39 && bytes[5] == 0x61;
 
     private static bool IsWebp(ReadOnlySpan<byte> bytes) =>
         bytes.Length >= 12 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 &&

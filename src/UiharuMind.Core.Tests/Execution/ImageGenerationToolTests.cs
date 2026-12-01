@@ -122,8 +122,23 @@ public sealed class ImageGenerationToolTests : IDisposable
         string notImage = await Invoke(dialect, "x", ["notes.txt"]);
 
         Assert.Contains("找不到图片文件：nope.png", missing);
-        Assert.Contains("不是 PNG、JPEG 或 WebP 图片：notes.txt", notImage);
+        Assert.Contains("不是 PNG、JPEG、GIF 或 WebP 图片：notes.txt", notImage);
         Assert.Null(dialect.LastRequest);
+    }
+
+    /// <summary>GIF 原样作为编辑输入，不被判成不支持</summary>
+    [Fact]
+    public async Task GifInput_IsAccepted()
+    {
+        Directory.CreateDirectory(Workspace);
+        await File.WriteAllBytesAsync(Path.Combine(Workspace, "anim.gif"), TestImages.Gif(4, 3),
+            TestContext.Current.CancellationToken);
+        RecordingDialect dialect = Drawing();
+
+        string result = await Invoke(dialect, "x", ["anim.gif"]);
+
+        Assert.DoesNotContain("不是 PNG、JPEG", result);
+        Assert.Equal("image/gif", Assert.Single(dialect.LastRequest!.Images).MediaType);
     }
 
     [Theory]

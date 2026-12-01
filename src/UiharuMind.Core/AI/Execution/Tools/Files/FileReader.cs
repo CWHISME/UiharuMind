@@ -19,7 +19,8 @@ public enum EReadImageMode
 }
 
 /// <summary>
-/// Read 工具的实现。按参数里的扩展名分流：图片按 <see cref="EReadImageMode"/> 处理，其余按探测出的编码读成一段文本。
+/// Read 工具的实现。按路径后缀分流：JPEG/PNG/GIF/WebP 按 <see cref="EReadImageMode"/> 处理，
+/// 其余按探测出的编码读成一段文本；图片的具体格式仍按内容嗅探，声明的 MIME 不作数。
 /// 编码与知识库、Edit/Write 同一份口径（<see cref="TextEncodingDetector"/>），于是 Read 给模型看的，
 /// 就是 Edit 拿去匹配、写回时还原的那份正文。
 ///
@@ -118,7 +119,7 @@ internal sealed class FileReader
             return await NotFoundAsync(filePath, full, ct).ConfigureAwait(false);
         }
 
-        // 只按扩展名分流：投影也只认参数里的扩展名，两边口径一致
+        // 按后缀分流：与投影、工具卡同一口径；具体格式由 AttachAsync 按内容嗅探
         if (ImagePreview.IsImagePath(filePath)) return await ReadImageAsync(filePath, full, ct).ConfigureAwait(false);
 
         if (outline)
@@ -172,15 +173,16 @@ internal sealed class FileReader
             if (!_paths.TryResolve(part, out string full) || !File.Exists(full)) missing.Add(part);
         }
 
-        if (notImages.Count > 0)
+        if (notImages.Count > 0 || missing.Count > 0)
         {
-            return $"Error: 图片拼接只支持图片路径（.png/.jpg/.jpeg/.webp），这些不是图片："
-                   + $"{string.Join(", ", notImages)}。文本请用单路径 Read。";
-        }
+            List<string> problems = new();
+            if (notImages.Count > 0)
+            {
+                problems.Add($"这些不是图片（后缀须为 .png/.jpg/.jpeg/.webp/.gif）：{string.Join(", ", notImages)}");
+            }
 
-        if (missing.Count > 0)
-        {
-            return $"Error: 找不到图片文件：{string.Join(", ", missing)}。";
+            if (missing.Count > 0) problems.Add($"找不到图片文件：{string.Join(", ", missing)}");
+            return $"Error: 图片拼接失败——{string.Join("；", problems)}。文本请用单路径 Read。";
         }
 
         List<string> results = new();

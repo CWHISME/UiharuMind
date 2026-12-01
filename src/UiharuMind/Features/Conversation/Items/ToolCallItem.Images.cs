@@ -14,7 +14,7 @@ namespace UiharuMind.Features.Conversation.Items;
 
 /// <summary>
 /// 生图工具的卡片直接显示产出的图（ADR 0052）：图不交回模型，模型忘了贴图用户也看得到；
-/// Read 看图显示模型看到的那份预览（ADR 0053），与投影同一个判据：参数里的路径是图片。
+/// Read 看图显示模型看到的那份预览（ADR 0053），与投影同一个判据：结果里的 Attached 行。
 /// 卡片收起时照样显示，看图不该要先展开一张工具卡。
 /// </summary>
 public partial class ToolCallItem
@@ -60,7 +60,9 @@ public partial class ToolCallItem
         IReadOnlyList<string> produced = ToolName switch
         {
             ImageGenerationTool.ToolName => ImageGenerationTool.ParseSavedPaths(ResultText),
-            FileToolNames.Read when ImagePreview.IsImagePath(FilePath) => ImagePreview.ParsePreviewPaths(ResultText),
+            // 与投影同一判据：结果里的 Attached 行是看图时写下的事实，不读磁盘
+            FileToolNames.Read when ImagePreview.HasAttachedMarker(ResultText) =>
+                ImagePreview.ParsePreviewPaths(ResultText),
             _ => [],
         };
         if (produced.Count == 0) return;

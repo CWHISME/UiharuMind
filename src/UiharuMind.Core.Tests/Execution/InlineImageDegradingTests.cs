@@ -190,15 +190,17 @@ public class InlineImageDegradingTests
         try
         {
             string draft = Path.Combine(root, "draft");
+            string workspace = Path.Combine(root, "ws");
             string preview = Path.Combine(draft, "images", "previews", "shot.png");
             Directory.CreateDirectory(Path.GetDirectoryName(preview)!);
+            Directory.CreateDirectory(workspace);
             await File.WriteAllBytesAsync(preview, TestImages.Png(4, 4),
                 TestContext.Current.CancellationToken);
 
             bool vision = false;
             MessageCapturingChatClient capture = new();
             IChatClient chain = HistoryRewriteChain.Build(capture,
-                new AgentPathResolver(Path.Combine(root, "ws"), draft, string.Empty),
+                new AgentPathResolver(workspace, draft, string.Empty),
                 attachImages: () => vision, compaction: null, modelCannotSee: () => !vision);
 
             await SendAsync(chain, ViewedImage("shot.png", preview));
@@ -227,14 +229,17 @@ public class InlineImageDegradingTests
         try
         {
             string draft = Path.Combine(root, "draft");
+            string workspace = Path.Combine(root, "ws");
             string preview = Path.Combine(draft, "images", "previews", "shot.png");
             Directory.CreateDirectory(Path.GetDirectoryName(preview)!);
+            Directory.CreateDirectory(workspace);
             await File.WriteAllBytesAsync(preview, TestImages.Png(4, 4),
                 TestContext.Current.CancellationToken);
 
             ModelRunningData live = Model(seesImages: false); //此刻是盲模型
             AgentAssemblyPlan plan = new()
             {
+                WorkingDirectory = workspace,
                 Profile = new AgentBuildProfile
                 {
                     Character = new CharacterData

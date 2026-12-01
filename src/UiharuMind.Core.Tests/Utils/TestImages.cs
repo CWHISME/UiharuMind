@@ -31,6 +31,17 @@ internal static class TestImages
         return bytes.ToArray();
     }
 
+    public static byte[] Gif(int width, int height)
+    {
+        byte[] bytes = new byte[10];
+        "GIF89a"u8.CopyTo(bytes);
+        bytes[6] = (byte)width;
+        bytes[7] = (byte)(width >> 8);
+        bytes[8] = (byte)height;
+        bytes[9] = (byte)(height >> 8);
+        return bytes;
+    }
+
     public static byte[] WebpExtended(int width, int height)
     {
         byte[] bytes = new byte[30];

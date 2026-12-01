@@ -63,6 +63,38 @@ public class AttachmentTrayMessageTests
         Assert.Contains("***", message.Text);
     }
 
+    /// <summary>
+    /// GIF 附件原样内联，以 image/gif 发出（不转静态 PNG），动画信息留住
+    /// </summary>
+    [Fact]
+    public void VisionAttachment_Gif_IsInlinedAsGif()
+    {
+        string dir = Directory.CreateTempSubdirectory("uiharu-tray-gif-").FullName;
+        try
+        {
+            byte[] gif = Convert.FromBase64String(
+                "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==");
+            string gifPath = Path.Combine(dir, "anim.gif");
+            File.WriteAllBytes(gifPath, gif);
+            AttachmentTrayViewData tray = new(new StubAttachmentTrayHost());
+            tray.AddAttachmentPath(gifPath);
+            List<ConversationAttachment>? attachments = tray.TakePending();
+            Assert.NotNull(attachments);
+            Assert.True(attachments[0].IsImage);
+
+            // BuildGroupPost 不查模型、必然内联
+            (_, List<DataContent>? images) = tray.BuildGroupPost("看这张图", attachments);
+
+            DataContent inline = Assert.Single(images!);
+            Assert.Equal("image/gif", inline.MediaType);
+            Assert.Equal(gif, inline.Data.ToArray());
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     /// <summary>目录不是文件附件：不能进附件盘（否则没有文件名、也不能预览/读取）</summary>
     [Fact]
     public void AddAttachmentPath_Directory_IsIgnored()

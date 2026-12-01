@@ -5,11 +5,12 @@ namespace UiharuMind.Core.Tests.Utils;
 public class ImageFormatsTests
 {
     [Fact]
-    public void SniffsPngJpegAndWebp()
+    public void SniffsAllFourFormats()
     {
         Assert.Equal("image/png", ImageFormats.Sniff(TestImages.Png(1, 1)));
         Assert.Equal("image/jpeg", ImageFormats.Sniff(TestImages.Jpeg(1, 1)));
         Assert.Equal("image/webp", ImageFormats.Sniff(TestImages.WebpExtended(1, 1)));
+        Assert.Equal("image/gif", ImageFormats.Sniff(TestImages.Gif(1, 1)));
         Assert.Null(ImageFormats.Sniff([1, 2, 3, 4]));
     }
 
@@ -19,6 +20,7 @@ public class ImageFormatsTests
         AssertSize(TestImages.Png(1920, 1080), 1920, 1080);
         AssertSize(TestImages.Jpeg(800, 1200), 800, 1200);
         AssertSize(TestImages.WebpExtended(3000, 2000), 3000, 2000);
+        AssertSize(TestImages.Gif(640, 480), 640, 480);
     }
 
     [Fact]
@@ -32,7 +34,8 @@ public class ImageFormatsTests
     [InlineData("a.PNG", "image/png")]
     [InlineData("b.jpeg", "image/jpeg")]
     [InlineData("c.webp", "image/webp")]
-    [InlineData("d.txt", "fallback")]
+    [InlineData("d.gif", "image/gif")]
+    [InlineData("e.txt", "fallback")]
     public void MediaTypeFromPath_UsesFallbackForUnknown(string path, string expected)
     {
         Assert.Equal(expected, ImageFormats.MediaTypeFromPath(path, "fallback"));

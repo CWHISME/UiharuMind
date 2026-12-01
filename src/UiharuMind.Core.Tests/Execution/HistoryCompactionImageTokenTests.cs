@@ -63,7 +63,7 @@ public class HistoryCompactionImageTokenTests
         List<ChatMessage> messages =
         [
             new(ChatRole.Assistant, [ImageRead("c1")]),
-            new(ChatRole.Tool, [new FunctionResultContent("c1", "Preview: $DRAFT/a.png\nPreview: $DRAFT/b.png")]),
+            new(ChatRole.Tool, [new FunctionResultContent("c1", "Attached: cat.png\nPreview: $DRAFT/a.png\nPreview: $DRAFT/b.png")]),
         ];
 
         Assert.Equal(100 + 2L * InlineImageLimits.MaxTokensPerImage,
@@ -111,7 +111,7 @@ public class HistoryCompactionImageTokenTests
         [
             new(ChatRole.Assistant, [ImageRead("c1")]),
             new(ChatRole.Tool, [new FunctionResultContent("c1",
-                "Preview: $DRAFT/a.png\nPreview size: 256x256\nPreview: $DRAFT/b.png")]),
+                "Attached: cat.png\nPreview: $DRAFT/a.png\nPreview size: 256x256\nPreview: $DRAFT/b.png")]),
         ];
 
         //第二张没记尺寸(老结果):按上限
@@ -164,7 +164,7 @@ public class HistoryCompactionImageTokenTests
         List<ChatMessage> messages =
         [
             new(ChatRole.Assistant, [ImageRead("c1")]),
-            new(ChatRole.Tool, [new FunctionResultContent("c1", "Preview: $DRAFT/a.png\nPreview: $DRAFT/b.png")]),
+            new(ChatRole.Tool, [new FunctionResultContent("c1", "Attached: cat.png\nPreview: $DRAFT/a.png\nPreview: $DRAFT/b.png")]),
         ];
 
         Assert.Equal(100 + 2L * 1024,

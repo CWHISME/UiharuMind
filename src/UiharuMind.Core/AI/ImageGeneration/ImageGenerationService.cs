@@ -190,7 +190,7 @@ public sealed class ImageGenerationService
             if (ImageFormats.Sniff(bytes) is not { } mediaType)
             {
                 return Failed(modelName, new ImageFailure(EImageFailureKind.MaybeCharged,
-                    "the service returned data that is not a PNG, JPEG or WebP image"), skipped);
+                    "the service returned data that is not a JPEG, PNG, GIF or WebP image"), skipped);
             }
 
             images.Add(new GeneratedImage(bytes, mediaType));

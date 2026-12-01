@@ -231,4 +231,29 @@ public class ConversationImageDownscalerTests
         Assert.Equal(garbage, bytes);
         Assert.Equal("image/png", type);
     }
+
+    /// <summary>GIF 原样直发，不解成静态帧：动画信息留住，也不在缩图器里放大请求体</summary>
+    [Fact]
+    public void Gif_IsKeptAsOriginalGif()
+    {
+        byte[] gif = Convert.FromBase64String("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==");
+        Assert.NotNull(SKBitmap.Decode(gif)); //先确认 SkiaSharp 解得出，测试才不是空的
+
+        (byte[] bytes, string type) = ConversationImageDownscaler.Downscale(gif, "image/gif");
+
+        Assert.Equal("image/gif", type);
+        Assert.Equal(gif, bytes);
+    }
+
+    /// <summary>解码不了的 GIF 也原样回：直发口径下不解析像素，交网关判断</summary>
+    [Fact]
+    public void UndecodableGif_IsKeptAsOriginal()
+    {
+        byte[] broken = [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0]; //GIF 头，但缺图像数据
+
+        (byte[] bytes, string type) = ConversationImageDownscaler.Downscale(broken, "image/gif");
+
+        Assert.Equal("image/gif", type);
+        Assert.Equal(broken, bytes);
+    }
 }

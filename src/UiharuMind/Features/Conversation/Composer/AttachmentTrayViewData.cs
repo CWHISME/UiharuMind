@@ -252,6 +252,8 @@ public partial class AttachmentTrayViewData : ObservableObject
         {
             byte[] data = attachment.Bytes ?? File.ReadAllBytes(attachment.FilePath!);
             (byte[] inlineBytes, string inlineType) = ConversationImageDownscaler.Downscale(data, attachment.MediaType);
+            // 缩图失败会返回空字节；空 DataContent 会被网关拒，整条请求白发
+            if (inlineBytes.Length == 0 || !ImageFormats.CanServeToVision(inlineType)) return null;
             return new DataContent(inlineBytes, inlineType);
         }
         catch (Exception e)

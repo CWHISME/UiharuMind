@@ -393,9 +393,9 @@ public partial class ToolCallItem : ConversationItemBase
         get
         {
             string path = FilePath;
-            // Read 看图的结果是预览路径不是正文，按图片扩展名上色只会得到一片乱色
+            // Read 看图的结果是预览路径不是正文，与投影同一个判据（Attached 行）
             return IsFileContentTool(ToolName) && IsSuccess && !string.IsNullOrEmpty(path)
-                   && !ImagePreview.IsImagePath(path)
+                   && !ImagePreview.HasAttachedMarker(ResultText)
                 ? path
                 : null;
         }

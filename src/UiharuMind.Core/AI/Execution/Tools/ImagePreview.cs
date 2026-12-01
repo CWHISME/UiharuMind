@@ -10,8 +10,9 @@ namespace UiharuMind.Core.AI.Execution;
 /// 视觉模型经 <c>Read</c> 看图（ADR 0053）：读到图片时缩成预览副本存进草稿目录，结果只给路径；
 /// 图由 <see cref="ImagePreviewProjection"/> 在每次发送时以 user 消息带给模型——tool 消息只收文本。
 ///
-/// 哪次调用算看图<b>只认参数里的路径</b>（<see cref="IsImageRead"/>）：Read 按扩展名分流，投影、压缩估算、
-/// 工具卡缩略图按同一个扩展名判定，两边不会对不上；文本文件里恰好写着 <c>Preview:</c> 的行也进不了投影。
+/// 哪次调用算看图由结果里的 <c>Attached:</c> 行坐实（<see cref="HasAttachedMarker"/>），
+/// 且只认 Read 调用的结果——判定不读磁盘，也不随原图增删而翻转，于是每次发送的投影结果稳定，
+/// 服务端前缀缓存不失效。标记不是凭据本身：投影侧必须同时约束工具名与预览路径的来源（ADR 0073）。
 /// </summary>
 public static class ImagePreview
 {
@@ -23,44 +24,86 @@ public static class ImagePreview
     /// <summary>没有缩图器时允许原样发出的上限</summary>
     internal const int MaxUnscaledBytes = 5 * 1024 * 1024;
 
+    /// <summary>
+    /// 单次读进内存的上限。只靠文件头的几个字节就认定是图、然后整份读进来，
+    /// 一个造了 PNG 头的大文件足以把进程拖死；真正的图缩图前也不会有这量级
+    /// </summary>
+    internal const long MaxImageReadBytes = 100L * 1024 * 1024;
+
     /// <summary>预览副本在草稿目录下的子目录</summary>
     internal static readonly string PreviewFolder = Path.Combine(AgentOutputLayout.ImagesFolder, "previews");
-
-    private static readonly string[] ImageExtensions = [".png", ".jpg", ".jpeg", ".webp"]; //与 ImageFormats.Sniff 认得的格式一致
 
     // 结果里每张图一行，投影与工具卡据此找图；尺寸紧跟其后一行，压缩据此计 token。写与读都在本类
     private const string PreviewPrefix = "Preview: ";
     private const string PreviewSizePrefix = "Preview size: ";
+    private const string AttachedPrefix = "Attached: "; //看图结果独有；文本正文带行号前缀，不会撞上
+
+    private static readonly string[] ImageExtensions = [".png", ".jpg", ".jpeg", ".webp", ".gif"]; //与 ImageFormats.Sniff 认得的格式一致
+
+    /// <summary>
+    /// 路径是不是看图认的图片。Read 的分流只按后缀，具体格式随后按内容嗅探
+    /// </summary>
+    /// <param name="path">文件路径（调用参数里的原样写法即可）</param>
+    /// <returns>是图片后缀为 true</returns>
+    public static bool IsImagePath(string? path) =>
+        !string.IsNullOrEmpty(path) && ImageExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 结果是不是看图产出的（<see cref="AttachAsync"/> 写的首行）。只有看图分支会写这行，
+    /// 文本正文带行号前缀撞不上，光凭结果里的 Preview 行不足以坐实
+    /// </summary>
+    /// <param name="result">工具结果</param>
+    /// <returns>带 Attached 行为 true</returns>
+    public static bool HasAttachedMarker(string? result) => ToolResultLines.Parse(result, AttachedPrefix).Count > 0;
+
+    /// <summary>
+    /// 升级前没有 Attached 行的老看图结果：结果里有裸 Preview 行。只有配合「这条结果出自 Read 调用」
+    /// 才认——单凭一行文本就能投影正是 ADR 0073 要堵的洞，故本方法只供投影侧在确认工具名后调用
+    /// </summary>
+    internal static bool IsLegacyViewResult(string? result) => ParsePreviewPaths(result).Count > 0;
 
     /// <summary>缩图器。SkiaSharp 只在 App 里，由 App 启动时注入；没注入（CLI）就原样复制</summary>
     public static ImageDownscaler? Downscaler { get; set; }
 
     /// <summary>
-    /// 路径是不是看图认的图片。Read 的分流与投影的判定都用它，只看扩展名
+    /// 模型给的路径写法里可能带换行（macOS/Linux 的文件名允许），写进结果会把一行伪装成
+    /// <c>Preview:</c> 注入投影。结果里的路径只用于话术，折成一行即可
     /// </summary>
-    /// <param name="path">文件路径（调用参数里的原样写法即可）</param>
-    /// <returns>是图片扩展名为 true</returns>
-    public static bool IsImagePath(string? path) =>
-        !string.IsNullOrEmpty(path) && ImageExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+    internal static string SingleLine(string label) => label.Replace('\r', ' ').Replace('\n', ' ');
 
     /// <summary>
-    /// 这次工具调用是不是用 Read 看图。多图拼接（filePath 里用分号拼多张）也算：
-    /// 拆开后任一路径是图片即为看图——拆不拆只看有没有分号，文件是否存在由 FileReader 按「存在优先」判定
+    /// 预览路径是不是我们自己在草稿目录里烘出来的那份。标记（Attached/Preview 行）只说明这条结果
+    /// 出自看图分支，不能当凭据——结果文本里伪造一行指向工作区外任意文件，投影就会把它当图发走。
+    /// 凡是投影要读的图，先过这一关（ADR 0073）
     /// </summary>
-    /// <param name="call">工具调用（刚产出的或从历史读回来的都行）</param>
-    /// <returns>是 Read 且路径是图片为 true</returns>
-    public static bool IsImageRead(FunctionCallContent call) =>
-        call.Name == FileToolNames.Read
-        && SplitJoinedPaths(ApprovalModeMapper.ExtractFilePath(call.Arguments)).Any(IsImagePath);
-
-    /// <summary>按分号拆开 Read 的拼接路径（"a.png;b.png"）；无分号时原样单条</summary>
-    private static IEnumerable<string> SplitJoinedPaths(string? path)
+    /// <param name="preview">结果里的预览路径</param>
+    /// <param name="paths">路径口径（草稿根目录）</param>
+    /// <returns>落在草稿目录的 previews 子目录里为 true</returns>
+    internal static bool IsOwnPreview(string preview, AgentPathResolver paths)
     {
-        if (string.IsNullOrEmpty(path)) yield break;
-        foreach (string part in path.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        if (!paths.TryResolve(preview, out string full)) return false;
+        string root = Path.Combine(paths.DraftRoot, PreviewFolder);
+        return root.Length > 0 && AgentPathResolver.IsUnder(full, root);
+    }
+
+    /// <summary>
+    /// 取文件大小。Exists 与 Length 之间文件可能被删（多实例、并发工具调用），失败时交给调用方回明确提示
+    /// </summary>
+    /// <param name="path">文件路径</param>
+    /// <param name="length">字节数；失败为 0</param>
+    /// <returns>取到为 true</returns>
+    internal static bool TryGetLength(string path, out long length)
+    {
+        length = 0;
+        try
         {
-            yield return part;
+            length = new FileInfo(path).Length;
+            return true;
         }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (ArgumentException) { return false; }
+        catch (NotSupportedException) { return false; }
     }
 
     /// <summary>
@@ -78,6 +121,10 @@ public static class ImagePreview
     internal static async Task<string> AttachAsync(AgentPathResolver paths, string label, string fullPath,
         ImageDownscaler? downscaler, CancellationToken ct, Func<byte[], bool>? alreadyVisible = null)
     {
+        if (!TryGetLength(fullPath, out long length))
+            return $"Error: '{SingleLine(label)}' is no longer available.";
+        if (length > MaxImageReadBytes)
+            return $"Error: '{SingleLine(label)}' is too large to read ({GameUtils.FormatBytes(length)}).";
         byte[] bytes = await File.ReadAllBytesAsync(fullPath, ct).ConfigureAwait(false);
         if (ImageFormats.Sniff(bytes) is not { } mediaType) return NotAnImage(label);
 
@@ -87,7 +134,7 @@ public static class ImagePreview
 
         string saved = await SavePreviewAsync(paths, preview, previewType, ct).ConfigureAwait(false);
         StringBuilder sb = new();
-        sb.Append("Attached: ").Append(label).Append('\n');
+        sb.Append("Attached: ").Append(SingleLine(label)).Append('\n');
         sb.Append(PreviewPrefix).Append(paths.ToPortable(saved)).Append('\n');
         if (ImageFormats.TryReadSize(preview, out int width, out int height))
         {
@@ -108,12 +155,16 @@ public static class ImagePreview
     /// <returns>工具结果</returns>
     internal static async Task<string> DescribeAsync(string label, string fullPath, string advice, CancellationToken ct)
     {
+        if (!TryGetLength(fullPath, out long length))
+            return $"Error: '{SingleLine(label)}' is no longer available.";
+        if (length > MaxImageReadBytes)
+            return $"Error: '{SingleLine(label)}' is too large to read ({GameUtils.FormatBytes(length)}).";
         byte[] bytes = await File.ReadAllBytesAsync(fullPath, ct).ConfigureAwait(false);
         if (ImageFormats.Sniff(bytes) is not { } mediaType) return NotAnImage(label);
 
         string format = ImageFormats.ExtensionOf(mediaType)[1..].ToUpperInvariant();
         string size = ImageFormats.TryReadSize(bytes, out int width, out int height) ? $"{width}×{height}, " : string.Empty;
-        return $"'{label}' is a {format} image ({size}{GameUtils.FormatBytes(bytes.Length)}). {advice}";
+        return $"'{SingleLine(label)}' is a {format} image ({size}{GameUtils.FormatBytes(bytes.Length)}). {advice}";
     }
 
     /// <summary>
@@ -231,14 +282,14 @@ public static class ImagePreview
         return previews;
     }
 
-    private static string NotAnImage(string label) => $"Error: '{label}' is not a PNG, JPEG or WebP image.";
+    private static string NotAnImage(string label) => $"Error: '{SingleLine(label)}' is not a JPEG, PNG, GIF or WebP image.";
 
     // 图已经随用户这一轮的消息附在眼前：不再烘副本、不再多投影一份。尺寸照给——
     // 原来 Attach 会带回它，模型有时正是为它才读的（写 <img> 的宽高、算布局）
     private static string AlreadyAttached(string label, byte[] preview)
     {
         string size = ImageFormats.TryReadSize(preview, out int width, out int height) ? $" ({width}x{height})" : string.Empty;
-        return $"'{label}' is already attached to the message in front of you{size}. "
+        return $"'{SingleLine(label)}' is already attached to the message in front of you{size}. "
                + "Look at it there instead of reading it again.";
     }
 

@@ -231,7 +231,7 @@ public static class ImageGenerationTool
 
         if (missing.Count > 0) return (inputs, $"Error: 找不到图片文件：{string.Join(", ", missing)}");
         return unsupported.Count > 0
-            ? (inputs, $"Error: 不是 PNG、JPEG 或 WebP 图片：{string.Join(", ", unsupported)}")
+            ? (inputs, $"Error: 不是 PNG、JPEG、GIF 或 WebP 图片：{string.Join(", ", unsupported)}")
             : (inputs, null);
     }
 

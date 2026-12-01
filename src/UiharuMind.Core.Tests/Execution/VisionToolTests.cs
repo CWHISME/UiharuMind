@@ -2,11 +2,12 @@ using System.Text.Json;
 using Microsoft.Extensions.AI;
 using UiharuMind.Core.AI.Execution;
 using UiharuMind.Core.AI.Execution.Files;
+using UiharuMind.Core.Core.Utils;
 
 namespace UiharuMind.Core.Tests.Execution;
 
 /// <summary>
-/// AnalyzeImage 工具的输入面:imagePaths 是数组、缺失整体报错并列出全部缺失路径、
+/// AnalyzeImage 工具的输入面:imagePaths 是数组、不可用的整体报错并列出全部原因、
 /// 单次上限 MaxImages。视觉模型那半边需要真实模型,这里只验工具侧的分支。
 /// </summary>
 public class VisionToolTests
@@ -33,9 +34,20 @@ public class VisionToolTests
     {
         string result = await Invoke(["/definitely/not/a.png", "/definitely/not/b.png"], "compare");
 
-        Assert.Contains("找不到图片文件", result);
+        Assert.Contains("图片无法使用", result);
         Assert.Contains("a.png", result);
         Assert.Contains("b.png", result);
+    }
+
+    /// <summary>GIF 原样送视觉模型，不静态化：工具侧的入口判据认 image/gif，不提前拒</summary>
+    [Fact]
+    public void Gif_IsAnAcceptedVisionInput()
+    {
+        byte[] gif = Convert.FromBase64String(
+            "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==");
+
+        Assert.Equal("image/gif", ImageFormats.Sniff(gif));
+        Assert.True(ImageFormats.CanServeToVision("image/gif"));
     }
 
     [Fact]

@@ -78,16 +78,21 @@ public static class ConversationImageDownscaler
     {
         if (original.Length == 0) return (original, mediaType);
 
+        // GIF 原样直发，不解码成静态帧——动画信息要留住
+        if (mediaType == "image/gif") return (original, mediaType);
+
+        (byte[] Bytes, string MediaType) fallback() => (original, mediaType);
+
         try
         {
             using SKBitmap? source = SKBitmap.Decode(original);
-            if (source == null || source.Width <= 0 || source.Height <= 0) return (original, mediaType);
+            if (source == null || source.Width <= 0 || source.Height <= 0) return fallback();
 
             (int Width, int Height) size = ComputeTargetSize(source.Width, source.Height, SendEdge)
                                            ?? (source.Width, source.Height);
 
             using SKSurface surface = SKSurface.Create(new SKImageInfo(size.Width, size.Height));
-            if (surface == null) return (original, mediaType);
+            if (surface == null) return fallback();
 
             // 先铺白:JPEG 没有 alpha 通道,带透明区域的截图不铺底会变成黑块
             surface.Canvas.Clear(SKColors.White);
@@ -96,14 +101,14 @@ public static class ConversationImageDownscaler
 
             using SKImage image = surface.Snapshot();
             (byte[] bytes, string type, int? quality)? encoded = Encode(image);
-            if (encoded == null) return (original, mediaType);
+            if (encoded == null) return fallback();
 
             if (encoded.Value.bytes.Length >= original.Length)
             {
                 //本来就小的图重编码后反而更大,那就别换
                 Log.Debug($"Image kept as-is ({original.Length:N0} bytes, " +
                           $"re-encode would be {encoded.Value.bytes.Length:N0}).");
-                return (original, mediaType);
+                return fallback();
             }
 
             // 档位要记:只记格式的话,「这张图是不是被 q55 啃过」永远只能靠 Image still 那行反推
@@ -116,7 +121,7 @@ public static class ConversationImageDownscaler
         catch (Exception e)
         {
             Log.Warning($"Downscale image failed, sending the original: {e.Message}");
-            return (original, mediaType);
+            return fallback();
         }
     }
 

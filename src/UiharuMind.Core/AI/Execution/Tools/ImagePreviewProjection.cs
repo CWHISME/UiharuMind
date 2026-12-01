@@ -8,7 +8,9 @@ namespace UiharuMind.Core.AI.Execution;
 /// <summary>
 /// 把 Read 看图结果里的预览图投影成一条 user 消息，插在那一串 tool 消息之后（ADR 0053）。
 /// 只改发出去的那份，历史不动——于是渲染、裁剪、编辑重试、删除闭包都不必认识一种新消息。
-/// 哪些调用算看图由 <see cref="ImagePreview.IsImageRead"/> 按参数里的路径判定，不看结果文本。
+/// 哪些调用算看图只认 Read 调用的结果：结果里的 Attached 行是看图时写下的事实，升级前的老结果
+/// 靠 Preview 行兜底。工具名这一层约束不能省——纯文本标记任何其他工具都能伪造（ADR 0073）。
+/// 判定不读磁盘、不随原图增删翻转，前缀缓存因此稳定。token 估算同一口径。
 ///
 /// 模型自己看不了图时投影照发，只是把图换成占位文本：那几轮助手回复是"看着图"说的，
 /// 图整条不发，历史里就只剩它自说自话（见 <see cref="Project"/> 的 <c>attachImages</c>）。
@@ -25,8 +27,16 @@ public static class ImagePreviewProjection
     public static IReadOnlyList<ChatMessage> Project(IReadOnlyList<ChatMessage> messages, AgentPathResolver resolver,
         bool attachImages = true)
     {
-        HashSet<string> viewCalls = ViewCallsIn(messages);
-        if (viewCalls.Count == 0) return messages;
+        HashSet<string> readCalls = ReadCallIdsIn(messages);
+        // 标记还不够：伪造的 Preview 行指向草稿目录外时，一圈下来一张图也不会投影，
+        // 那就原样返回同一实例（否则白造一份列表，调用方还要为它做一次拷贝）
+        bool anyOwnPreview = messages
+            .Where(m => m.Role == ChatRole.Tool)
+            .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
+            .Where(r => IsViewResult(r, readCalls))
+            .SelectMany(r => ImagePreview.ParsePreviewPaths(ImagePreview.ResultText(r)))
+            .Any(p => ImagePreview.IsOwnPreview(p, resolver));
+        if (!anyOwnPreview) return messages;
 
         List<ChatMessage> projected = new(messages.Count + 1);
         List<string> pending = new();
@@ -36,7 +46,7 @@ public static class ImagePreviewProjection
             projected.Add(message);
             if (message.Role != ChatRole.Tool) continue;
 
-            pending.AddRange(PreviewsIn(message, viewCalls));
+            pending.AddRange(PreviewsIn(message, readCalls, resolver));
 
             // 一个回复的多个工具结果必须连在一起，图只能插在整串之后
             bool runEnds = i == messages.Count - 1 || messages[i + 1].Role != ChatRole.Tool;
@@ -60,32 +70,43 @@ public static class ImagePreviewProjection
         ImageTokenPricing? pricing = null)
     {
         pricing ??= ImageTokenPricing.Default;
-        HashSet<string> viewCalls = ViewCallsIn(messages);
-        if (viewCalls.Count == 0) return (0, 0);
-
+        HashSet<string> readCalls = ReadCallIdsIn(messages);
         List<ImagePreview.PreviewEntry> previews = messages
             .Where(m => m.Role == ChatRole.Tool)
             .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
-            .Where(r => viewCalls.Contains(r.CallId))
+            .Where(r => IsViewResult(r, readCalls))
             .SelectMany(r => ImagePreview.ParsePreviews(ImagePreview.ResultText(r)))
             .ToList();
+        if (previews.Count == 0) return (0, 0);
         long tokens = previews.Sum(p => (long)(p.Width > 0
             ? pricing.Estimate(p.Width, p.Height)
             : pricing.MaxTokens));
         return (previews.Count, tokens);
     }
 
-    private static HashSet<string> ViewCallsIn(IReadOnlyList<ChatMessage> messages) => messages
+    // 工具名是纯内存约束：文本标记任何其他工具（Shell/MCP/子代理回执）都能仿造，缺了这道门
+    // 就能靠一段话把本地任意文件投影给模型（ADR 0073）
+    private static HashSet<string> ReadCallIdsIn(IReadOnlyList<ChatMessage> messages) => messages
         .Where(m => m.Role == ChatRole.Assistant)
         .SelectMany(m => m.Contents.OfType<FunctionCallContent>())
-        .Where(ImagePreview.IsImageRead)
+        .Where(c => c.Name == FileToolNames.Read)
         .Select(c => c.CallId)
         .ToHashSet();
 
-    private static IEnumerable<string> PreviewsIn(ChatMessage toolMessage, HashSet<string> viewCalls) => toolMessage
+    private static bool IsViewResult(FunctionResultContent result, IReadOnlySet<string> readCalls)
+    {
+        if (!readCalls.Contains(result.CallId)) return false;
+        string? text = ImagePreview.ResultText(result);
+        return ImagePreview.HasAttachedMarker(text) || ImagePreview.IsLegacyViewResult(text);
+    }
+
+    private static IEnumerable<string> PreviewsIn(ChatMessage toolMessage,
+        IReadOnlySet<string> readCalls, AgentPathResolver resolver) => toolMessage
         .Contents.OfType<FunctionResultContent>()
-        .Where(r => viewCalls.Contains(r.CallId))
-        .SelectMany(r => ImagePreview.ParsePreviewPaths(ImagePreview.ResultText(r)));
+        .Where(r => IsViewResult(r, readCalls))
+        .SelectMany(r => ImagePreview.ParsePreviewPaths(ImagePreview.ResultText(r)))
+        // 标记只证明这条结果出自看图分支；路径还得是我们自己烘的预览，挡住结果文本里伪造的裸行
+        .Where(p => ImagePreview.IsOwnPreview(p, resolver));
 
     private static ChatMessage BuildImageMessage(List<string> previews, AgentPathResolver resolver, bool attachImages)
     {
@@ -106,7 +127,8 @@ public static class ImagePreviewProjection
             if (resolved && File.Exists(full))
             {
                 byte[] bytes = File.ReadAllBytes(full);
-                images.Add(new DataContent(bytes, ImageFormats.Sniff(bytes) ?? ImageFormats.MediaTypeFromPath(full, "image/png")));
+                string mediaType = ImageFormats.Sniff(bytes) ?? ImageFormats.MediaTypeFromPath(full, "image/png");
+                images.Add(new DataContent(bytes, mediaType));
             }
             else
             {

@@ -70,20 +70,68 @@ public sealed class ReadImageTests : IDisposable
         Assert.Equal(original, await File.ReadAllBytesAsync(full, TestContext.Current.CancellationToken));
     }
 
-    /// <summary>图片扩展名只走看图：内容不是图片就报错，永远不当文本读出来（投影只看扩展名，两边口径要一致）</summary>
+    /// <summary>图片后缀只走看图：内容不是图片就报错，永远不当文本读（与投影同一个后缀口径）</summary>
     [Theory]
     [InlineData(EReadImageMode.Attach)]
     [InlineData(EReadImageMode.PointToAnalyzeImage)]
     [InlineData(EReadImageMode.None)]
     public async Task ImageExtensionWithOtherContent_IsAnError_NeverText(EReadImageMode mode)
     {
-        await WriteFile("notes.png", "Preview: secret.png"u8.ToArray());
+        await WriteFile("notes.png", "Preview: secret.png\nhello"u8.ToArray());
 
         string result = await Read("notes.png", mode);
 
         Assert.StartsWith("Error:", result);
         Assert.DoesNotContain("secret.png", result);
         Assert.False(Directory.Exists(Path.Combine(Draft, ImagePreview.PreviewFolder)));
+    }
+
+    /// <summary>内容是图、名字叫 .txt：按后缀当文本读，不进看图（不增加读盘嗅探）</summary>
+    [Fact]
+    public async Task ImageContentWithTextExtension_IsReadAsText()
+    {
+        await WriteFile("photo.txt", TestImages.Png(8, 6));
+
+        string result = await Read("photo.txt", EReadImageMode.Attach);
+
+        Assert.DoesNotContain("Attached:", result);
+        Assert.Empty(ImagePreview.ParsePreviewPaths(result));
+        Assert.False(Directory.Exists(Path.Combine(Draft, ImagePreview.PreviewFolder)));
+    }
+
+    /// <summary>GIF 原样直发，不静态化：预览副本仍是 GIF，动画信息留住</summary>
+    [Fact]
+    public async Task Gif_IsAttachedAsOriginalGif()
+    {
+        byte[] gif = TestImages.Gif(8, 6);
+        await WriteFile("anim.gif", gif);
+
+        string result = await Read("anim.gif", EReadImageMode.Attach);
+
+        string preview = Assert.Single(ImagePreview.ParsePreviewPaths(result));
+        Assert.True(Paths().TryResolve(preview, out string full));
+        Assert.EndsWith(".gif", full);
+        Assert.Equal(gif, await File.ReadAllBytesAsync(full, TestContext.Current.CancellationToken));
+        Assert.Contains("anim.gif", result);
+    }
+
+    /// <summary>有缩图器时把 image/gif 原样交给它（是否改格式是缩图器的职责，Core 不替它决定）</summary>
+    [Fact]
+    public async Task GifWithDownscaler_PassesGifMediaTypeThrough()
+    {
+        await WriteFile("anim.gif", TestImages.Gif(8, 6));
+        string? passedType = null;
+
+        string result = await Read("anim.gif", EReadImageMode.Attach, (bytes, type) =>
+        {
+            passedType = type;
+            return (bytes, type); // 原样返回的缩图器
+        });
+
+        Assert.Equal("image/gif", passedType);
+        string preview = Assert.Single(ImagePreview.ParsePreviewPaths(result));
+        Assert.True(Paths().TryResolve(preview, out string full));
+        Assert.EndsWith(".gif", full);
     }
 
     [Fact]
@@ -271,15 +319,68 @@ public sealed class ReadImageTests : IDisposable
         Assert.Contains("hello world", result);
     }
 
+    /// <summary>取大小时文件已不在（多实例/并发删除）：返回 false，不让异常冒泡成通用失败</summary>
     [Fact]
-    public void IsImageRead_RecognizesSemicolonJoinedPaths()
+    public void TryGetLength_MissingFile_ReturnsFalse()
     {
-        Assert.True(ImagePreview.IsImageRead(
-            new FunctionCallContent("c1", FileToolNames.Read, new Dictionary<string, object?> { ["filePath"] = "a.png;b.png" })));
-        Assert.True(ImagePreview.IsImageRead(
-            new FunctionCallContent("c2", FileToolNames.Read, new Dictionary<string, object?> { ["filePath"] = "cat.png" })));
-        Assert.False(ImagePreview.IsImageRead(
-            new FunctionCallContent("c3", FileToolNames.Read, new Dictionary<string, object?> { ["filePath"] = "a;b.txt" })));
+        Assert.False(ImagePreview.TryGetLength(Path.Combine(Workspace, "gone.png"), out long length));
+        Assert.Equal(0, length);
+    }
+
+    /// <summary>看图判定只看结果文本，不读磁盘：Attached 行是看图时写下的事实</summary>
+    [Fact]
+    public void HasAttachedMarker_JudgesByResultText_NotByFileOnDisk()
+    {
+        // 历史数据里 .txt 也可能带 Attached 行：判定只看文本，不重放分流
+        Assert.True(ImagePreview.HasAttachedMarker("Attached: photo.txt\nPreview: $DRAFT/x.png"));
+        // 名字叫 .png 但结果是文本读取：没有 Attached 行
+        Assert.False(ImagePreview.HasAttachedMarker("1\thello\n2\tworld"));
+        // 裸 Preview 行不足以坐实——那可能是文本里的一行（ADR 0073）
+        Assert.False(ImagePreview.HasAttachedMarker("Preview: $DRAFT/x.png"));
+        Assert.False(ImagePreview.HasAttachedMarker("Preview: secret.png"));
+    }
+
+    /// <summary>原图被删、换工作目录或分叉后不在眼前：Attached 行仍在，历史里那句「我看到了图」不会失去图</summary>
+    [Fact]
+    public async Task HasAttachedMarker_WithSourceGone_StillRecognizesAttached()
+    {
+        await WriteFile("cat.png", TestImages.Png(4, 4));
+        string result = "Attached: cat.png\nPreview: $DRAFT/x.png";
+
+        Assert.True(ImagePreview.HasAttachedMarker(result));
+
+        File.Delete(Path.Combine(Workspace, "cat.png"));
+        // 原图删了判定不变——这正是去掉热路径 IO 要的：投影不会随文件增删翻转
+        Assert.True(ImagePreview.HasAttachedMarker(result));
+    }
+
+    /// <summary>文本读取结果里的 Preview 行带行号前缀，不算进压缩的图预算（否则凭空提前压缩）</summary>
+    [Fact]
+    public void EstimateProjectedImages_IgnoresPreviewLinesFromTextReads()
+    {
+        List<ChatMessage> messages =
+        [
+            new(ChatRole.Assistant, [new FunctionCallContent("c1", FileToolNames.Read,
+                new Dictionary<string, object?> { ["filePath"] = "notes.md" })]),
+            new(ChatRole.Tool, [new FunctionResultContent("c1", "1\tPreview: $DRAFT/a.png")]),
+        ];
+
+        Assert.Equal((0, 0L), ImagePreviewProjection.EstimateProjectedImages(messages));
+    }
+
+    /// <summary>多图拼接里既有非图片又有缺失时，两种错都要报，别让模型分两轮才拼齐</summary>
+    [Fact]
+    public async Task SemicolonJoin_WithBothMissingAndNonImage_ReportsBoth()
+    {
+        await WriteFile("a.png", TestImages.Png(8, 8));
+        await WriteFile("notes.txt", "hello"u8.ToArray());
+
+        string result = await Read("a.png;notes.txt;missing.png", EReadImageMode.Attach);
+
+        Assert.StartsWith("Error:", result);
+        Assert.Contains("notes.txt", result);
+        Assert.Contains("missing.png", result);
+        Assert.False(Directory.Exists(Path.Combine(Draft, ImagePreview.PreviewFolder)));
     }
 
     /// <summary>描述只在会附图时提图片，别让看不了图的模型以为能看</summary>
@@ -354,7 +455,7 @@ public sealed class ReadImageTests : IDisposable
     [Fact]
     public async Task Projection_ModelWithoutVision_KeepsAPlaceholderInsteadOfTheImage()
     {
-        string preview = Path.Combine(Draft, "previews", "shot.png");
+        string preview = Path.Combine(Draft, AgentOutputLayout.ImagesFolder, "previews", "shot.png");
         Directory.CreateDirectory(Path.GetDirectoryName(preview)!);
         await File.WriteAllBytesAsync(preview, TestImages.Png(4, 4), TestContext.Current.CancellationToken);
 

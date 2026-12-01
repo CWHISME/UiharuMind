@@ -56,22 +56,35 @@ public static class VisionTool
         if (imagePaths.Length > MaxImages) return $"Error: 单次最多 {MaxImages} 张图。";
 
         List<ImageInput> images = new();
-        List<string> missing = new();
+        List<string> unusable = new();
         foreach (string imagePath in imagePaths)
         {
             if (!paths.TryResolve(imagePath, out string full) || !File.Exists(full))
             {
-                missing.Add(imagePath);
+                unusable.Add($"找不到 '{imagePath}'");
+                continue;
+            }
+
+            if (!ImagePreview.TryGetLength(full, out long length))
+            {
+                unusable.Add($"找不到 '{imagePath}'");
+                continue;
+            }
+            if (length > ImagePreview.MaxImageReadBytes)
+            {
+                unusable.Add($"'{imagePath}' 有 {GameUtils.FormatBytes(length)}，超过上限");
                 continue;
             }
 
             byte[] imageBytes = await File.ReadAllBytesAsync(full, cancellationToken).ConfigureAwait(false);
-            images.Add(new ImageInput(imageBytes, ImageFormats.MediaTypeFromPath(full, "image/jpeg")));
+            // 后缀决定要不要读图，格式仍按内容嗅探（扩展名写错也能认对）
+            string mediaType = ImageFormats.Sniff(imageBytes) ?? ImageFormats.MediaTypeFromPath(full, "image/jpeg");
+            images.Add(new ImageInput(imageBytes, mediaType));
         }
 
-        // 任一缺失就整体报错并列出全部缺失路径,让模型修正后重试;
+        // 任一不可用就整体报错并列出全部原因,让模型修正后重试;
         // 不搞「缺的跳过、剩的分析」——那会让模型误以为全部分析了
-        if (missing.Count > 0) return $"Error: 找不到图片文件：{string.Join(", ", missing)}";
+        if (unusable.Count > 0) return $"Error: 图片无法使用——{string.Join("；", unusable)}。";
 
         ImageVisionPromptAction skill = new(images);
 

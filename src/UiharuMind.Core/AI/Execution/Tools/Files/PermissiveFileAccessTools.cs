@@ -46,8 +46,9 @@ internal sealed class PermissiveFileAccessTools
         "读取文件的内容；传目录则列出该目录下的文件与目录（只列这一层）。可通过传递 whole 参数读全文，outline 读大纲，大文件先看结构，再按行号只读需要的段。注意每行前的「行号+制表符」是参照，不是文件内容。";
 
     private const string ReadImagesDescription =
-        " 也可以直接用于读取/查看图片。多张图片可用分号（;）拼接在一个 filePath 里（如 \"a.png;b.png\"）一次附加多张，"
-        + "拼接里的每一项都必须是图片路径；路径本身含分号的单个文件仍按完整路径读，不受影响。"; //只有视觉模型的装配才说
+        " 也可以直接用于读取/查看图片，支持 JPEG、PNG、GIF、WebP（按后缀分流，具体格式按内容嗅探）。"
+        + "多张图片可用分号（;）拼接在一个 filePath 里（如 \"a.png;b.png\"）一次附加多张，"
+        + "拼接里的每一项都必须是图片；路径本身含分号的单个文件仍按完整路径读，不受影响。"; //只有视觉模型的装配才说
 
     private const string SearchPathDescription = //Glob 与 Grep 的 path 参数共用
         "可选，省略则搜索整个工作目录。需要缩小搜索范围时传一个子目录或单个文件。";
