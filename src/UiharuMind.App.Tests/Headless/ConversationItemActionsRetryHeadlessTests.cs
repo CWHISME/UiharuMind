@@ -11,9 +11,8 @@ namespace UiharuMind.App.Tests.Headless;
 /// 重试完整流程。挂在无头集合是因为 <see cref="ConversationItemFactory.CreateUser"/>
 /// 会取角色头像（Avalonia 资源），普通 xunit 环境没有应用上下文。
 ///
-/// 验的是重试语义：用户/助手消息都以自己为锚——历史截到这条为止（它之前的全部保留），
-/// 界面条目从这条气泡起删。助手消息重试不再回溯到它前面的提问（否则重试一条靠前的
-/// 回复会把整个对话卷进去），而是触发无输入续写：提问留在历史里，让模型接着生成。
+/// 验的是重试语义：点中的消息保留，只删它之后的，由无输入轮接着生成。
+/// 最后一条也一样——后面没内容可删就原地不动，只续写。
 /// </summary>
 [Collection(HeadlessCollection.Name)]
 public class ConversationItemActionsRetryHeadlessTests
@@ -36,11 +35,11 @@ public class ConversationItemActionsRetryHeadlessTests
     private static ChatSession TransientSession() => new() { IsTransient = true };
 
     /// <summary>
-    /// 重试中间的一条助手回复：以它自己为锚，删掉它及之后；它的提问与更早的对话保留，
-    /// 无输入续写（Rerun 收到 null）。
+    /// 用户报告的场景：点<b>最后一条</b>助手回复的「从此处重试」。它后面没有内容可删，
+    /// 这条回复与它的思考必须原地保留——旧实现删了它，续写于是从前一条思考开始，画出两份思考。
     /// </summary>
     [Fact]
-    public void RetryingAssistantMessage_TruncatesFromItselfAndRerunsWithoutInput()
+    public void RetryingLastAssistantReply_KeepsItAndRerunsWithoutInput()
     {
         HeadlessUi.Run(() =>
         {
@@ -64,29 +63,25 @@ public class ConversationItemActionsRetryHeadlessTests
 
             replyBubble1.RetryCommand.ExecuteAsync(null).GetAwaiter().GetResult();
 
-            // 历史截到该条为止:它的提问也保留
-            Assert.Equal(3, session.History.Count);
-            Assert.Same(user0, session.History[0]);
-            Assert.Same(reply0, session.History[1]);
-            Assert.Same(user1, session.History[2]);
+            // 四条历史一条不少,点中的那条还在末尾
+            Assert.Equal(4, session.History.Count);
+            Assert.Same(reply1, session.History[3]);
 
-            // 无输入续写,不是拿提问重跑
             Assert.Equal(1, host.RerunCount);
             Assert.Null(host.LastInput);
 
-            // 界面从该条气泡起删:剩 [user0, reply0, user1],不再补用户气泡
-            Assert.Equal(3, items.Count);
-            Assert.Same(user1, items[2].SourceMessage);
+            // 四条气泡一条不少,点中的那条还在
+            Assert.Equal(4, items.Count);
+            Assert.Same(reply1, items[3].SourceMessage);
         });
     }
 
     /// <summary>
-    /// 用户报告的场景:重试<b>第一条</b>助手回复。旧实现回溯到它前面的提问重跑整轮,
-    /// 而提问就是首句——于是整个对话退回到开头。新语义以它自己为锚,只删它及之后,
-    /// 首句提问与后续提问都保留,从这条回复的位置续写。
+    /// 点中间那条助手回复：保留它，删它之后的提问与回复，从这条后面续写。
+    /// 开场白旁白与首句都不动。
     /// </summary>
     [Fact]
-    public void RetryingFirstAssistantReply_KeepsEverythingBeforeIt()
+    public void RetryingMiddleAssistantReply_KeepsItAndTruncatesAfterIt()
     {
         HeadlessUi.Run(() =>
         {
@@ -115,16 +110,17 @@ public class ConversationItemActionsRetryHeadlessTests
 
             replyBubble0.RetryCommand.ExecuteAsync(null).GetAwaiter().GetResult();
 
-            // 开场白 + 首句都保留,删掉的是这条回复及其后
-            Assert.Equal(2, session.History.Count);
+            // 开场白 + 首句 + 点中的回复都保留,删的是它之后的两条
+            Assert.Equal(3, session.History.Count);
             Assert.Same(opening, session.History[0]);
             Assert.Same(user0, session.History[1]);
+            Assert.Same(reply0, session.History[2]);
             Assert.Equal(1, host.RerunCount);
             Assert.Null(host.LastInput);
 
-            // 界面:开场白 + 首句气泡保留
-            Assert.Equal(2, items.Count);
-            Assert.Same(user0, items[1].SourceMessage);
+            // 界面同理:点中的气泡还在
+            Assert.Equal(3, items.Count);
+            Assert.Same(reply0, items[2].SourceMessage);
         });
     }
 
@@ -154,14 +150,98 @@ public class ConversationItemActionsRetryHeadlessTests
 
             userBubble1.RetryCommand.ExecuteAsync(null).GetAwaiter().GetResult();
 
-            // 用户消息重试语义不变:从它自己起删,以它为输入重跑
-            Assert.Equal(2, session.History.Count);
+            // 用户消息同一口径:保留点中的提问,删它之后的回复,无输入续写
+            Assert.Equal(3, session.History.Count);
             Assert.Same(user0, session.History[0]);
             Assert.Same(reply0, session.History[1]);
-            Assert.Same(user1, host.LastInput);
+            Assert.Same(user1, session.History[2]);
+            Assert.Null(host.LastInput);
 
             Assert.Equal(3, items.Count);
             Assert.Same(user1, items[2].SourceMessage);
+        });
+    }
+
+    /// <summary>
+    /// 点中间那条重试：被删消息的工具卡必须一起走。
+    /// 这些卡的来源指向被删的消息；工具配对保留下来的结果消息本身不产条目，
+    /// 界面漏删的卡不会再被对账补画，必须当场摘干净。
+    /// </summary>
+    [Fact]
+    public void RetryingMiddleMessage_DiscardsToolCardsOfDeletedMessages()
+    {
+        HeadlessUi.Run(() =>
+        {
+            ChatSession session = TransientSession();
+            ObservableCollection<ConversationItemBase> items = new();
+            RecordingHost host = new(session);
+            ConversationItemActions actions = new(items, host, new RecordingMessageService(),
+                new ConversationItemSink(items));
+
+            ChatMessage user0 = new(ChatRole.User, "问题1");
+            ChatMessage reply0 = new(ChatRole.Assistant, "回答1");
+            ChatMessage user1 = new(ChatRole.User, "问题2");
+            ChatMessage reply1 = new(ChatRole.Assistant, "回答2");
+            session.History.AddRange([user0, reply0, user1, reply1]);
+
+            items.Add(actions.Wire(ConversationItemFactory.CreateUser("问题1", user0), user0));
+            TextConversationItem clicked = actions.Wire(ConversationItemFactory.CreateAssistant(null), reply0);
+            items.Add(clicked);
+            items.Add(actions.Wire(ConversationItemFactory.CreateUser("问题2", user1), user1));
+            items.Add(actions.Wire(ConversationItemFactory.CreateAssistant(null), reply1));
+
+            // 这张卡属于被删的 reply1，虽然排在末尾也必须摘掉
+            ToolCallItem staleCard = new() { CallId = "stale", SourceMessage = reply1 };
+            items.Add(staleCard);
+
+            clicked.RetryCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+
+            Assert.Equal(2, session.History.Count);
+            Assert.Same(reply0, session.History[1]);
+
+            Assert.Equal(2, items.Count);
+            Assert.Same(reply0, items[1].SourceMessage);
+            Assert.DoesNotContain(staleCard, items);
+        });
+    }
+
+    /// <summary>
+    /// 点中的消息自己的工具卡要留下：它的来源就是点中那条，虽然位置排在气泡后面。
+    /// 纯按位置删会误摘它，而对账不会补画（工具结果消息不产自己的条目）。
+    /// </summary>
+    [Fact]
+    public void RetryingMiddleMessage_KeepsClickedMessagesOwnToolCard()
+    {
+        HeadlessUi.Run(() =>
+        {
+            ChatSession session = TransientSession();
+            ObservableCollection<ConversationItemBase> items = new();
+            RecordingHost host = new(session);
+            ConversationItemActions actions = new(items, host, new RecordingMessageService(),
+                new ConversationItemSink(items));
+
+            ChatMessage user0 = new(ChatRole.User, "问题1");
+            ChatMessage reply0 = new(ChatRole.Assistant, "回答1");
+            ChatMessage user1 = new(ChatRole.User, "问题2");
+            session.History.AddRange([user0, reply0, user1]);
+
+            items.Add(actions.Wire(ConversationItemFactory.CreateUser("问题1", user0), user0));
+            TextConversationItem clicked = actions.Wire(ConversationItemFactory.CreateAssistant(null), reply0);
+            items.Add(clicked);
+            // 来源指向点中的 reply0，位置却在它后面
+            ToolCallItem ownCard = new() { CallId = "own", SourceMessage = reply0 };
+            items.Add(ownCard);
+            items.Add(actions.Wire(ConversationItemFactory.CreateUser("问题2", user1), user1));
+
+            clicked.RetryCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+
+            Assert.Equal(2, session.History.Count);
+            Assert.Same(reply0, session.History[1]);
+
+            // 自己的卡留下，后面的提问走
+            Assert.Equal(3, items.Count);
+            Assert.Contains(ownCard, items);
+            Assert.DoesNotContain(user1, items.Select(x => x.SourceMessage));
         });
     }
 }

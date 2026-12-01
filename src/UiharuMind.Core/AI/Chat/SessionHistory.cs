@@ -9,6 +9,7 @@
 
 using System.Collections;
 using Microsoft.Extensions.AI;
+using UiharuMind.Core.AI.Execution.History;
 
 namespace UiharuMind.Core.AI.Chat;
 
@@ -196,6 +197,33 @@ public sealed class SessionHistory : IList<ChatMessage>, IReadOnlyList<ChatMessa
 
             removedCount = _items.Count - index;
             _items.RemoveRange(index, removedCount);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 保留指定消息（认实例引用），从它<b>之后</b>删到末尾。与 <see cref="RemoveTailFrom"/> 同理，
+    /// 下标与删除在锁内一次完成。截断点会随工具调用配对后移，避免留下悬空的 call/result 对。
+    /// </summary>
+    /// <param name="anchor">要保留的那条消息</param>
+    /// <param name="index">实际删除的起始下标；锚点不在历史里时为 -1</param>
+    /// <param name="removedCount">删掉的条数；锚点已是最后一条时为 0</param>
+    /// <returns>锚点在历史里返回 true（即便没有后续可删）；不在返回 false</returns>
+    public bool RemoveTailAfter(ChatMessage anchor, out int index, out int removedCount)
+    {
+        lock (_gate)
+        {
+            int anchorIndex = _items.IndexOf(anchor);
+            if (anchorIndex < 0)
+            {
+                index = -1;
+                removedCount = 0;
+                return false;
+            }
+
+            index = HistoryEditRange.ExpandKeptPrefix(_items, anchorIndex + 1);
+            removedCount = _items.Count - index;
+            if (removedCount > 0) _items.RemoveRange(index, removedCount);
             return true;
         }
     }

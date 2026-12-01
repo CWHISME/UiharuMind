@@ -603,15 +603,9 @@ public sealed class ConversationItemActions
     }
 
     /// <summary>
-    /// 从某条消息起重新生成。也是「重新生成上一条」那个命令的落点。
-    ///
-    /// 用户消息以自己为锚:删掉它及之后,再以它为输入重跑一轮(提问本体由重跑写回)。
-    /// 助手消息同样以自己为锚:删掉它及之后,历史停在它前面的内容,由无输入轮续写新回复——
-    /// 不再回溯到它前面的提问重跑整轮(那样会把提问和更早的对话一起卷进去,
-    /// 重试一条靠前的回复就退回到整个对话开头)。
-    ///
-    /// <b>两种消息都先弹确认</b>:重试就是删历史,删掉的那段不会自己回来——删一条也一样,
-    /// 何况用户消息被删掉的那一轮里往往还连着工具往返与后续对话
+    /// 从某条消息重新生成：<b>点中的那条保留</b>，只删它之后的内容，再由无输入轮接着生成。
+    /// 用户与助手气泡同一口径——最后一条也一样：它后面没有内容可删，就直接续写，不退化为删自己。
+    /// 有内容要删时先弹确认——删掉的那段不会自己回来。
     /// </summary>
     /// <param name="item">条目</param>
     public async Task Retry(ConversationItemBase item)
@@ -619,44 +613,46 @@ public sealed class ConversationItemActions
         ChatSession? session = _host.Session;
         if (session == null || item.SourceMessage == null || _host.IsGenerating) return;
 
-        int index = session.History.IndexOf(item.SourceMessage);
-        if (index < 0) return;
+        ChatMessage input = item.SourceMessage;
+        ChatMessage[] history = session.History.Snapshot();
+        int anchor = Array.IndexOf(history, input);
+        if (anchor < 0) return;
 
-        // 从这条消息起删(含它自己):重试 = 替换它及之后的内容
-        int doomedCount = session.History.Count - index;
-        string confirmText = string.Format(Loc.Text(LangKey.MessageRetryTurnConfirmFormat), doomedCount);
-        if (!await _messageService.ConfirmAsync(confirmText)) return;
+        // 截断点在锚点之后(工具配对会再往后挪)。没有后续可删时直接续写、不弹确认
+        int keep = HistoryEditRange.ExpandKeptPrefix(history, anchor + 1);
+        int doomedCount = history.Length - keep;
+        if (doomedCount > 0)
+        {
+            string confirmText = string.Format(Loc.Text(LangKey.MessageRetryTurnConfirmFormat), doomedCount);
+            if (!await _messageService.ConfirmAsync(confirmText)) return;
+        }
 
         // 弹窗期间历史可能被压缩、被别的窗口删短、也被别的写方追加：下标与删除必须一次完成。
         // 分三步的话，删短会让 RemoveRange 越界抛 ArgumentException，追加会让区间多吞别人刚写进去的消息。
         // 认的是消息实例，不是那个可能已经失效的数字
-        if (!session.History.RemoveTailFrom(item.SourceMessage, out index, out doomedCount))
+        if (!session.History.RemoveTailAfter(input, out int index, out doomedCount))
             return; //这条已经不在历史里了，无从重试
 
-        ChatMessage input = item.SourceMessage;
         session.Save();
         // 停在旧消息那段时截到这里正好让窗口接回末尾,新一轮接着往末尾追加,不必整窗重放
-        _host.NoteHistoryRemoved(Enumerable.Range(index, doomedCount).ToList());
+        if (doomedCount > 0) _host.NoteHistoryRemoved(Enumerable.Range(index, doomedCount).ToList());
 
-        // 界面侧从<b>该条气泡</b>起删:用户与助手都以自己为锚,不需再前移到提问气泡
+        // 界面侧删除起点:第一条来源落在被删消息里的条目,从它起按位置删到末尾。
+        // 不能纯按位置——点中消息自己的工具卡来源就是它自己(配对保住的结果消息),
+        // 排在气泡后面却必须留下;也不能纯按来源——那样后一轮的工具卡会漏删。
+        // 走 sink 而非集合自带的 DiscardRange 才会销身份,否则对账重画撞死键会被静默吞掉。
         int itemIndex = _items.IndexOf(item);
-        // 必须走 sink：直接 DiscardRange 只摘条目不销身份，重建的用户气泡撞上同一死键会被
-        // sink.Add 静默吞掉——用户重试后连自己的提问都看不见（实机确定路径）
-        if (itemIndex >= 0) _sink.DiscardRange(itemIndex, _items.Count - itemIndex); //截断的这一段不再回来
+        if (itemIndex >= 0 && doomedCount > 0)
+        {
+            HashSet<ChatMessage> doomedMessages = new(history.Skip(keep), ReferenceEqualityComparer.Instance);
+            int from = itemIndex + 1;
+            while (from < _items.Count &&
+                   (_items[from].SourceMessage == null || !doomedMessages.Contains(_items[from].SourceMessage)))
+                from++;
+            if (from < _items.Count) _sink.DiscardRange(from, _items.Count - from);
+        }
 
-        if (item.SourceMessage.Role == ChatRole.Assistant)
-        {
-            // 无输入续写:提问与更早的对话都留在历史里,模型基于它们直接生成新回复
-            _host.Rerun(null);
-        }
-        else
-        {
-            // 用户消息:提问由这轮请求写回(与发送同一条路)。身份与发送那一格同一口径
-            TextConversationItem bubble = Wire(ConversationItemFactory.CreateUser(
-                ChatMessageDisplay.TextOf(input), input), input);
-            bubble.SetIdentity(ConversationItemIdentity.ForMessage(input, EConversationItemKind.Text));
-            _sink.Add(bubble);
-            _host.Rerun(input);
-        }
+        // 点中的那条还在历史里,无输入续写即可。用户消息不能再写回一次,否则历史里出现两条提问
+        _host.Rerun(null);
     }
 }

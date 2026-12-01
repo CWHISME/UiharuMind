@@ -15,10 +15,9 @@ namespace UiharuMind.App.Tests.Conversation;
 /// <summary>
 /// 重试入口的挂载规则与确认弹窗。
 ///
-/// 重试语义是「从这条消息起重新生成」：用户消息以自己为锚（删掉它及之后，重跑一轮）；
-/// 助手消息同样以自己为锚（删掉它及之后，由无输入轮续写新回复）——<b>不再回溯到它前面
-/// 最近的提问重跑整轮</b>，否则重试一条靠前的回复会把提问和更早的对话一起卷进去。
-/// 旁白（开场白/子代理报告）不提供重试。用户与助手消息重试都先弹确认——删了回不来。
+/// 重试语义是「从这条<b>之后</b>重新生成」：点中的消息保留，只删它之后的，由无输入轮续写。
+/// 用户与助手气泡同一口径。最后一条也一样——它后面没内容可删，就直接续写，不删自己。
+/// 旁白（开场白/子代理报告）不提供重试。
 ///
 /// 完整流程（历史截断 + 界面条目处理）会构造真实气泡、依赖 Avalonia 资源，
 /// 放在 <c>Headless</c> 的 <c>ConversationItemActionsRetryHeadlessTests</c>。
@@ -95,17 +94,17 @@ public class ConversationItemActionsRetryTests
     }
 
     /// <summary>
-    /// 助手消息重试不再要求前面存在用户提问：以这条回复自己为锚，删掉它及之后，
-    /// 触发无输入续写。历史里只有它一条时，删除后历史为空，Rerun 收到 null。
+    /// 用户点中的就是<b>最后一条</b>助手回复：它后面没有内容可删，回复必须原地保留，
+    /// 只触发无输入续写。这是用户报告的 bug——旧实现退化成删自己，续写于是从前一条思考开始。
     /// </summary>
     [Fact]
-    public async Task RetryingAssistantWithoutAnchorUser_TruncatesFromItself()
+    public async Task RetryingLastAssistantMessage_KeepsItAndRerunsWithoutInput()
     {
         ChatSession session = TransientSession();
         ObservableCollection<ConversationItemBase> items = new();
         RecordingHost host = new(session);
-        ConversationItemActions actions = new(items, host, new RecordingMessageService(),
-            new ConversationItemSink(items));
+        RecordingMessageService confirms = new();
+        ConversationItemActions actions = new(items, host, confirms, new ConversationItemSink(items));
 
         ChatMessage reply = AssistantText("开场回复");
         session.History.Add(reply);
@@ -114,14 +113,16 @@ public class ConversationItemActionsRetryTests
 
         await item.RetryCommand.ExecuteAsync(null);
 
-        Assert.Empty(session.History);
-        Assert.Empty(items); //条目从自己起删,不留
+        Assert.Single(session.History);
+        Assert.Same(reply, session.History[0]); //点中的那条还在
+        Assert.Single(items); //界面条目也还在
+        Assert.Equal(0, confirms.ConfirmCount); //没有内容可删,不弹确认
         Assert.Equal(1, host.RerunCount);
-        Assert.Null(host.LastInput); //无输入续写
+        Assert.Null(host.LastInput);
     }
 
     /// <summary>
-    /// 开场白旁白留在历史里：助手消息重试以自己为锚，旁白不是重试对象，不动它。
+    /// 开场白旁白留在历史里：点最后一条回复时旁白和回复都不动。
     /// </summary>
     [Fact]
     public async Task RetryingAssistantWithNarrationBefore_KeepsNarration()
@@ -143,16 +144,16 @@ public class ConversationItemActionsRetryTests
 
         await item.RetryCommand.ExecuteAsync(null);
 
-        Assert.Single(session.History);
+        Assert.Equal(2, session.History.Count);
         Assert.Same(narration, session.History[0]);
+        Assert.Same(reply, session.History[1]);
         Assert.Equal(1, host.RerunCount);
         Assert.Null(host.LastInput);
     }
 
     /// <summary>
-    /// 重试要删掉这条及之后的内容，删了回不来：用户消息与助手消息<b>都先弹确认</b>。
-    /// 用户消息这边尤其要问——被删掉的那一轮里往往还连着工具往返与后续对话。
-    /// 确认拒绝则历史与条目都不动、也不重跑。
+    /// 有内容要删时先弹确认，拒绝则历史与条目都不动、也不重跑。
+    /// 用户消息点中的是中间那条，保留它、删它之后的 1 条。
     /// </summary>
     [Fact]
     public async Task RetryingUserMessage_ConfirmsFirst_AndRespectsCancel()
@@ -175,15 +176,15 @@ public class ConversationItemActionsRetryTests
         await item.RetryCommand.ExecuteAsync(null);
 
         Assert.Equal(1, confirms.ConfirmCount);
-        Assert.Contains("2", confirms.LastConfirm); //这一条及之后共 2 条
+        Assert.Contains("1", confirms.LastConfirm); //这一条之后共 1 条
         Assert.Equal(4, session.History.Count);
         Assert.Single(items);
         Assert.Equal(0, host.RerunCount);
     }
 
-    /// <summary>用户消息确认通过后照旧:从它自己起删,以它为输入重跑</summary>
+    /// <summary>用户消息确认通过后:保留它、删它之后的回复,无输入续写</summary>
     [Fact]
-    public async Task RetryingUserMessage_ConfirmApproved_RerunsWithThatMessage()
+    public async Task RetryingUserMessage_ConfirmApproved_KeepsItAndRerunsWithoutInput()
     {
         ChatSession session = TransientSession();
         ObservableCollection<ConversationItemBase> items = new();
@@ -203,19 +204,17 @@ public class ConversationItemActionsRetryTests
         await item.RetryCommand.ExecuteAsync(null);
 
         Assert.Equal(1, confirms.ConfirmCount);
-        Assert.Equal(2, session.History.Count);
-        Assert.Same(user1, host.LastInput);
+        Assert.Equal(3, session.History.Count);
+        Assert.Same(user1, session.History[2]); //点中的提问还在
+        Assert.Null(host.LastInput); //提问已在历史里,不再写回一次
     }
 
     /// <summary>
-    /// 用户重试后自己的提问气泡必须重新出现。
-    ///
-    /// 旧用例用 items.Add 直塞条目、身份表是空的，撞不上死键；这里按生产路径经 sink 登记。
-    /// Retry 会 DiscardRange 掉旧气泡再以同一条消息的身份 Add 新气泡——若 DiscardRange 只摘条目
-    /// 不销身份，新气泡会被判重静默吞掉，用户就再也看不见自己刚重试的提问。
+    /// 点中的用户气泡原地保留，身份登记不动；它之后的气泡与身份一起摘掉。
+    /// 用生产路径经 sink 登记，确认截掉的那条不会留下死键。
     /// </summary>
     [Fact]
-    public async Task RetryingUserMessage_RebuildsTheBubbleEvenWhenIdentityWasRegistered()
+    public async Task RetryingUserMessage_KeepsClickedBubble_AndClearsAfterIt()
     {
         ChatSession session = TransientSession();
         ObservableCollection<ConversationItemBase> items = new();
@@ -236,25 +235,26 @@ public class ConversationItemActionsRetryTests
         Assert.True(sink.Add(bubble));
         TextConversationItem trailing = new(false, false) { Message = "回答2" };
         trailing.SetIdentity(ConversationItemIdentity.ForMessage(reply1, EConversationItemKind.Text));
+        actions.Wire(trailing, reply1);
         Assert.True(sink.Add(trailing));
 
         await bubble.RetryCommand.ExecuteAsync(null);
 
-        // 截掉的旧气泡都走了；新气泡顶上，身份是同一条消息的那一个
-        TextConversationItem rebuilt = Assert.Single(items.OfType<TextConversationItem>());
-        Assert.NotSame(bubble, rebuilt);
-        Assert.Equal("问题2", rebuilt.Message);
-        Assert.Same(user1, rebuilt.SourceMessage);
+        // 点中的气泡就是原来那只，身份不受影响；后面那只连同身份一起走
+        TextConversationItem kept = Assert.Single(items.OfType<TextConversationItem>());
+        Assert.Same(bubble, kept);
+        Assert.Same(user1, kept.SourceMessage);
         Assert.True(sink.IsRendered(user1, EConversationItemKind.Text));
-        Assert.Equal(2, session.History.Count);
-        Assert.Same(user1, host.LastInput);
+        Assert.False(sink.IsRendered(reply1, EConversationItemKind.Text));
+        Assert.Equal(3, session.History.Count);
+        Assert.Null(host.LastInput);
     }
 
     /// <summary>
-    /// 助手消息同样一律先问：只删它自己一条也问，删了回不来
+    /// 中间那条助手回复有后续可删：先弹确认，拒绝则一条不动。
     /// </summary>
     [Fact]
-    public async Task RetryingAssistant_AlwaysConfirms_EvenForASingleMessage()
+    public async Task RetryingAssistant_ConfirmsBeforeTruncating_AndRespectsCancel()
     {
         ChatSession session = TransientSession();
         ObservableCollection<ConversationItemBase> items = new();
@@ -268,22 +268,22 @@ public class ConversationItemActionsRetryTests
         ChatMessage reply1 = AssistantText("回答2");
         session.History.AddRange([user0, reply0, user1, reply1]);
 
-        ProbeItem item = actions.Wire(new ProbeItem(), reply1);
+        ProbeItem item = actions.Wire(new ProbeItem(), reply0);
         items.Add(item);
 
         await item.RetryCommand.ExecuteAsync(null);
 
         Assert.Equal(1, confirms.ConfirmCount);
-        Assert.Contains("1", confirms.LastConfirm); //只删 1 条也问
+        Assert.Contains("2", confirms.LastConfirm); //这条之后共 2 条
         Assert.Equal(4, session.History.Count);
         Assert.Equal(0, host.RerunCount);
     }
 
     /// <summary>
-    /// 同样的大跨度,确认通过则照常执行:从这条起删,无输入续写。
+    /// 同样的大跨度,确认通过则保留点中的那条、删它之后,无输入续写。
     /// </summary>
     [Fact]
-    public async Task RetryingAssistant_ConfirmApproved_TruncatesFromItself()
+    public async Task RetryingAssistant_ConfirmApproved_KeepsItAndTruncatesAfterIt()
     {
         ChatSession session = TransientSession();
         ObservableCollection<ConversationItemBase> items = new();
@@ -305,8 +305,9 @@ public class ConversationItemActionsRetryTests
         await item.RetryCommand.ExecuteAsync(null);
 
         Assert.Equal(1, confirms.ConfirmCount);
-        Assert.Single(session.History);
+        Assert.Equal(2, session.History.Count);
         Assert.Same(user0, session.History[0]);
+        Assert.Same(reply0, session.History[1]); //点中的回复还在
         Assert.Equal(1, host.RerunCount);
         Assert.Null(host.LastInput);
     }

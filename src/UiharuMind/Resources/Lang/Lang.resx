@@ -957,7 +957,7 @@ Hit rate = cached input / reported input. The row above is the session total, wi
         <value>Delete this message and its related content ({0} items in total)? This cannot be undone.</value>
     </data>
     <data name="MessageRetryTurnConfirmFormat" xml:space="preserve">
-        <value>Regenerating will delete the {0} messages after this one and start over from here. Continue?</value>
+        <value>Regenerating will keep this message, delete the {0} messages after it and continue from here. Continue?</value>
     </data>
     <data name="SystemPrompt" xml:space="preserve">
         <value>SystemPrompt</value>

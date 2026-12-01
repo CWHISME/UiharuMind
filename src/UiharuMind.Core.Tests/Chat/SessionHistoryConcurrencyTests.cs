@@ -200,6 +200,46 @@ public class SessionHistoryConcurrencyTests
         Assert.Single(history.Snapshot(), first);
     }
 
+    /// <summary>
+    /// 从此处重试保留锚点、删其后：锚点带着未答的工具调用时，截断点要后移到它的结果之后，
+    /// 不能把结果删掉留下悬空 call。锚点是最后一条时什么都不删。
+    /// </summary>
+    [Fact]
+    public void RemoveTailAfter_KeepsAnchor_AndExpandsPastItsToolResult()
+    {
+        ChatMessage first = new(ChatRole.User, "第一句");
+        ChatMessage anchor = new(ChatRole.Assistant,
+        [
+            new TextContent("查一下"),
+            new FunctionCallContent("c1", "read_file", null),
+        ]);
+        ChatMessage result = new(ChatRole.Tool, [new FunctionResultContent("c1", "ok")]);
+        ChatMessage tail = new(ChatRole.User, "之后的话");
+        SessionHistory history = new([first, anchor, result, tail]);
+
+        Assert.True(history.RemoveTailAfter(anchor, out int index, out int removedCount));
+        Assert.Equal(3, index);
+        Assert.Equal(1, removedCount);
+        Assert.Equal(new[] { first, anchor, result }, history.Snapshot());
+
+        // 最后一条：原地不动
+        Assert.True(history.RemoveTailAfter(result, out int lastIndex, out int lastCount));
+        Assert.Equal(3, lastIndex);
+        Assert.Equal(0, lastCount);
+        Assert.Equal(3, history.Count);
+
+        // 锚点还活着(工具配对把它和结果一起保住了)：再截一次只会删到它之后,依旧返回 true
+        Assert.True(history.RemoveTailAfter(anchor, out int againIndex, out int againCount));
+        Assert.Equal(3, againIndex);
+        Assert.Equal(0, againCount);
+
+        // 拿一条确实不在历史里的消息：返回 false
+        ChatMessage gone = new(ChatRole.Assistant, "早已删掉");
+        Assert.False(history.RemoveTailAfter(gone, out int goneIndex, out int goneCount));
+        Assert.Equal(-1, goneIndex);
+        Assert.Equal(0, goneCount);
+    }
+
     /// <summary>截断与并发追加同跑：不抛、前缀保住。锚点被第一次截断删掉后，后续调用都认不出它</summary>
     [Fact]
     public async Task RemoveTailFrom_WhileAnotherThreadAppends_NeverThrows()
