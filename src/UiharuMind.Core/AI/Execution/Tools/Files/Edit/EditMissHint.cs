@@ -33,41 +33,123 @@ internal static class EditMissHint
     /// 组装 NotFound 话术
     /// </summary>
     /// <param name="index">第几条编辑</param>
-    /// <param name="oldString">模型给的 oldString</param>
+    /// <param name="oldString">要对着找的原文；<paramref name="segment"/> 不为 0 时是其中一段</param>
     /// <param name="label">出现在话术里的文件名</param>
     /// <param name="fileLines">文件逐行正文（不含行终止符）</param>
+    /// <param name="segment">段号：0 整串 oldString；1 开头一段；k ≥ 2 第 k 段</param>
+    /// <param name="firstLine">候选只在这个行号（1 起算）之后找，与定位器的搜索域一致；不限定时传 1</param>
+    /// <param name="fragment">这一段是行内片段（记号没独占一行）：前后换行不算内容，比较按「行里是否含有」</param>
     /// <returns>给模型的话术</returns>
-    public static string Build(int index, string oldString, string label, IReadOnlyList<string> fileLines)
+    public static string Build(int index, string oldString, string label, IReadOnlyList<string> fileLines,
+        int segment = 0, int firstLine = 1, bool fragment = false)
     {
-        string[] anchors = oldString.Split('\n').Select(a => a.TrimEnd()).ToArray();
+        Naming naming = segment == 0 ? Naming.ForWhole(index) : Naming.ForSegment(index, segment);
+        string[] all = fileLines.Select(l => l.TrimEnd()).ToArray();
+        int skip = Math.Clamp(firstLine - 1, 0, all.Length);
+        var context = new HintContext(label, naming, skip, all);
+
+        // 行内片段常带前导换行（记号写在行尾），留着会让首行成空串
+        string text = fragment ? oldString.Trim('\n') : oldString;
+        string[] anchors = text.Split('\n').Select(a => a.TrimEnd()).ToArray();
         // 镜像 LocateByLineWindow：尾随换行产生的空末段只表示「连换行一起换」，不参与评分
         if (anchors.Length > 1 && anchors[^1].Length == 0) anchors = anchors[..^1];
 
-        // 评不了分的情况给不出候选：直接指路 Read，不再说「照下面最接近的匹配」
+        // 开头一段已经在文件末尾：这一段不可能落在它之后（整串与头段自身也会把 firstLine 传成 1，别把空文件卷进来）
+        if (segment >= 2 && firstLine > all.Length)
+        {
+            string move = "把这一段挪到开头一段之前，或者换一个更靠前的开头一段。";
+            return BeforeSearch(anchors, all, all.Length, fragment) is { } above
+                ? $"{naming.Short}原文就在第 {above.Line} 行（{RowSummary(anchors.Length, fragment)}{Plural(above.Count)}），"
+                  + $"而开头一段已经是文件末尾（第 {all.Length} 行）——{move}"
+                : $"{naming.Short}不可能在开头一段之后找到：开头一段已经是文件末尾（第 {all.Length} 行），"
+                  + $"后面没有内容可找。{move}";
+        }
+
+        (int Line, int Count)? before = skip > 0 ? BeforeSearch(anchors, all, skip, fragment) : null;
+
+        // 评不了分的情况给不出候选：指路 Read；搜索起点之前那处原文也算有用的线索
         if (anchors.Length == 0 || anchors.Length > MaxBlockLines
             || anchors.Any(a => a.Length > MaxLineChars) || anchors.All(a => a.Length == 0))
         {
-            return WithoutCandidate(index, label);
+            return before is { } far
+                ? BeforeSearchReason(context, far.Line, far.Count, anchors.Length, firstLine, fragment)
+                : WithoutCandidate(context);
         }
 
-        string[] file = fileLines.Select(l => l.TrimEnd()).ToArray();
+        // 候选只从定位器搜过的区里挑：搜索起点之前的文本算「没找到」但不该占候选表
+        string[] file = all[skip..];
         Alignment? window = AlignByWindow(anchors, file);
         Alignment? gapped = anchors.Length >= 3 ? AlignWithGaps(anchors, file) : null;
         // 行对齐只在它真的用到了缺行/多行、且比等长窗口少解释不了的行时才采用
         Alignment? best = gapped != null && (window == null || gapped.Unmatched < window.Unmatched) ? gapped : window;
 
-        return best == null ? WithoutCandidate(index, label) : WithCandidate(index, label) + Render(best, anchors, file);
+        if (best == null)
+        {
+            // 搜过的区里没有像样的候选：搜索起点之前那处才该当主语
+            return before is { } only
+                ? BeforeSearchReason(context, only.Line, only.Count, anchors.Length, firstLine, fragment)
+                : WithoutCandidate(context);
+        }
+
+        string message = WithCandidate(context) + Render(best, anchors, file, context);
+        // 域内已有候选时，上方那处只当附注：主结论交给表
+        return before is { } near ? message + BeforeSearchNote(context, near.Line, near.Count) : message;
     }
 
+    /// <summary>搜索起点之前有没有这一段原文（行内片段比「行里含有」，整行比整行）</summary>
+    private static (int Line, int Count)? BeforeSearch(string[] anchors, string[] file, int limit, bool fragment)
+    {
+        // 空段、全空行：「原文就在第 N 行」说了也没用。行数不卡 MaxBlockLines——候选表给不了时这句更有用
+        if (anchors.Length == 0 || anchors.All(a => a.Length == 0)) return null;
+
+        List<int> hits = [];
+        if (fragment)
+        {
+            string piece = string.Join('\n', anchors);
+            for (int i = 0; i < limit; i++)
+            {
+                if (file[i].Contains(piece, StringComparison.Ordinal)) hits.Add(i);
+            }
+        }
+        else
+        {
+            for (int start = 0; start + anchors.Length <= limit; start++)
+            {
+                bool same = true;
+                for (int i = 0; i < anchors.Length && same; i++)
+                    same = EditLocator.LineEquals(file[start + i].AsSpan(), anchors[i].AsSpan());
+
+                if (same) hits.Add(start);
+            }
+        }
+
+        // 报最靠下的一处：它离开头一段最近，多半才是目标
+        return hits.Count == 0 ? null : (hits[^1] + 1, hits.Count);
+    }
+
+    /// <summary>搜索起点之前那处原文，充当主结论时</summary>
+    private static string BeforeSearchReason(HintContext context, int line, int count, int rows, int firstLine,
+        bool fragment) =>
+        $"{context.Naming.Short}原文就在第 {line} 行（{RowSummary(rows, fragment)}{Plural(count)}），"
+        + $"但省略记号只从第 {firstLine} 行往后找——检查两段顺序、开头一段是否选错了地方，或者这一段本来就写错了。";
+
+    /// <summary>「完全一致」的说法：行内片段比的是行内，整行比的是整行</summary>
+    private static string RowSummary(int rows, bool fragment) => fragment ? "这一行里就是它" : $"{rows} 行完全一致";
+
+    /// <summary>域内已有候选时的附注：不抢主结论，只把「上方还有一处」说清</summary>
+    private static string BeforeSearchNote(HintContext context, int line, int count) =>
+        $"\n另外，{context.Naming.Short}原文也在第 {line} 行（搜索起点之前{Plural(count)}）；省略记号没有往那里找。";
+    private static string Plural(int count) => count > 1 ? $"，共 {count} 处，这里是最靠下的一处" : string.Empty;
+
     /// <summary>有候选时的话术：引到下面的「最接近的匹配」对照表</summary>
-    private static string WithCandidate(int index, string label) =>
-        $"edits[{index}].oldString 在 '{label}' 中没有找到，空白和换行也算在内。"
-        + "照下面「最接近的匹配」修正 oldString；只有位置不明确时，"
-        + $"才 `{FileToolNames.Read}` 提示位置附近的一小段——不要重读整个文件。";
+    private static string WithCandidate(HintContext context) =>
+        $"{context.Naming.Where}在 '{context.Label}' 中没有找到，空白和换行也算在内。"
+        + $"照下面「最接近的匹配」修正 {context.Naming.Subject}；只有位置不明确时，"
+        + $"才 `{FileToolNames.Read}` 提示位置附近的一小段——不要重读整个文件。\n";
 
     /// <summary>给不出候选时的话术：直接引导 Read 定位，不再提「最接近的匹配」</summary>
-    private static string WithoutCandidate(int index, string label) =>
-        $"edits[{index}].oldString 在 '{label}' 中没有找到，空白和换行也算在内。"
+    private static string WithoutCandidate(HintContext context) =>
+        $"{context.Naming.Where}在 '{context.Label}' 中没有找到，空白和换行也算在内。"
         + $"请 `{FileToolNames.Read}` 提示位置附近的一小段，照着文件里的原文重发——不要重读整个文件。";
 
     #region 对齐
@@ -207,15 +289,15 @@ internal static class EditMissHint
 
     #region 话术
 
-    private static string Render(Alignment alignment, string[] anchors, string[] file)
+    private static string Render(Alignment alignment, string[] anchors, string[] file, HintContext context)
     {
         List<Step> steps = alignment.Steps;
-        int firstFileLine = steps.First(s => s.File >= 0).File;
 
         var sb = new StringBuilder();
-        sb.Append($" 最接近的匹配：第 {firstFileLine + 1} 行（{alignment.ContentMatched}/{anchors.Length} 行内容一致）");
+        sb.Append($"最接近的匹配：第 {context.Line(alignment.StartLine)} 行"
+                  + $"（{alignment.ContentMatched}/{anchors.Length} 行内容一致）");
 
-        List<string> rows = BuildRows(steps, anchors, file);
+        List<string> rows = BuildRows(steps, anchors, file, context);
         int shown = Math.Min(rows.Count, MaxShownRows);
         for (int k = 0; k < shown; k++)
         {
@@ -224,17 +306,17 @@ internal static class EditMissHint
 
         if (rows.Count > shown) sb.Append($"\n   …（还有 {rows.Count - shown} 条未列出）");
 
-        string? overrun = DescribeOverrun(steps, anchors, file);
+        string? overrun = DescribeOverrun(steps, anchors, file, context);
         if (overrun != null) return sb.Append('\n').Append(overrun).ToString();
 
-        if (alignment.HasGap) return sb.Append('\n').Append(DescribeGaps(alignment)).ToString();
+        if (alignment.HasGap) return sb.Append('\n').Append(DescribeGaps(alignment, context)).ToString();
 
         Step firstFix = steps.FirstOrDefault(s => s.Kind != EStep.Exact);
         if (firstFix.Kind != EStep.Exact)
         {
             string expected = anchors[firstFix.Anchor];
             string found = file[firstFix.File];
-            sb.Append($"\n第 {firstFix.File + 1} 行：oldString 写的是 '{Clamp(expected)}'，文件里是 '{Clamp(found)}'");
+            sb.Append($"\n第 {context.Line(firstFix.File + 1)} 行：{context.Naming.Wrote} '{Clamp(expected)}'，文件里是 '{Clamp(found)}'");
             sb.Append(firstFix.Kind == EStep.Diff ? "——内容不同。" : DescribeWhitespaceDiff(expected, found));
         }
 
@@ -242,7 +324,7 @@ internal static class EditMissHint
     }
 
     /// <summary>连续 [ok]（≥2 行）折叠成摘要；差异行把模型自己那行也摆出来——只给文件侧，模型会对着刚读到的正文说服自己「明明一致」</summary>
-    private static List<string> BuildRows(List<Step> steps, string[] anchors, string[] file)
+    private static List<string> BuildRows(List<Step> steps, string[] anchors, string[] file, HintContext context)
     {
         var rows = new List<string>();
         int idx = 0;
@@ -256,7 +338,7 @@ internal static class EditMissHint
                 int runLen = idx - runStart;
                 if (runLen >= 2)
                 {
-                    rows.Add($"{steps[runStart].File + 1}-{steps[idx - 1].File + 1} [ok]（{runLen} 行）");
+                    rows.Add($"{context.Line(steps[runStart].File + 1)}-{context.Line(steps[idx - 1].File + 1)} [ok]（{runLen} 行）");
                     continue;
                 }
 
@@ -265,12 +347,12 @@ internal static class EditMissHint
 
             rows.Add(step.Kind switch
             {
-                EStep.Exact => $"{step.File + 1} [ok] {Clamp(file[step.File])}",
-                EStep.Whitespace => $"{step.File + 1} [ws] {Clamp(file[step.File])}",
-                EStep.Diff => $"{step.File + 1} [diff] {Clamp(file[step.File])}\n"
-                              + $"      oldString 第 {step.Anchor + 1} 行：{Clamp(anchors[step.Anchor])}",
-                EStep.Missing => $"{step.File + 1} [missing] {Clamp(file[step.File])}",
-                _ => $"[extra] oldString 第 {step.Anchor + 1} 行：{Clamp(anchors[step.Anchor])}",
+                EStep.Exact => $"{context.Line(step.File + 1)} [ok] {Clamp(file[step.File])}",
+                EStep.Whitespace => $"{context.Line(step.File + 1)} [ws] {Clamp(file[step.File])}",
+                EStep.Diff => $"{context.Line(step.File + 1)} [diff] {Clamp(file[step.File])}\n"
+                              + $"      {context.Naming.Short}第 {step.Anchor + 1} 行：{Clamp(anchors[step.Anchor])}",
+                EStep.Missing => $"{context.Line(step.File + 1)} [missing] {Clamp(file[step.File])}",
+                _ => $"[extra] {context.Naming.Short}第 {step.Anchor + 1} 行：{Clamp(anchors[step.Anchor])}",
             });
             idx++;
         }
@@ -282,7 +364,7 @@ internal static class EditMissHint
     /// 差异全在 oldString 头部或尾部、其余逐字相同：多半是多带了文件里没有的行（以为后面还有一个方法、前面还有一行注释），
     /// 直说「超出了实际文本」，比逐行 expected/found 更难被模型否掉。只是错字（secon / second）不算
     /// </summary>
-    private static string? DescribeOverrun(List<Step> steps, string[] anchors, string[] file)
+    private static string? DescribeOverrun(List<Step> steps, string[] anchors, string[] file, HintContext context)
     {
         if (steps.Any(s => s.Kind is EStep.Whitespace or EStep.Missing)) return null;
         int exact = steps.Count(s => s.Kind == EStep.Exact);
@@ -303,36 +385,36 @@ internal static class EditMissHint
         string pronoun = off == 1 ? "这一行" : $"这 {off} 行";
         if (lastOff == steps.Count - 1)
         {
-            int matchedEnd = steps[firstOff - 1].File + 1;
-            string next = matchedEnd < file.Length
-                ? $"第 {matchedEnd} 行之后文件接着是 '{Clamp(file[matchedEnd])}'"
+            int matchedEnd = context.Line(steps[firstOff - 1].File + 1);
+            string next = steps[firstOff - 1].File + 1 < file.Length
+                ? $"第 {matchedEnd} 行之后文件接着是 '{Clamp(file[steps[firstOff - 1].File + 1])}'"
                 : $"文件到第 {matchedEnd} 行就结束了";
-            return $"oldString 共 {n} 行，前 {exact} 行与文件第 {steps[0].File + 1}-{matchedEnd} 行完全一致，"
+            return $"{context.Naming.Short}共 {n} 行，前 {exact} 行与文件第 {context.Line(steps[0].File + 1)}-{matchedEnd} 行完全一致，"
                    + $"但最后 {off} 行文件里没有：{next}。"
-                   + $"你的 oldString 超出了实际文本——删掉或改正{pronoun}。";
+                   + $"{context.Naming.Short}超出了实际文本——删掉或改正{pronoun}。";
         }
 
         if (firstOff == 0)
         {
-            int matchedStart = steps[lastOff + 1].File + 1;
-            string before = matchedStart > 1
-                ? $"第 {matchedStart} 行之前文件里是 '{Clamp(file[matchedStart - 2])}'"
+            int matchedStart = context.Line(steps[lastOff + 1].File + 1);
+            string before = context.Previous(steps[lastOff + 1].File) is { } prev
+                ? $"第 {matchedStart} 行之前文件里是 '{Clamp(prev)}'"
                 : "第 1 行就是文件开头";
-            return $"oldString 共 {n} 行，后 {exact} 行与文件第 {matchedStart}-{steps[^1].File + 1} 行完全一致，"
+            return $"{context.Naming.Short}共 {n} 行，后 {exact} 行与文件第 {matchedStart}-{context.Line(steps[^1].File + 1)} 行完全一致，"
                    + $"但开头 {off} 行文件里没有：{before}。"
-                   + $"你的 oldString 从实际文本之前就开始了——删掉或改正{pronoun}。";
+                   + $"{context.Naming.Short}从实际文本之前就开始了——删掉或改正{pronoun}。";
         }
 
         return null;
     }
 
-    private static string DescribeGaps(Alignment alignment)
+    private static string DescribeGaps(Alignment alignment, HintContext context)
     {
         var parts = new List<string>();
         if (alignment.Extra > 0) parts.Add($"多了 {alignment.Extra} 行文件里没有的（[extra]——删掉）");
         if (alignment.Missing > 0) parts.Add($"漏了 {alignment.Missing} 行文件里有的（[missing]——补回）");
         if (alignment.Diff > 0) parts.Add($"有 {alignment.Diff} 行内容不同（[diff]——照抄文件里的文本）");
-        return $"你的 oldString {string.Join("；", parts)}。[ok] 行保持原样。";
+        return $"{context.Naming.Short}{string.Join("；", parts)}。[ok] 行保持原样。";
     }
 
     /// <summary>
@@ -346,7 +428,7 @@ internal static class EditMissHint
 
         return expLeading == fndLeading
             ? "——只差空白：一边是空格，一边是制表符。"
-            : $"——只差空白：行首空白 oldString 是 {expLeading} 个，文件里是 {fndLeading} 个。";
+            : $"——只差空白：行首空白你写了 {expLeading} 个，文件里是 {fndLeading} 个。";
     }
 
     /// <summary>本地截断（不入依赖 ToolOutputTruncation.TruncateLine）：只为控制话术长度</summary>
@@ -410,6 +492,33 @@ internal static class EditMissHint
     /// <param name="File">文件行下标；Extra 为 -1</param>
     private readonly record struct Step(EStep Kind, int Anchor, int File);
 
+    /// <summary>
+    /// 话术里指代这段原文的说法：<see cref="Where"/> 是「谁没找到」，<see cref="Subject"/> 给「修正 …」，
+    /// <see cref="Short"/> 用于短句与逐行对照的行号（英文结尾自带一个空格）
+    /// </summary>
+    private readonly record struct Naming(string Where, string Subject, string Short)
+    {
+        public string Wrote => $"{Short}写的是";
+
+        public static Naming ForWhole(int index) =>
+            new($"edits[{index}].oldString ", "oldString", "oldString ");
+
+        /// <param name="segment">段号：1 开头一段；k ≥ 2 第 k 段</param>
+        public static Naming ForSegment(int index, int segment) => segment == 1
+            ? new($"edits[{index}].oldString 的开头一段", "oldString 的开头一段", "oldString ")
+            : new($"edits[{index}] 的第 {segment} 段", $"oldString 的第 {segment} 段", $"第 {segment} 段");
+    }
+
+    /// <summary>候选表与话术共用的现场：文件名、指代、候选区相对文件头的行偏移（0 起算）、整份文件行</summary>
+    private readonly record struct HintContext(string Label, Naming Naming, int Skip, string[] All)
+    {
+        /// <summary>候选区里的 1 起算行号换回文件行号</summary>
+        public int Line(int line) => line + Skip;
+
+        /// <summary>候选区某行（0 起算）之前的那一行；跨过搜索起点也能取到文件里真实的上一行</summary>
+        public string? Previous(int index) => Skip + index > 0 ? All[Skip + index - 1] : null;
+    }
+
     private sealed class Alignment(List<Step> steps)
     {
         public List<Step> Steps { get; } = steps;
@@ -418,6 +527,9 @@ internal static class EditMissHint
         public int Missing { get; } = steps.Count(s => s.Kind == EStep.Missing);
         public int ContentMatched => Steps.Count(s => s.Kind is EStep.Exact or EStep.Whitespace);
         public bool HasGap => Extra + Missing > 0;
+
+        /// <summary>对齐落在文件的哪一行（1 起算）</summary>
+        public int StartLine => Steps.First(s => s.File >= 0).File + 1;
 
         /// <summary>解释不了的行数：改写、多出、缺失各算一行</summary>
         public int Unmatched => Diff + Extra + Missing;

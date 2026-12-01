@@ -46,7 +46,7 @@ public static class AgentToolPrompts
         {
             // 文件内容不展开:实机见过模型把 "$DRAFT/x.png" 写进 Python 脚本(含引号 heredoc 写完即跑),跑起来才发现是字面量
             sb.Append($"- 草稿目录 {draftToken}{(forSubAgent ? "（与派活者共用）" : string.Empty)}：免审批写入。" +
-                      "测试、验证用的临时脚本，以及不该进项目的中间文件都可以放这里，不要散进项目。");
+                      "测试、验证用的临时脚本，以及不该进项目的中间文件都可以放这里，不要散进项目——但是避免把大文件复制到这里，因为这里是在用户的C盘。");
             // 图片用裸图:渲染库给图片设了 HRef,点得开;别的文件套图片语法只会显示成一张坏图
             sb.AppendLine(forSubAgent
                 ? "要给人看的文件（图表、导出的数据）同样放这里，结论里写出 $DRAFT/文件名，派活者认得。"

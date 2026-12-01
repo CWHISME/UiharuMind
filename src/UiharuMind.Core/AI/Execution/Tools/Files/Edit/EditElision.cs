@@ -178,7 +178,9 @@ internal static class EditElision
             if (WindowMatches(text, lines, i, segments[0])) heads.Add(i);
         }
 
-        if (heads.Count == 0) return Fail(ELocateResult.NotFound, Missing(index, 0, string.Join('\n', segments[0]), text, lines, label));
+        if (heads.Count == 0)
+            return Fail(ELocateResult.NotFound,
+                Missing(index, string.Join('\n', segments[0]), SegmentScope.Head(true), text, lines, label));
         if (heads.Count > 1) return Fail(ELocateResult.NotUnique, NotUnique(index, heads.Select(h => h + 1).ToList(), label));
 
         List<ElidedGap> gaps = [];
@@ -191,7 +193,9 @@ internal static class EditElision
                 if (WindowMatches(text, lines, i, segments[k])) found = i;
             }
 
-            if (found < 0) return Fail(ELocateResult.NotFound, Missing(index, k, string.Join('\n', segments[k]), text, lines, label));
+            if (found < 0)
+                return Fail(ELocateResult.NotFound, Missing(index, string.Join('\n', segments[k]),
+                    new SegmentScope(k + 1, heads[0] + 1, cursor + 1, true), text, lines, label));
 
             int gapStart = cursor < lines.Count ? lines[cursor].Start : text.Length;
             gaps.Add(new ElidedGap(gapStart, lines[found].Start, cursor + 1, found - cursor));
@@ -217,7 +221,9 @@ internal static class EditElision
              at = text.IndexOf(segments[0], at + segments[0].Length, StringComparison.Ordinal))
             heads.Add(at);
 
-        if (heads.Count == 0) return Fail(ELocateResult.NotFound, Missing(index, 0, segments[0], text, lines, label));
+        if (heads.Count == 0)
+            return Fail(ELocateResult.NotFound,
+                Missing(index, segments[0], SegmentScope.Head(false), text, lines, label));
         if (heads.Count > 1)
             return Fail(ELocateResult.NotUnique, NotUnique(index, heads.Select(h => EditLocator.LineOf(lines, h)).ToList(), label));
 
@@ -226,7 +232,10 @@ internal static class EditElision
         for (int k = 1; k < segments.Count; k++)
         {
             int found = text.IndexOf(segments[k], cursor, StringComparison.Ordinal);
-            if (found < 0) return Fail(ELocateResult.NotFound, Missing(index, k, segments[k], text, lines, label));
+            if (found < 0)
+                return Fail(ELocateResult.NotFound, Missing(index, segments[k],
+                    new SegmentScope(k + 1, EditLocator.LineOf(lines, heads[0]), EditLocator.LineOf(lines, cursor), false),
+                    text, lines, label));
 
             int firstLine = EditLocator.LineOf(lines, cursor);
             gaps.Add(new ElidedGap(cursor, found, firstLine, found == cursor ? 0 : EditLocator.LineOf(lines, found) - firstLine + 1));
@@ -302,12 +311,38 @@ internal static class EditElision
         return true;
     }
 
-    private static string Missing(int index, int segment, string segmentText, string text, List<TextLine> lines, string label)
+    /// <summary>拆段失败时的现场：段号（1 是开头一段）、头段命中行与这一段的搜索起点行（1 起算）、是否按整行比对</summary>
+    private readonly record struct SegmentScope(int Segment, int? HeadLine, int SearchFromLine, bool LineMode)
     {
-        string where = segment == 0 ? "开头一段" : $"第 {segment + 1} 段（在前一段之后找）";
+        /// <summary>开头一段：没有前一段，故不报头段命中行</summary>
+        public static SegmentScope Head(bool lineMode) => new(1, null, 1, lineMode);
+    }
+
+    private static string Missing(int index, string segmentText, SegmentScope scope, string text, List<TextLine> lines,
+        string label)
+    {
+        string where = scope.Segment == 1 ? "开头一段" : $"第 {scope.Segment} 段（在前一段之后找）";
+        // 段内失败要说清头段命中在哪、这一段从哪行往后找：否则分不清是段内容写错还是头段锚错了地方
+        string origin = scope.Segment == 1
+            ? "。下面是这一段的匹配提示：\n"
+            : scope.SearchFromLine > lines.Count
+                // 开头一段已在文件末尾：行号说了也没意义，结论交给 Build
+                ? $"：开头一段唯一命中第 {scope.HeadLine} 行。\n"
+                : $"：开头一段唯一命中第 {scope.HeadLine} 行，这一段只从第 {scope.SearchFromLine} 行往后找。下面是这一段的匹配提示：\n";
         string[] fileLines = lines.Select(line => TextLines.Text(text, line)).ToArray();
-        return $"edits[{index}] 用了省略记号 {Token}，{where}没有找到。下面是这一段的匹配提示：\n"
-               + EditMissHint.Build(index, segmentText.Replace("\r\n", "\n"), label, fileLines);
+
+        string message = $"edits[{index}] 用了省略记号 {Token}，{where}没有找到{origin}"
+                         + EditMissHint.Build(index, segmentText.Replace("\r\n", "\n"), label, fileLines,
+                             scope.Segment, scope.SearchFromLine, !scope.LineMode);
+
+        // 行内口径逐字符比对，是这层最容易踩的坑；头段失败与口径无关，只在段内说
+        if (!scope.LineMode && scope.Segment > 1)
+        {
+            message += $"\n（这一段夹在行内，按原文逐字符比对，行尾空白也算差异；"
+                       + $"若各段本身就是完整的行，把 {Token} 单独占一行可改按整行比对。）";
+        }
+
+        return message;
     }
 
     private static string NotUnique(int index, IReadOnlyList<int> startLines, string label) =>

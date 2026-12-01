@@ -34,8 +34,8 @@ public static class GoalModeTranscript
     /// <param name="lastSleepStart">上一次开始休眠的时刻（即会话上次停下的时刻，取会话本体的记录，不另存）</param>
     /// <returns>注入正文</returns>
     public static string WakeNote(string goal, DateTimeOffset now, DateTimeOffset lastSleepStart) =>
-        $"【{Marker}】{TimeNote(now, lastSleepStart)}当前目标：{goal.Trim()}。" +
-        "继续推进；若已达成，可调用隐藏扩展 goal.end 进入永久休眠。";
+        $"【{Marker}】{TimeNote(now, lastSleepStart)}当前目标：{goal.Trim()}。\n" +
+        "继续推进；但不要空转，目标模式在到达设置时间时会自动唤醒你，若已达成，可调用隐藏扩展 goal.end 进入永久休眠。";
 
     // 时间那一句：现在几点、上一次从何时起休眠、已过去多久（时钟回拨按 0 算，不给模型负时长）
     private static string TimeNote(DateTimeOffset now, DateTimeOffset lastSleepStart)

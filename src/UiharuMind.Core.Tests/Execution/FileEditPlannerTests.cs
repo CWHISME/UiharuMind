@@ -173,7 +173,7 @@ public class FileEditPlannerTests
         Assert.Contains("最接近的匹配：第 1 行（5/5 行内容一致）", plan.Error);
         Assert.Contains("[ws]", plan.Error);
         Assert.Contains("第 1 行：oldString 写的是", plan.Error);
-        Assert.Contains("行首空白 oldString 是 4 个，文件里是 0 个", plan.Error);
+        Assert.Contains("行首空白你写了 4 个，文件里是 0 个", plan.Error);
     }
 
     /// <summary>
@@ -940,6 +940,165 @@ public class FileEditPlannerTests
 
         Assert.False(plan.Succeeded);
         Assert.Contains("第 2 段（在前一段之后找）没有找到", plan.Error);
+    }
+
+    /// <summary>段内失败的行号必须按段标注：写成「oldString 第 1 行」会把模型引去改开头一段</summary>
+    [Fact]
+    public void Elision_TailMissing_NamesLinesBySegment()
+    {
+        FileEditPlan plan = Plan("begin\nx\nfinish2\n", ($"begin\n{T}\nfinish", "X"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("第 2 段第 1 行：finish", plan.Error);
+        Assert.DoesNotContain("oldString 第 1 行", plan.Error);
+        // 头段命中在哪、这一段从哪行往后找，两项都得报：否则分不清是段内容写错还是头段锚错
+        Assert.Contains("开头一段唯一命中第 1 行", plan.Error);
+        Assert.Contains("只从第 2 行往后找", plan.Error);
+    }
+
+    /// <summary>这一段原文其实在搜索起点之前：说破它在第几行，而不是猜「开头一段锚错了」</summary>
+    [Fact]
+    public void Elision_TailMissing_OriginalBeforeSearchStart_SaysWhereItIs()
+    {
+        FileEditPlan plan = Plan("void A()\n{\nint64 Uploaded = 0;\n}\n\nbegin\nx\n",
+            ($"begin\n{T}\nint64 Uploaded = 0;", "X"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("第 2 段原文就在第 3 行", plan.Error);
+        Assert.Contains("检查两段顺序", plan.Error);
+        // 开头一段是唯一命中的硬约束，「让它只命中一处」这句照做也不会改变任何东西
+        Assert.DoesNotContain("只命中一处", plan.Error);
+    }
+
+    /// <summary>行内模式是逐字符比对，失败时要说明怎么换成逐行宽容口径</summary>
+    [Fact]
+    public void Elision_InlineTailMissing_TellsHowToGetLineMode()
+    {
+        FileEditPlan plan = Plan("abc\ndef\n", ($"abc{T}xzz", "Q"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("单独占一行", plan.Error);
+        Assert.Contains("若各段本身就是完整的行", plan.Error);
+    }
+
+    /// <summary>段内多行时三句描述都得说「第 2 段」，不能退回整串的「你的 oldString」</summary>
+    [Fact]
+    public void Elision_SegmentOverrun_SaysTheSegmentNotTheWholeOldString()
+    {
+        FileEditPlan plan = Plan("begin\nline A\nline B\nline C\n",
+            ($"begin\n{T}\nline A\nline B\nline C\nline F", "X"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("第 2 段共 4 行", plan.Error);
+        Assert.DoesNotContain("你的 oldString", plan.Error);
+        // 候选就在搜索域内，不该冒出「原文在搜索起点之前」
+        Assert.DoesNotContain("原文就在", plan.Error);
+        Assert.DoesNotContain("EditMissHintResult", plan.Error);
+    }
+
+    [Fact]
+    public void Elision_SegmentGap_SaysTheSegment()
+    {
+        FileEditPlan plan = Plan("begin\nint A = 0;\nint B = 1;\nint C = 2;\n",
+            ($"begin\n{T}\nint A = 0;\nint X = 9;\nint Y = 8;\nint B = 1;\nint C = 2;", "X"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("第 2 段多了 2 行文件里没有的", plan.Error);
+        Assert.DoesNotContain("你的 oldString", plan.Error);
+    }
+
+    /// <summary>开头一段失败时主语是「oldString 的开头一段」，不是让模型去重写整条</summary>
+    [Fact]
+    public void Elision_HeadMissing_NamesTheHeadSegment()
+    {
+        FileEditPlan plan = Plan("a\nb\n", ($"zzz\n{T}\nfinish", "X"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("开头一段没有找到", plan.Error);
+        Assert.Contains("oldString 的开头一段", plan.Error);
+        Assert.DoesNotContain("修正 oldString；", plan.Error);
+    }
+
+    /// <summary>开头一段已经到文件末尾：不能说「从第 lines+1 行往后找」</summary>
+    [Fact]
+    public void Elision_TailMissing_HeadAtEof_SaysNothingLeft()
+    {
+        FileEditPlan plan = Plan("begin\n", ($"begin\n{T}\nfinish", "X"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("不可能在开头一段之后找到", plan.Error);
+        Assert.Contains("后面没有内容可找", plan.Error);
+        Assert.DoesNotContain("只从第 2 行往后找", plan.Error);
+    }
+
+    /// <summary>开头一段在末尾但段原文就在上面：要说出行号，不是只叫模型去换开头一段</summary>
+    [Fact]
+    public void Elision_TailMissing_HeadAtEof_SaysWhereTheOriginalIs()
+    {
+        FileEditPlan plan = Plan("int64 Meter;\nbegin\n", ($"begin\n{T}\nint64 Meter;", "X"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("原文就在第 1 行", plan.Error);
+        Assert.Contains("开头一段已经是文件末尾", plan.Error);
+    }
+
+    /// <summary>空文件不该被当成「开头一段已经是文件末尾（第 0 行）」：那是段内专用的分支</summary>
+    [Fact]
+    public void EmptyFile_OrdinaryEdit_StaysAnOrdinaryMiss()
+    {
+        FileEditPlan plan = Plan("", ("zzz", "y"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("中没有找到", plan.Error);
+        Assert.DoesNotContain("第 0 行", plan.Error);
+        Assert.DoesNotContain("开头一段", plan.Error);
+    }
+
+    /// <summary>超行数的段给不出候选表，但「原文就在上方」这条线索也要给</summary>
+    [Fact]
+    public void Elision_HugeSegment_StillReportsTheOriginalAbove()
+    {
+        string body = string.Join('\n', Enumerable.Range(1, 45).Select(i => $"line {i}"));
+        FileEditPlan plan = Plan($"head\n{body}\nbegin\nx\n", ($"begin\n{T}\n{body}", "X"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("原文就在第 2 行", plan.Error);
+    }
+
+    /// <summary>
+    /// 段内 overrun 的头侧：匹配从候选区首行开始时，上一行往往在被裁掉的搜索域里，
+    /// 不能说成「第 1 行就是文件开头」
+    /// </summary>
+    [Fact]
+    public void Elision_SegmentOverrun_HeadSide_ReadsTheLineAboveTheSearchStart()
+    {
+        FileEditPlan plan = Plan("begin\nline A\nline B\n", ($"begin\n{T}\nXX\nline A\nline B", "X"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("第 2 行之前文件里是 'begin'", plan.Error);
+        Assert.DoesNotContain("第 1 行就是文件开头", plan.Error);
+    }
+
+    /// <summary>域内已有像样的候选时，搜索起点之前那处只能当附注，不能抢主结论</summary>
+    [Fact]
+    public void Elision_TailMissing_BeforeSearchIsOnlyANote_WhenTheDomainHasACandidate()
+    {
+        FileEditPlan plan = Plan("int64 MeterUploadedBytesThisWindow = 0;\nbegin\nx\nint64 MeterUploadedBytesThisWindow = 1;\n",
+            ($"begin\n{T}\nint64 MeterUploadedBytesThisWindow = 0;", "X"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("最接近的匹配：第 4 行", plan.Error);
+        Assert.Contains("另外，第 2 段原文也在第 1 行", plan.Error);
+    }
+
+    /// <summary>记号写在行尾时段自带前导换行：行内比较要按「行里含有」，不能把空行当段首行</summary>
+    [Fact]
+    public void Elision_InlineSegmentWithLeadingNewline_StillFindsItBeforeTheHead()
+    {
+        FileEditPlan plan = Plan("int64 Meter = 0;\nbegin\nx\n", ($"begin{T}\nint64 Meter", "X"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("原文就在第 1 行", plan.Error);
     }
 
     // ---- 单行前缀：以某串开头的整行 ----
