@@ -183,6 +183,37 @@ public class TurnDriverInterruptedSaveTests
     }
 
     /// <summary>
+    /// 一轮落盘了超过扫描深度（32）条消息时，已落盘的缓冲文本仍要削掉：边界由本轮起点
+    /// 按时间定，不能被固定条数截断。否则取消收尾会把第 33 条之后的已落盘内容重写一遍，
+    /// 重开会话看到同一段话两条。
+    /// </summary>
+    [Fact]
+    public void TrimContents_LongRunBeyondScanDepth_StillTrimsPersistedText()
+    {
+        DateTimeOffset startedAt = DateTimeOffset.Parse("2026-12-01T10:00:00+08:00");
+        List<ChatMessage> history = new();
+        System.Text.StringBuilder chain = new();
+        for (int i = 0; i < 40; i++)
+        {
+            string body = $"已落盘第 {i} 段，内容够长能被认出来。" + new string('字', 50);
+            chain.Append(body);
+            history.Add(new ChatMessage(ChatRole.Assistant, body)
+            {
+                CreatedAt = startedAt.AddMinutes(i + 1),
+            });
+        }
+
+        // 缓冲 = 整条已落盘链 + 一截新内容
+        string fresh = "这段还没落盘。";
+        List<AIContent> pending = [new TextContent(chain.ToString() + fresh)];
+
+        List<AIContent>? unpersisted = InterruptedStreamSaver.TrimContents(history, startedAt, pending);
+
+        TextContent tail = Assert.IsType<TextContent>(Assert.Single(unpersisted));
+        Assert.Equal(fresh, tail.Text);
+    }
+
+    /// <summary>
     /// 缓冲里只剩「已落盘的思考+正文」，没有新内容：收尾一个字都不写，
     /// 否则每按一次停止就多一条重复的假回复。
     /// </summary>

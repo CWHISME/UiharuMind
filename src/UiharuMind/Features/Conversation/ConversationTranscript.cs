@@ -59,6 +59,7 @@ public sealed class ConversationTranscript : ITurnSink
     private TextConversationItem? _streamingText;
     private ThinkingItem? _streamingThinking;
     private int _segmentFirstItem = -1; //本段第一条条目在落点里的下标,-1=本段还没有条目
+    private string? _lastSegmentKey; //上一段(已收尾)的身份键,供断流重发时撤销——那时本段游标已清零
     private bool _segmentHadThinking; //本段已经有过带正文的思考卡(含已收尾的)
     private bool _offThreadReported; //跨线程写入只报一次,否则流式期间会刷屏
     private readonly ConversationItemOrdinals _ordinals = new(); //本段内按种类计数的序号
@@ -159,7 +160,12 @@ public sealed class ConversationTranscript : ITurnSink
     /// </summary>
     /// <param name="item">待加的条目</param>
     /// <returns>真的加进去了返回 true</returns>
-    private bool AddItem(ConversationItemBase item) => _sink?.Add(item) ?? AddToTarget(item);
+    private bool AddItem(ConversationItemBase item)
+    {
+        // 段归属在入口处一次盖好：撤销时按它认，不看下标（下标会被窗口裁剪打乱）
+        item.StreamSegmentKey = _segmentKey;
+        return _sink?.Add(item) ?? AddToTarget(item);
+    }
 
     private bool AddToTarget(ConversationItemBase item)
     {
@@ -194,8 +200,21 @@ public sealed class ConversationTranscript : ITurnSink
     public void BeginMessageScope()
     {
         _segmentFirstItem = -1;
+        _lastSegmentKey = null;
         _segmentHadThinking = false;
         BeginSegmentIdentity();
+    }
+
+    /// <summary>
+    /// 收段：把本段的身份键留给「下一发重发时撤销」，再清游标。
+    /// 落盘信号（消息边界）与新服务调用都会收段，都要记——断流重发常发生在边界之后。
+    /// 本段一条都没画过时不记：那时没有可撤销的对象，留着上一段的值反而会让
+    /// 「什么都没画就失败的重发」去删更早那一发（已提交、只是还没配对）。
+    /// </summary>
+    private void CloseSegmentCursor()
+    {
+        _lastSegmentKey = _segmentFirstItem >= 0 ? _segmentKey : null;
+        _segmentFirstItem = -1;
     }
 
     /// <summary>
@@ -216,6 +235,15 @@ public sealed class ConversationTranscript : ITurnSink
     public void Apply(AIContent content)
     {
         VerifyUiAccess();
+        // 重发是「撤销上一发」，必须先于下面的自动开段：开段会把本段键换成新的，
+        // 上一发画出来的条目就再也认不回来了。撤销按段键认（见 DiscardSegment），
+        // 不按位置——位置会被窗口裁剪打乱。
+        if (content is StreamRestartContent)
+        {
+            DiscardSegment();
+            return;
+        }
+
         if (content is not (MessageBoundaryContent or ServiceCallStartedContent) && _segmentFirstItem < 0)
         {
             _segmentFirstItem = _target.Count;
@@ -224,12 +252,6 @@ public sealed class ConversationTranscript : ITurnSink
         }
         switch (content)
         {
-            // 这一发整段重来：把它画出来的东西摘掉，新的一发从头画。放在最前面，
-            // 因为它在语义上是「撤销本段」而不是一种要装配的内容
-            case StreamRestartContent:
-                DiscardSegment();
-                break;
-
             case TextReasoningContent reasoning:
             case TextContent text:
                 // 思考边界走 ThinkingBoundary：空增量忽略、<think> 混排经解析器分离，
@@ -302,7 +324,7 @@ public sealed class ConversationTranscript : ITurnSink
             // 收段、冲刷扣留内容与解析器复位统一由 ThinkingBoundary 驱动
             case MessageBoundaryContent:
                 ThinkingBoundary.Dispatch(content, _thinkParser, AppendText, AppendThinking, CloseSegment);
-                _segmentFirstItem = -1;
+                CloseSegmentCursor();
                 MessageBoundaryReached?.Invoke();
                 break;
 
@@ -310,7 +332,7 @@ public sealed class ConversationTranscript : ITurnSink
             // 落盘信号会迟到，不能拿它翻篇
             case ServiceCallStartedContent:
                 ThinkingBoundary.Dispatch(content, _thinkParser, AppendText, AppendThinking, CloseSegment);
-                _segmentFirstItem = -1;
+                CloseSegmentCursor();
                 break;
 
             case UserMessageContent consumed:
@@ -356,10 +378,13 @@ public sealed class ConversationTranscript : ITurnSink
         if (items.Count == 0) return;
 
         // 用户消息自带标识（创建时就盖了），所以这里直接给正式身份，不需要临时键与回填。
+        // 种类按条目本身取（旁白/报告是 Narration，普通输入是 Text），与历史侧同一口径：
+        // 硬编码 Text 会让注入的报告在流里得到 Text、落盘补画得到 Narration，判重认不出同一张卡。
         // 群投递一条拆成几只气泡，按序号区分
         for (int i = 0; i < items.Count; i++)
         {
-            items[i].SetIdentity(ConversationItemIdentity.ForMessage(message, EConversationItemKind.Text, i));
+            items[i].SetIdentity(
+                ConversationItemIdentity.ForMessage(message, ConversationItemKinds.Of(items[i]), i));
             AddItem(items[i]);
         }
 
@@ -447,10 +472,17 @@ public sealed class ConversationTranscript : ITurnSink
     /// 这一发整段重来（断线重试、参数被拒后的自愈重发）：把属于它的条目全摘掉。
     ///
     /// <para>
-    /// 界线只有 <see cref="_segmentFirstItem"/>——段内的条目都属于这一次服务调用。重发的内容是
-    /// <b>连着流进来</b>的，不摘的话第二发会续进第一发画出的思考卡/气泡：轻则同一段思考出现两遍，
-    /// 重则先收段再重开，多出一张一样的卡。而那一发什么都不会执行（框架要等流走完才执行工具调用），
-    /// 所以半截工具卡、点不到的审批卡留在界面上都是错的。
+    /// 界线是<b>段的身份键</b>（<see cref="ConversationItemBase.StreamSegmentKey"/>），不是下标。
+    /// 下标在这里必然失准：断流重发常落在消息边界之后，而边界回调的末尾就会裁窗口
+    /// （<c>ConversationItemWindowTrimmer</c> 从头部摘条目，后面全部左移），
+    /// 记下来的位置下一拍要么指向别人、要么已经越过末尾让删除循环空转——上一发的思考卡
+    /// 因此留在界面上，新发再画一张，正是「同一段思考出现两遍」。后台会话的上限只有 10 条，
+    /// 几乎每个边界都会裁，那条路上按下标撤销等于完全不生效。
+    /// </para>
+    /// <para>
+    /// 重发的内容是<b>连着流进来</b>的，不摘的话第二发会续进第一发画出的思考卡/气泡。而那一发
+    /// 什么都不会执行（框架要等流走完才执行工具调用），所以半截工具卡、点不到的审批卡
+    /// 留在界面上都是错的。
     /// </para>
     /// </summary>
     private void DiscardSegment()
@@ -460,14 +492,20 @@ public sealed class ConversationTranscript : ITurnSink
         _streamingThinking?.StopTiming(); //不摘掉跑表，泵会一直攥着一张已经不在集合里的卡
         _streamingThinking = null;
 
-        if (_segmentFirstItem >= 0)
+        // 段还开着就撤当前段；已被边界/新调用收掉就撤上一段——断流重发常落在边界之后，
+        // 那时游标已经清零，只有上一段的键还记得这一发画了哪些条目
+        string? key = _segmentFirstItem >= 0 ? _segmentKey : _lastSegmentKey;
+        if (key != null)
         {
-            for (int i = _target.Count - 1; i >= _segmentFirstItem; i--)
+            for (int i = _target.Count - 1; i >= 0; i--)
             {
                 ConversationItemBase item = _target[i];
+                if (!string.Equals(item.StreamSegmentKey, key, StringComparison.Ordinal)) continue;
                 // 用户那条消息画出来的气泡不属于这一发：中途插话不能被重发带走。
                 // 判据是来源消息的角色而非 IsUser——群里的投递会拆成几个成员气泡，它们 IsUser 为 false
                 if (item.IsUser || item.SourceMessage?.Role == ChatRole.User) continue;
+                // 正式身份 = 已落盘、属于历史；重发只撤销临时身份的半成品
+                if (item.Identity is { IsFormal: true }) continue;
 
                 switch (item)
                 {
@@ -490,6 +528,7 @@ public sealed class ConversationTranscript : ITurnSink
         }
 
         _segmentFirstItem = -1;
+        _lastSegmentKey = null;
         _segmentHadThinking = false;
         // 段作废了，它的身份登记也得销掉：不销的话重发那一发的新条目会被当成重复
         _sink?.Reindex();
@@ -558,6 +597,7 @@ public sealed class ConversationTranscript : ITurnSink
         // 先定身份再插：插完才 AssignIdentity 的话身份永远进不了 sink 的表，
         // Find/IsRendered 查不到这张卡，后续按 temp 身份查重就会失配
         AssignIdentity(card, EConversationItemKind.Thinking);
+        card.StreamSegmentKey = _segmentKey; //重发撤销按段键认，不按下标
         if (_sink != null) _sink.Insert(at, card);
         else _target.Insert(at, card); // sink-exempt: 回放缓冲没有身份表
         // 没有正文就没有增量来驱动上屏泵：踢一脚，标题上的耗时才开始走（与工具卡同一路）
@@ -694,6 +734,7 @@ public sealed class ConversationTranscript : ITurnSink
         _streamingThinking?.StopTiming(); //切会话时卡片跟着走人，跑表得一起停
         _streamingThinking = null;
         _segmentFirstItem = -1;
+        _lastSegmentKey = null; //切会话后残留的旧键会指向新会话条目，重发时误删
         _segmentHadThinking = false;
         _thinkParser.Reset();
     }
@@ -728,20 +769,19 @@ public sealed class ConversationTranscript : ITurnSink
         }
 
         _segmentHadThinking = true;
-        // 先开的是「没有正文」那张（加密思考的信号），正文真来了就把它换成正常的卡
-        if (_streamingThinking is { IsContentUnavailable: true } placeholder)
-        {
-            placeholder.StopTiming(); //它自己不会收尾，跑表得先摘掉，否则泵一直攥着它
-            RemoveItem(placeholder);
-            _streamingThinking = null;
-        }
-
-        // 流式进行中保持展开,能看到它在想什么;段落收尾时按设置折叠
+        // 先开的是「没有正文」那张（加密思考的信号），正文真来了就地转正。
+        // 不能删卡重建：重建会再发一个 ordinal（占位卡 0、正文卡 1），而回放侧两张都算 0，
+        // 身份对不上就画出两张。就地转正保住身份、位置与跑表，正文随后追加到同一张卡。
         if (_streamingThinking == null)
         {
             _streamingThinking = new ThinkingItem { IsExpanded = true };
             AssignIdentity(_streamingThinking, EConversationItemKind.Thinking);
             AddItem(_streamingThinking);
+        }
+        else if (_streamingThinking.IsContentUnavailable)
+        {
+            _streamingThinking.IsContentUnavailable = false;
+            _streamingThinking.ReasoningTokens = 0; //正文已回来，改报字数，不再报服务端 token
         }
 
         _streamingThinking.Append(delta);

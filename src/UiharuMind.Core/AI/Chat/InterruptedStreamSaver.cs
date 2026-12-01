@@ -42,6 +42,15 @@ internal static class InterruptedStreamSaver
     private const int PersistedScanDepth = 32;
 
     /// <summary>
+    /// 有本轮起点时往前扫的硬上限。轮次边界由时间戳定（一轮几十次工具往返，按条数截会把
+    /// 第 33 条之后的已落盘内容漏掉，收尾重写一遍），但时间戳并非人人都有——老存档与
+    /// 框架造的副本可能缺 <c>CreatedAt</c>，那种消息判不了归属，扫描会继续往前穿。
+    /// 没有上限的话，一串缺时间戳的消息足以把整份历史拼进比对链，链永远对不上，
+    /// 反而退回「整段重写」。这个深度覆盖得住任何真实轮次，又不至于拖进别的轮次
+    /// </summary>
+    private const int MaxTimeBoundedScanDepth = 512;
+
+    /// <summary>
     /// 切点要拿多长的链去认。不看单条正文的长短：末尾那一句常常不到这个长度，
     /// 只拿「够长的那一条」去切，切点会往前移，把已经落盘的正文又写一遍；
     /// 太短也不行——「好。」这种在谁的话里都可能出现，拿它切会把真内容切掉
@@ -157,7 +166,13 @@ internal static class InterruptedStreamSaver
         // 本轮窗口里的助手文本，按落盘顺序。驱动侧的缓冲按到达顺序攒文本，所以它们拼起来
         // 必然是这段文本的一段连续前缀片段
         List<string> bodies = new();
-        int oldest = Math.Max(0, history.Count - PersistedScanDepth);
+        // 有本轮起点时，轮次边界由时间戳定，不能被固定深度截断：一轮几十次工具往返很常见，
+        // 第 33 条之后的已落盘消息若被排除在扫描窗外，它们对应的缓冲文本就削不掉，
+        // 收尾会把整段重写一遍（重开会话看到同一段话两条）。没有起点时才退回固定深度兜底；
+        // 有时间起点也要留一道硬上限，理由见 MaxTimeBoundedScanDepth（缺时间戳的消息穿不过去）
+        int oldest = runStartedAt is not null
+            ? Math.Max(0, history.Count - MaxTimeBoundedScanDepth)
+            : Math.Max(0, history.Count - PersistedScanDepth);
         for (int i = history.Count - 1; i >= oldest; i--)
         {
             ChatMessage message = history[i];

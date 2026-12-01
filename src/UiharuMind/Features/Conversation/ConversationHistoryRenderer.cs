@@ -321,8 +321,10 @@ public sealed class ConversationHistoryRenderer
                         TextConversationItem userItem = userItems[i];
                         if (lastKnown is { } userStamp)
                             userItem.Timestamp = ConversationItemFactory.TimestampText(userStamp);
+                        // 与流式侧同一口径：群投递里 speaker 为 null 的段画成旁白，
+                        // 硬编码 Text 会让同一条消息流式侧 Narration、回放侧 Text，判重认不出。
                         userItem.SetIdentity(
-                            ConversationItemIdentity.ForMessage(message, EConversationItemKind.Text, i));
+                            ConversationItemIdentity.ForMessage(message, ConversationItemKinds.Of(userItem), i));
                         buffer.Add(userItem);
                     }
 
@@ -431,17 +433,23 @@ public sealed class ConversationHistoryRenderer
     /// </summary>
     private void AppendAlongsideStream(IReadOnlyList<ChatMessage> history, int fromIndex)
     {
-        // 先配对:流画过的条目此刻才认回自己的来源消息,下面的去重才认得出它
-        _itemActions.WireStreamed(history);
+        // 先配对:流画过的条目此刻才认回自己的来源消息,下面的去重才认得出它。
+        // 配对没猜出来就别补画:那些临时身份的条目还留在界面上,按历史补出的正式身份条目
+        // 与它们身份不等、判重闸挡不住,一轮之内就画出两份。与 CatchUpTail 同一口径——
+        // 轮内宁可这一拍不补(内容其实已在临时条目上),等轮末 Reconcile 整窗重放。
+        bool settled = _itemActions.WireStreamed(history);
 
-        for (int i = fromIndex; i < history.Count; i++)
+        if (settled)
         {
-            bool inFlight = i == history.Count - 1;
-            if (inFlight &&
-                ConversationMessageOrigin.IsProducedByContentStream(ConversationMessageOrigin.KindOf(history[i])))
-                continue;
+            for (int i = fromIndex; i < history.Count; i++)
+            {
+                bool inFlight = i == history.Count - 1;
+                if (inFlight &&
+                    ConversationMessageOrigin.IsProducedByContentStream(ConversationMessageOrigin.KindOf(history[i])))
+                    continue;
 
-            AppendSkippingRendered(Build(history, i, i + 1, liveTail: true));
+                AppendSkippingRendered(Build(history, i, i + 1, liveTail: true));
+            }
         }
 
         // 再配一次:刚补画的那几条也在界面上,尾部还没配好的条目靠它们回指来源(删除才摘得干净)。

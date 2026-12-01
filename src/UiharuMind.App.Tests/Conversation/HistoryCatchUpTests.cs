@@ -16,6 +16,32 @@ namespace UiharuMind.App.Tests.Conversation;
 /// </summary>
 public class HistoryCatchUpTests
 {
+    /// <summary>
+    /// 旁观轮配对没猜出来时不能补画：界面上还留着临时身份的半成品，按历史补出的正式身份
+    /// 条目与它身份不等、判重闸挡不住，一轮之内就画出两份。轮内宁可不补，等轮末整窗重放。
+    /// </summary>
+    [Fact]
+    public void ExternalTurn_PairingFailed_SkipsCatchUpToAvoidDuplicate()
+    {
+        (ObservableCollection<ConversationItemBase> items, ConversationHistoryRenderer renderer,
+            ConversationItemSink sink) = Fixture();
+
+        // 模拟流画出的思考卡：临时身份，来源是一条还没落盘（不在 history 里）的消息
+        ChatMessage inFlight = new(ChatRole.Assistant, "还在流");
+        ThinkingItem streamed = new() { IsContentUnavailable = false };
+        streamed.SourceMessage = inFlight;
+        streamed.SetIdentity(ConversationItemIdentity.Temporary("seg", EConversationItemKind.Thinking, 0));
+        _ = sink.Add(streamed);
+        Assert.Single(items.OfType<ThinkingItem>());
+
+        // 历史里那条助手消息已落盘，但来源实例不同、配对认不出来
+        List<ChatMessage> history = [ToolReply("先读一眼。")];
+        renderer.AppendPersisted(history, 0, ownTurn: false, streaming: true);
+
+        // 补画被跳过：没有凭空多出一张思考卡
+        Assert.Single(items.OfType<ThinkingItem>());
+    }
+
     /// <summary>别处驱动的一轮（streaming）：流一条没画，历史仍要把已落盘的那几条补出来</summary>
     [Fact]
     public void ExternalTurn_StreamDrewNothing_HistoryStillDraws()

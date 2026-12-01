@@ -159,6 +159,19 @@ public abstract partial class ConversationItemBase : ObservableObject
     public ConversationItemIdentity? Identity { get; private set; }
 
     /// <summary>
+    /// 画出它的那个<b>流段</b>（一次服务调用一个键）。断流重发要撤销「这一发画出来的东西」，
+    /// 而撤销的判据不能是下标：消息边界一收段，回调末尾就会裁窗口（从头部摘条目），
+    /// 后面所有下标当场左移，记下来的位置下一拍就指错地方。
+    ///
+    /// <para>
+    /// 也不能只靠 <see cref="Identity"/>：审批卡与错误提示<b>没有身份</b>（它们不对应任何
+    /// 历史消息，刻意不参与判重），按身份撤销会把它们漏在界面上——一张点不到的审批卡
+    /// 会让那一轮永远等不到回应。
+    /// </para>
+    /// </summary>
+    public string? StreamSegmentKey { get; internal set; }
+
+    /// <summary>
     /// 给条目定身份。只在创建时与配对回填时调——身份一旦定下就不该再变，
     /// 否则「已渲染集合」会与集合里的条目对不上
     /// </summary>

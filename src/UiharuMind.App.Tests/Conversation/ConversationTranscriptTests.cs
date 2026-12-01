@@ -102,6 +102,120 @@ public class ConversationTranscriptTests
         Assert.Equal("完整正文", FlushedMessage(items[1]));
     }
 
+    /// <summary>
+    /// 断流重发常常落在消息边界之后：上一发已收段（游标清零），此时重发仍要把上一发
+    /// 画出来的思考卡/气泡摘掉。游标为 -1 时若拿当前末尾当起点，删除循环空转，旧卡残留。
+    /// </summary>
+    [Fact]
+    public void RestartMarker_AfterMessageBoundary_DropsWhatTheSettledAttemptDrew()
+    {
+        var (transcript, items) = Create();
+
+        transcript.Apply(new TextReasoningContent("上一发想到的"));
+        transcript.Apply(new TextContent("上一发的正文"));
+        transcript.Apply(MessageBoundaryContent.Instance); //收段：本段游标清零
+        Assert.Equal(2, items.Count); //先确认确实画出来了
+
+        transcript.Apply(StreamRestartContent.Instance);
+
+        Assert.Empty(items); //边界之后的重发照样要摘掉上一发的卡
+    }
+
+    /// <summary>
+    /// 边界之后紧接着就会裁窗口（<c>ConversationViewModel.OnMessageBoundaryReached</c> 末尾
+    /// 的 <c>TrimToBudget</c>），而裁剪是从头部摘条目、后面全部左移。撤销若按下标记账，
+    /// 记下的位置下一拍就指错地方：长轮次（前台 160 条、后台 10 条上限）几乎每次边界都裁，
+    /// 那条路上重发等于一条都删不掉，上一发的思考卡留在界面上、新发再画一张。
+    /// </summary>
+    [Fact]
+    public void RestartMarker_AfterWindowTrimBetweenBoundaryAndRestart_StillDropsTheFailedAttempt()
+    {
+        var (transcript, items) = Create();
+        // 长轮次：段之前已经堆了一批更早的条目
+        for (int i = 0; i < 5; i++) items.Add(new TextConversationItem(true) { Message = $"早 {i}" });
+
+        transcript.Apply(new TextReasoningContent("上一发想到的"));
+        transcript.Apply(new TextContent("上一发的正文"));
+        transcript.Apply(MessageBoundaryContent.Instance);
+        Assert.Equal(7, items.Count);
+
+        // 边界回调末尾的裁剪：从头部摘 5 条，思考卡与气泡的下标因此各左移 5
+        items.RemoveRange(0, 5);
+
+        transcript.Apply(StreamRestartContent.Instance);
+
+        Assert.Empty(items); //按段键撤销，位置变了也照删
+    }
+
+    /// <summary>
+    /// 审批卡与错误提示<b>没有身份</b>（不对应任何历史消息，刻意不参与判重），撤销不能只按身份认，
+    /// 否则一张点不到的审批卡会留在界面上——那一轮永远等不到回应。
+    /// </summary>
+    [Fact]
+    public void RestartMarker_DropsTheApprovalCardOfTheFailedAttempt()
+    {
+        var (transcript, items) = Create();
+
+        transcript.Apply(new ToolApprovalRequestContent("c1", new FunctionCallContent("c1", "Shell", null)));
+        Assert.Single(items.OfType<ApprovalRequestItem>());
+
+        transcript.Apply(StreamRestartContent.Instance);
+
+        Assert.Empty(items); //那一发不会执行，卡片留着只会等一个永远不来的回应
+    }
+
+    /// <summary>
+    /// 边界之后的重发只撤销「还没落盘」的半成品。上一发若已配对成正式身份（等于已提交
+    /// 历史），那条卡片必须留着——删了界面缺卡，而 FindMissingTailStart 从尾部扫到已画
+    /// 消息就停，补画也补不回来。
+    /// </summary>
+    [Fact]
+    public void RestartMarker_KeepsAlreadySettledItemsWithFormalIdentity()
+    {
+        var (transcript, items) = Create();
+
+        transcript.Apply(new TextReasoningContent("上一发落盘的思考"));
+        transcript.Apply(MessageBoundaryContent.Instance);
+        ThinkingItem thinking = Assert.Single(items.OfType<ThinkingItem>());
+        // 模拟落盘配对：身份换成正式（IsFormal=true）
+        ChatMessage persisted = new(ChatRole.Assistant, "已落盘");
+        thinking.SetIdentity(ConversationItemIdentity.ForMessage(persisted, EConversationItemKind.Thinking));
+
+        transcript.Apply(StreamRestartContent.Instance);
+
+        Assert.Single(items.OfType<ThinkingItem>()); //已提交的卡片没被重发摘掉
+    }
+
+    /// <summary>
+    /// 切会话复用转录器：Reset 必须清掉「上一段的身份键」，否则新会话的条目若带着同名键
+    /// （回放缓冲里不会，但界面集合重建后可能是任意对象），一次没画任何内容的重发
+    /// 会拿旧键当撤销依据，误删新会话的条目。
+    /// </summary>
+    [Fact]
+    public void Reset_ClearsSegmentKey_SoRestartCannotDropNewSessionItems()
+    {
+        var (transcript, items) = Create();
+
+        // 旧会话留下一段
+        transcript.Apply(new TextReasoningContent("旧会话"));
+        transcript.Apply(MessageBoundaryContent.Instance);
+        string oldKey = Assert.Single(items).StreamSegmentKey!;
+        transcript.Reset();
+        items.Clear(); //调用方 ClearStreamState 会 DiscardAll，这里照做
+
+        // 新会话：渲染出若干条（直接塞进落点，模拟历史回放）。键沿用旧的——
+        // 撤销只认键，Reset 不把它清掉的话这批条目就会被当成上一发的半成品
+        // （用助手气泡：用户气泡本来就会被撤销跳过，测不出键清没清）
+        for (int i = 1; i <= 3; i++)
+            items.Add(new TextConversationItem(false) { Message = $"新会话第 {i} 条", StreamSegmentKey = oldKey });
+
+        // 第一发还没画出任何内容就重发。若上一段的键没被 Reset 清掉，重发会去撤销
+        // 那一批（它们此刻属于新会话），把这三条当成上一发的半成品删掉。
+        transcript.Apply(StreamRestartContent.Instance);
+
+        Assert.Equal(3, items.Count); //新会话条目一条不少
+    }
+
     /// <summary>中途插话的用户气泡不属于这一发，重发不能把它一起摘掉</summary>
     [Fact]
     public void RestartMarker_KeepsTheUsersOwnBubble()
@@ -1298,5 +1412,27 @@ public class ConversationTranscriptTests
 
         Assert.Equal(2, items.OfType<ThinkingItem>().Count());
         Assert.True(items.OfType<ThinkingItem>().Last().IsContentUnavailable);
+    }
+
+    /// <summary>
+    /// 闭源模型先给加密占位卡、随后又吐出明文思考：必须就地转正那张卡，而不是删卡重建。
+    /// 重建会把 ordinal 从 0 推到 1，回放侧两张都按 0 认，身份对不上就画出两张。
+    /// </summary>
+    [Fact]
+    public void EncryptedThinking_ThenPlainText_ReusesTheSameCardAndIdentity()
+    {
+        var (transcript, items) = Create();
+
+        transcript.Apply(EncryptedReasoningContent.Instance);
+        ThinkingItem placeholder = Assert.Single(items.OfType<ThinkingItem>());
+        ConversationItemIdentity? placeholderIdentity = placeholder.Identity;
+
+        transcript.Apply(new TextReasoningContent("后来又给的明文思考"));
+
+        ThinkingItem card = Assert.Single(items.OfType<ThinkingItem>());
+        Assert.Same(placeholder, card); //同一张卡，不是重建的副本
+        Assert.Equal(placeholderIdentity, card.Identity); //身份不变
+        Assert.False(card.IsContentUnavailable); //已转正
+        Assert.Equal(0, card.Identity?.ContentOrdinal); // ordinal 没有漂移
     }
 }
