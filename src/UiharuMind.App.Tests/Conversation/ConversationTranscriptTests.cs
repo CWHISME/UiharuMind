@@ -310,21 +310,56 @@ public class ConversationTranscriptTests
 
     /// <summary>
     /// 一轮之内两次服务调用的正文在流里是<b>连着</b>的（插话之后那次调用正是"文本接文本"），
-    /// 靠工具调用或 think/text 切换猜不出边界。执行者在落盘那一刻发边界，这里照着收段。
+    /// 靠工具调用或 think/text 切换猜不出边界。
+    ///
+    /// 分段靠的是「新一发开始」——它由执行者在<b>发请求前同步</b>给出，从不等迟到；
+    /// 落盘边界不行：实测它会晚于下一次调用首帧十几秒，照它分段会把这一发的内容劈开。
     /// </summary>
     [Fact]
-    public void MessageBoundary_SplitsConsecutiveTextIntoTwoBubbles()
+    public void ServiceCallStarted_SplitsConsecutiveTextIntoTwoBubbles()
     {
         var (transcript, items) = Create();
 
         transcript.Apply(new TextContent("第一次调用的回复"));
-        transcript.Apply(MessageBoundaryContent.Instance);
+        transcript.Apply(ServiceCallStartedContent.Instance);
         transcript.Apply(new TextContent("第二次调用的回复"));
 
         Assert.Equal(2, items.Count);
         Assert.True(((TextConversationItem)items[0]).IsDone);
         Assert.Equal("第一次调用的回复", FlushedMessage(items[0]));
         Assert.Equal("第二次调用的回复", FlushedMessage(items[1]));
+    }
+
+    /// <summary>
+    /// 落盘边界<b>迟到</b>时（落的是上一发的消息）不能拿它收这一发的段：收了就是把同一段内容
+    /// 劈成两份——加密思考的占位卡先被收掉，明文到达时再开一张，界面上两张思考卡。
+    /// </summary>
+    [Fact]
+    public void LateMessageBoundary_DoesNotSplitTheThinkingCard()
+    {
+        var (transcript, items) = Create();
+
+        transcript.Apply(EncryptedReasoningContent.Instance); //这一发的占位卡
+        transcript.Apply(MessageBoundaryContent.Instance); //上一发的边界，迟到
+        transcript.Apply(new TextReasoningContent("明文思考")); //这一发真正的思考
+
+        ThinkingItem card = Assert.Single(items.OfType<ThinkingItem>());
+        Assert.False(card.IsContentUnavailable); //就地转正，没有多出第二张
+        Assert.Equal(0, card.Identity?.ContentOrdinal);
+    }
+
+    /// <summary>正文同理：迟到的边界不能把一条消息的正文断成两个气泡</summary>
+    [Fact]
+    public void LateMessageBoundary_DoesNotSplitTheTextBubble()
+    {
+        var (transcript, items) = Create();
+
+        transcript.Apply(new TextContent("前半句"));
+        transcript.Apply(MessageBoundaryContent.Instance); //上一发的边界，迟到
+        transcript.Apply(new TextContent("后半句"));
+
+        TextConversationItem bubble = Assert.Single(items.OfType<TextConversationItem>());
+        Assert.Equal("前半句后半句", FlushedMessage(bubble));
     }
 
     /// <summary>
@@ -1407,7 +1442,7 @@ public class ConversationTranscriptTests
         (ConversationTranscript transcript, List<ConversationItemBase> items) = Create();
 
         transcript.Apply(new TextReasoningContent("先想。"));
-        transcript.Apply(MessageBoundaryContent.Instance);
+        transcript.Apply(ServiceCallStartedContent.Instance); //新的一发：可靠的分段信号
         transcript.Apply(EncryptedReasoningContent.Instance);
 
         Assert.Equal(2, items.OfType<ThinkingItem>().Count());

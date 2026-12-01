@@ -33,9 +33,14 @@ namespace UiharuMind.Features.Conversation;
 /// 藏在里面的复杂度：十种内容的分派、正文流里 &lt;think&gt; 段的分离、工具调用与结果按
 /// CallId 的配对回写、流段的开合、审批请求的待决与本轮收集。
 ///
-/// 流段的边界<b>不由本类推演</b>：一次服务调用结束时执行者发 <see cref="MessageBoundaryContent"/>，
-/// 用户消息被消费时发 <see cref="UserMessageContent"/>——本类只照着收段、画气泡。
-/// 遇到工具调用与 think/text 切换仍然收段，那是同一条消息之内的形状，回放走的也是同一规则。
+/// 流段的边界<b>不由本类推演</b>：新的一发开始时执行者发 <see cref="ServiceCallStartedContent"/>
+/// （发请求前同步给出，不迟到），用户消息被消费时发 <see cref="UserMessageContent"/>——
+/// 本类只照着收段、画气泡。遇到工具调用与 think/text 切换仍然收段，那是同一条消息之内的形状，
+/// 回放走的也是同一规则。
+///
+/// <see cref="MessageBoundaryContent"/> 只用来通知「历史已落盘」（回填与裁剪的时机），
+/// <b>不拿它收段</b>：它落的是上一发的消息，而且实测会晚于下一次调用首帧十几秒——
+/// 照它收段会把这一发正在流的内容劈成两份（同一段思考两张卡、一条回复两个气泡）。
 ///
 /// 它是 <see cref="ITurnSink"/> 的界面侧实现——<see cref="TurnDriver"/> 只认那五个成员，
 /// 因此不认识本类，也不认识任何条目类型。
@@ -58,7 +63,7 @@ public sealed class ConversationTranscript : ITurnSink
     private readonly bool _isUiBound; //落点是否为界面绑定集合(回放缓冲是普通 List,不是)
     private TextConversationItem? _streamingText;
     private ThinkingItem? _streamingThinking;
-    private int _segmentFirstItem = -1; //本段第一条条目在落点里的下标,-1=本段还没有条目
+    private bool _segmentOpen; //本段是否已开(第一条内容到达时开),决定收段时机与身份作用域
     private string? _lastSegmentKey; //上一段(已收尾)的身份键,供断流重发时撤销——那时本段游标已清零
     private bool _segmentHadThinking; //本段已经有过带正文的思考卡(含已收尾的)
     private bool _offThreadReported; //跨线程写入只报一次,否则流式期间会刷屏
@@ -199,7 +204,7 @@ public sealed class ConversationTranscript : ITurnSink
     /// </summary>
     public void BeginMessageScope()
     {
-        _segmentFirstItem = -1;
+        _segmentOpen = false;
         _lastSegmentKey = null;
         _segmentHadThinking = false;
         BeginSegmentIdentity();
@@ -207,14 +212,40 @@ public sealed class ConversationTranscript : ITurnSink
 
     /// <summary>
     /// 收段：把本段的身份键留给「下一发重发时撤销」，再清游标。
-    /// 落盘信号（消息边界）与新服务调用都会收段，都要记——断流重发常发生在边界之后。
+    /// 新服务调用与「没有在流内容时的落盘边界」都会走到这里——断流重发常发生在边界之后。
     /// 本段一条都没画过时不记：那时没有可撤销的对象，留着上一段的值反而会让
     /// 「什么都没画就失败的重发」去删更早那一发（已提交、只是还没配对）。
     /// </summary>
     private void CloseSegmentCursor()
     {
-        _lastSegmentKey = _segmentFirstItem >= 0 ? _segmentKey : null;
-        _segmentFirstItem = -1;
+        _lastSegmentKey = _segmentOpen ? _segmentKey : null;
+        _segmentOpen = false;
+    }
+
+    /// <summary>这一发是否还有内容挂在界面上没收（正文气泡或思考卡）</summary>
+    private bool HasContentInFlight => _streamingText != null || _streamingThinking != null;
+
+    /// <summary>
+    /// 本段第一条条目在落点里的下标；本段还没画出条目时为落点末尾。
+    ///
+    /// 按<b>段键</b>现查而不是记下标：消息边界之后可能正好裁过窗口（从头部摘条目），
+    /// 记下来的位置会偏大——偏到落点之外时插入直接抛异常。
+    /// </summary>
+    private int SegmentStartIndex()
+    {
+        for (int i = 0; i < _target.Count; i++)
+        {
+            if (string.Equals(_target[i].StreamSegmentKey, _segmentKey, StringComparison.Ordinal)) return i;
+        }
+
+        return _target.Count;
+    }
+
+    /// <summary>本段第一条条目；本段还没画出条目时为 null</summary>
+    private ConversationItemBase? SegmentStartItem()
+    {
+        int at = SegmentStartIndex();
+        return at < _target.Count ? _target[at] : null;
     }
 
     /// <summary>
@@ -244,9 +275,9 @@ public sealed class ConversationTranscript : ITurnSink
             return;
         }
 
-        if (content is not (MessageBoundaryContent or ServiceCallStartedContent) && _segmentFirstItem < 0)
+        if (content is not (MessageBoundaryContent or ServiceCallStartedContent) && !_segmentOpen)
         {
-            _segmentFirstItem = _target.Count;
+            _segmentOpen = true;
             _segmentHadThinking = false;
             BeginSegmentIdentity();
         }
@@ -321,10 +352,20 @@ public sealed class ConversationTranscript : ITurnSink
                 break;
 
             // 一次服务调用到此为止:之后的正文属于下一条助手消息,不能续进当前气泡。
-            // 收段、冲刷扣留内容与解析器复位统一由 ThinkingBoundary 驱动
+            //
+            // 但这条信号<b>会迟到</b>(实测落盘晚于下一次调用首帧十几秒,见 HarnessCharacterRunner),
+            // 而它落的是<b>上一发</b>的消息:这一发已经在流时照它收段,就是把同一段内容劈成两份——
+            // 加密思考的占位卡先被收掉,明文思考到达时又开一张(界面上两张思考卡);正文同理断成两个气泡。
+            // 收段有更准的时机,都不迟到:轮末的 CloseSegment、以及新一发开始
+            // (ServiceCallStartedContent,发请求前同步给出)。所以这里只在没有在流内容时收口,
+            // 该收的段那时候一定已经由前两者收过了。
             case MessageBoundaryContent:
-                ThinkingBoundary.Dispatch(content, _thinkParser, AppendText, AppendThinking, CloseSegment);
-                CloseSegmentCursor();
+                if (!HasContentInFlight)
+                {
+                    ThinkingBoundary.Dispatch(content, _thinkParser, AppendText, AppendThinking, CloseSegment);
+                    CloseSegmentCursor();
+                }
+
                 MessageBoundaryReached?.Invoke();
                 break;
 
@@ -494,7 +535,7 @@ public sealed class ConversationTranscript : ITurnSink
 
         // 段还开着就撤当前段；已被边界/新调用收掉就撤上一段——断流重发常落在边界之后，
         // 那时游标已经清零，只有上一段的键还记得这一发画了哪些条目
-        string? key = _segmentFirstItem >= 0 ? _segmentKey : _lastSegmentKey;
+        string? key = _segmentOpen ? _segmentKey : _lastSegmentKey;
         if (key != null)
         {
             for (int i = _target.Count - 1; i >= 0; i--)
@@ -527,7 +568,7 @@ public sealed class ConversationTranscript : ITurnSink
             }
         }
 
-        _segmentFirstItem = -1;
+        _segmentOpen = false;
         _lastSegmentKey = null;
         _segmentHadThinking = false;
         // 段作废了，它的身份登记也得销掉：不销的话重发那一发的新条目会被当成重复
@@ -573,8 +614,7 @@ public sealed class ConversationTranscript : ITurnSink
         if (_segmentHadThinking)
         {
             // 但 token 数可以补到先开的那张空卡上（它开在流里，那时还不知道这一发想了多少）
-            if (reasoningTokens > 0 && _segmentFirstItem >= 0 && _segmentFirstItem < _target.Count &&
-                _target[_segmentFirstItem] is ThinkingItem { IsContentUnavailable: true } existing)
+            if (reasoningTokens > 0 && SegmentStartItem() is ThinkingItem { IsContentUnavailable: true } existing)
             {
                 existing.SetReasoningTokens(reasoningTokens);
             }
@@ -593,7 +633,7 @@ public sealed class ConversationTranscript : ITurnSink
         };
         // 插回本段开头，不是追加到当前末尾：票是网关在流的<b>任意一帧</b>塞过来的，
         // 按到达位置追加会变成「工具调用之后突然冒出一张思考卡」——思考其实在调用之前
-        int at = _segmentFirstItem >= 0 ? _segmentFirstItem : _target.Count;
+        int at = SegmentStartIndex();
         // 先定身份再插：插完才 AssignIdentity 的话身份永远进不了 sink 的表，
         // Find/IsRendered 查不到这张卡，后续按 temp 身份查重就会失配
         AssignIdentity(card, EConversationItemKind.Thinking);
@@ -733,7 +773,7 @@ public sealed class ConversationTranscript : ITurnSink
         _streamingText = null;
         _streamingThinking?.StopTiming(); //切会话时卡片跟着走人，跑表得一起停
         _streamingThinking = null;
-        _segmentFirstItem = -1;
+        _segmentOpen = false;
         _lastSegmentKey = null; //切会话后残留的旧键会指向新会话条目，重发时误删
         _segmentHadThinking = false;
         _thinkParser.Reset();
