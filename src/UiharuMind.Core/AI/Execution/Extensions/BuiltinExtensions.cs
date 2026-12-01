@@ -27,6 +27,9 @@ public static class BuiltinExtensions
     /// <summary>音频：配音成文件、转写</summary>
     public const string Audio = "audio";
 
+    /// <summary>ocr：识别图片里的文字</summary>
+    public const string Ocr = "ocr";
+
     /// <summary>worktree：git worktree 的创建与登记</summary>
     public const string Worktree = "worktree";
 
@@ -80,6 +83,9 @@ public static class BuiltinExtensions
 
     /// <summary>音频：转写</summary>
     public const string AudioTranscribe = "transcribe";
+
+    /// <summary>ocr：识别图片里的文字</summary>
+    public const string OcrRecognize = "recognize";
 
     /// <summary>worktree：一键创建并登记</summary>
     public const string WorktreeCreate = "create";
@@ -145,7 +151,7 @@ public static class BuiltinExtensions
     public static readonly IReadOnlyList<BuiltinExtension> Catalog =
     [
         BrowserExtension.Spec, DesktopExtension.Spec, ImageExtension.Spec,
-        AudioExtension.Spec, WorktreeExtension.Spec, ChatSessionExtension.Spec, McpExtension.Spec,
+        AudioExtension.Spec, OcrExtension.Spec, WorktreeExtension.Spec, ChatSessionExtension.Spec, McpExtension.Spec,
         GoalModeExtension.Spec,
     ];
 

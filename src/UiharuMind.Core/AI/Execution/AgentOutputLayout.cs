@@ -54,6 +54,20 @@ public static class AgentOutputLayout
     }
 
     /// <summary>
+    /// 在同一目录下取一个不重名的文件名（重名时追加 -2、-3…），避免覆盖同会话的既有产物
+    /// </summary>
+    /// <param name="directory">目录</param>
+    /// <param name="stem">文件主名</param>
+    /// <param name="extension">扩展名（含点）</param>
+    /// <returns>不重名的完整路径</returns>
+    public static string Unique(string directory, string stem, string extension)
+    {
+        string path = Path.Combine(directory, stem + extension);
+        for (int i = 2; File.Exists(path); i++) path = Path.Combine(directory, $"{stem}-{i}{extension}");
+        return path;
+    }
+
+    /// <summary>
     /// 会话的产出目录名（相对 <see cref="RootPath"/>）：<c>工作区段/id8</c> 或 <c>NoWorkspace/id8</c>。
     /// </summary>
     /// <param name="workspacePath">会话绑定的工作目录；未绑定为 null 或空串</param>

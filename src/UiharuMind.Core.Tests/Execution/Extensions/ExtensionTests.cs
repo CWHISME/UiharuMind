@@ -10,6 +10,7 @@ using UiharuMind.Core.AI.Execution.Files;
 using UiharuMind.Core.AI.Execution.Mcp;
 using UiharuMind.Core.AI.Execution.Tools;
 using UiharuMind.Core.AI.Execution.Tools.Browser;
+using UiharuMind.Core.AI.Execution.Tools.Accessibility;
 using UiharuMind.Core.AI.Execution.Tools.Desktop;
 using UiharuMind.Core.Core;
 using UiharuMind.Core.Tests.Agent;
@@ -56,6 +57,13 @@ public class ExtensionTests
         [new ExtensionCommand(BuiltinExtensions.AudioTranscribe, AIFunctionFactory.Create(
             (string path, bool subtitles = false) => $"heard {path} {subtitles}", TranscribeAudioTool.ToolName,
             "Transcribe an audio file."))], unavailable);
+
+    private sealed class StubVision : IDesktopVision
+    {
+        public Task<IReadOnlyList<DesktopTextLine>> RecognizeAsync(byte[] png, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<DesktopTextLine>>([]);
+        public byte[] Mark(byte[] png, IReadOnlyList<DesktopMark> marks) => png;
+    }
 
     private static Dictionary<string, JsonElement> Args(object value) =>
         JsonSerializer.SerializeToElement(value).EnumerateObject().ToDictionary(x => x.Name, x => x.Value.Clone());
@@ -209,6 +217,8 @@ public class ExtensionTests
         BuiltinExtension image = ImageExtension.Spec.Assemble(Resources(), EReadImageMode.None, mountFiles: true);
         BuiltinExtension desktop = DesktopExtension.Spec.Assemble(Resources(desktop: new DesktopHost(null)),
             EReadImageMode.None, mountFiles: true);
+        BuiltinExtension ocr = OcrExtension.Spec.Assemble(Resources(desktop: new DesktopHost(null)),
+            EReadImageMode.None, mountFiles: true);
         BuiltinExtension worktree = WorktreeExtension.Spec.Assemble(Resources(session: () => new ChatSession { IsTransient = true }),
             EReadImageMode.None, mountFiles: true);
 
@@ -216,6 +226,12 @@ public class ExtensionTests
         Assert.Equal(["windows", "snapshot", "act", "launch", "handoff"], desktop.Commands.Select(x => x.Name));
         Assert.Equal(["synthesize", "transcribe"], audio.Commands.Select(x => x.Name));
         Assert.Equal(["generate", "models"], image.Commands.Select(x => x.Name));
+        Assert.Empty(ocr.Commands); //没注入识别器时列出来但不可用
+        Assert.NotNull(ocr.Unavailable);
+        BuiltinExtension ready = OcrExtension.Spec.Assemble(
+            Resources(desktop: new DesktopHost(null) { Vision = new StubVision() }),
+            EReadImageMode.None, mountFiles: true);
+        Assert.Equal(["recognize"], ready.Commands.Select(x => x.Name));
         Assert.Equal(["create", "set", "sync", "remove", "list", "status"], worktree.Commands.Select(x => x.Name));
         Assert.NotNull(image.Unavailable);
         Assert.Equal(["transcribe"],
@@ -430,9 +446,9 @@ public class ExtensionTests
     [Fact]
     public void Catalog_RegistersEveryVisibleExtension_AndResolvesNames()
     {
-        Assert.Equal(["browser", "desktop", "image", "audio", "worktree", "chatsession", "mcp"],
+        Assert.Equal(["browser", "desktop", "image", "audio", "ocr", "worktree", "chatsession", "mcp"],
             BuiltinExtensions.Names);
-        Assert.Equal(8, BuiltinExtensions.Catalog.Count); //含隐藏的目标模式
+        Assert.Equal(9, BuiltinExtensions.Catalog.Count); //含隐藏的目标模式
         Assert.True(BuiltinExtensions.Catalog.Single(x => x.IsHidden).Name == BuiltinExtensions.Goal);
         Assert.Equal("browser", BuiltinExtensions.Canonical("BROWSER")); //大小写都归一到规范写法
         Assert.Equal("snapshot", BuiltinExtensions.CanonicalCommand("browser", "BrowserSnapshot")); //旧工具名也认
@@ -449,7 +465,7 @@ public class ExtensionTests
 
         IReadOnlyList<(string Name, string Description)> roster = ExtensionRoster.Of(config, EAgentToolScope.Main);
 
-        Assert.Equal(["browser", "desktop", "audio", "worktree", "chatsession", "mcp"],
+        Assert.Equal(["browser", "desktop", "audio", "ocr", "worktree", "chatsession", "mcp"],
             roster.Select(x => x.Name));
         Assert.Equal(string.Empty, ExtensionRoster.Section(
             new AgentToolConfig { DisabledExtensions = [..BuiltinExtensions.Names] }, EAgentToolScope.Main));

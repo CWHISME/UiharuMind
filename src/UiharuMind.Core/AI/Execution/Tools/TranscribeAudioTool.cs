@@ -67,7 +67,7 @@ public static class TranscribeAudioTool
         string directory = AgentOutputLayout.EnsureDraftSubdirectory(paths.DraftRoot, TranscriptsFolder);
         string stem = Path.GetFileNameWithoutExtension(full);
         string text = transcript.Text;
-        string textFile = Unique(directory, stem, ".txt");
+        string textFile = AgentOutputLayout.Unique(directory, stem, ".txt");
         await File.WriteAllTextAsync(textFile, text, cancellationToken).ConfigureAwait(false);
         StringBuilder result = new($"已转写 {transcript.Duration.TotalSeconds:0} 秒音频。\n");
         if (transcript.Truncated)
@@ -75,7 +75,7 @@ public static class TranscribeAudioTool
         result.Append("文本: ").Append(paths.ToPortable(textFile)).Append('\n');
         if (subtitles)
         {
-            string srtFile = Unique(directory, stem, ".srt");
+            string srtFile = AgentOutputLayout.Unique(directory, stem, ".srt");
             await File.WriteAllTextAsync(srtFile, ToSrt(transcript.Segments), cancellationToken).ConfigureAwait(false);
             result.Append("字幕: ").Append(paths.ToPortable(srtFile)).Append('\n');
         }
@@ -104,11 +104,4 @@ public static class TranscribeAudioTool
 
     private static string Stamp(TimeSpan time) =>
         $"{(int)time.TotalHours:00}:{time.Minutes:00}:{time.Seconds:00},{time.Milliseconds:000}";
-
-    private static string Unique(string directory, string stem, string extension)
-    {
-        string path = Path.Combine(directory, stem + extension);
-        for (int i = 2; File.Exists(path); i++) path = Path.Combine(directory, $"{stem}-{i}{extension}");
-        return path;
-    }
 }
