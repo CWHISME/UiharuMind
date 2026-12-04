@@ -59,7 +59,7 @@ public static class EndGoalModeTool
     private static string Acknowledge(string reason, string summary)
     {
         return reason.Trim() is DoneValue or NeedsUserValue
-            ? "目标模式将在本轮结束后结束。之后不要再调用任何工具，简单收尾即可。"
+            ? "目标模式已结束，之后将不会自动唤醒你。"
             : $"Error: reason 必须是 \"{DoneValue}\" 或 \"{NeedsUserValue}\"。";
     }
 

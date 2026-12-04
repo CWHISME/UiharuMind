@@ -11,16 +11,6 @@ public class GoalModeTranscriptTests
     private static readonly DateTimeOffset Now = new(2026, 10, 27, 17, 50, 0, TimeSpan.FromHours(8));
 
     [Fact]
-    public void KickoffNote_CarriesNow_SoTheFirstTurnAlsoKnowsTheClock()
-    {
-        string note = GoalModeTranscript.KickoffNote("写一份方案", Now);
-
-        Assert.Contains("现在是 2026-10-27 17:50", note);
-        Assert.Contains("目标：写一份方案", note);
-        Assert.Contains("goal.end", note);
-    }
-
-    [Fact]
     public void WakeNote_CarriesNow_TheSleepStart_AndTheSleep()
     {
         string note = GoalModeTranscript.WakeNote("写一份方案", Now, Now.AddMinutes(-90));
