@@ -85,6 +85,7 @@ public partial class ConversationView : UserControl
     private readonly ConversationSearchJump _searchJump;
     private readonly ConversationLatestNavigator _latest;
     private bool _isCardSweepScheduled; //已排了一次视口清扫,合并同一帧内的多次滚动通知
+    private ConversationViewModel? _scheduledRealize; //已为哪个实例排了一次“刚画了新条目”的转档
     private ConversationViewModel? _viewModel;
     private readonly ViewerThumbDrag _thumbDrag;
     private bool _isLoadingEarlier; //正在续一窗更早的消息(防抖)
@@ -247,6 +248,7 @@ public partial class ConversationView : UserControl
             _viewModel.Search.JumpRequested -= OnSearchJumpRequested;
             _viewModel.ReturnedToLatest -= OnReturnedToLatest;
             _viewModel.SearchRevealRequested -= OnSearchRevealRequested;
+            _viewModel.Items.CollectionChanged -= OnItemsChanged;
             _viewModel.IsStuckToBottomSource = null;
         }
 
@@ -259,6 +261,7 @@ public partial class ConversationView : UserControl
             _viewModel.Search.JumpRequested += OnSearchJumpRequested;
             _viewModel.ReturnedToLatest += OnReturnedToLatest;
             _viewModel.SearchRevealRequested += OnSearchRevealRequested;
+            _viewModel.Items.CollectionChanged += OnItemsChanged;
             // 滚动状态只有本视图知道,而运行期裁剪要靠它决定能不能裁(见 ConversationItemWindowTrimmer)
             _viewModel.IsStuckToBottomSource = () => _autoScrollHolder.IsStuckToBottom;
 
@@ -302,6 +305,45 @@ public partial class ConversationView : UserControl
         }
 
         if (e.PropertyName == nameof(ConversationViewModel.HasLaterMessages)) _latest.OnDetachedChanged();
+    }
+
+    /// <summary>
+    /// 条目集合变了（历史追加、实时流、对账补画、整窗重放都走这里）。
+    ///
+    /// 这几条路都不经过落位：不翻 <c>IsSessionLoading</c>、也不换 DataContext，于是「贴底 +
+    /// 视口内当场转 markdown」一次都不跑。不补的话新气泡停在纯文本档，靠全局队列每帧放行一个
+    /// —— 看着就是先原文再 markdown，一次补六七条时还一帧一格地往上长。
+    ///
+    /// 合并成一次（同一批可能连着变好几次）并排到 <see cref="DispatcherPriority.Normal"/>：
+    /// 它高于 Render，中间不会先画出一帧原文（与 <see cref="ScheduleSettle"/> 同一套理由）。
+    /// </summary>
+    private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (_viewModel is not { } vm) return;
+        // 已为这个实例排过就不再排；换了实例则各自排各自的一份，旧的落到执行时自己退让
+        if (ReferenceEquals(_scheduledRealize, vm)) return;
+        _scheduledRealize = vm;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (ReferenceEquals(_scheduledRealize, vm)) _scheduledRealize = null;
+            if (!ReferenceEquals(_viewModel, vm)) return; //轮到时已经换会话了,这一份属于旧的实例
+            if (vm.Items.Count == 0) return;
+
+            // 新容器的几何要等一次布局才算得出来，否则“在不在视口里”会判成不在，
+            // 新气泡就永远轮不到当场转档
+            Viewer.UpdateLayout();
+            // 跟底的时候要先把新内容带进视口：自动跟底排在 Loaded，低于本回调的 Normal，
+            // 此刻 Offset 还是旧的——一补六七条时只有紧接旧末尾那一条在视口内，剩下几条
+            // 都要等贴底之后那次 Background 清扫，一帧一格地闪。
+            // 不跟底就不动 Offset：用户正上滚读旧消息，不该被抽回底部
+            if (_autoScrollHolder.IsStuckToBottom)
+            {
+                ScrollToBottom();
+                Viewer.UpdateLayout(); //贴底后视口换了内容,让新的几何落地
+            }
+
+            _cardViewport.RealizeVisible();
+        }, DispatcherPriority.Normal);
     }
 
     private void OnJumpToLatestClick(object? sender, RoutedEventArgs e) => _latest.JumpToLatest();
@@ -431,7 +473,7 @@ public partial class ConversationView : UserControl
     private void OnViewerScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
         // 只有视口真的挪过才值得清扫。流式期间每来一段正文都会抬高 extent 并发一次本事件,
-        // 而那不改变任何卡片与视口的距离——跟底那一路 offset 会跟着动,照样清扫
+        // 而那不改变任何卡片与视口的距离——跟底那一路 offset 会跟着动,照样清扫（ADR 0041）
         if (e.OffsetDelta.Y != 0 || e.ViewportDelta.Y != 0) ScheduleCardSweep();
         _latest.UpdateButton();
 

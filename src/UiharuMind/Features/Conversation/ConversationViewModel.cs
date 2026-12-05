@@ -445,7 +445,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
     private readonly ConversationTurnRunner _turns; //跑一轮:装配、过闸、交给驱动
     private readonly HandoffWritingPlaceholder _handoffWriting; //整理交接文档时的占位卡
     private readonly SessionSignalHandlers _signalHandlers; //挂会话时接的几路回调,构造时建一份
-    private SessionSignalSubscription? _signals; //挂在当前会话上的信号,换会话先摘再挂
+    private readonly ConversationSessionSignals _sessionSignals; //挂在本会话上的信号（先摘再挂、按本体校验、弃用后不复活）
     private readonly ConversationHistoryPager _pager; //历史开窗：首屏回放、续窗与裁剪
     private readonly ConversationHistoryReconciler _reconciler; //落盘与界面对不上的兜底
 
@@ -603,6 +603,10 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
         CurrentMeta = created.ToMeta();
         Title = CurrentMeta.Title;
         Artifacts = CreateSessionArtifacts(created);
+        // 首轮建出来的会话不经过装载路径，而装载是订阅唯一的入口：不在这里挂，
+        // 这个视图从此收不到历史的任何变动（子代理交回的报告落在它历史里也算）。
+        // 挂在这里而不是在调用方：本方法就是「空态→会话」那一步，往后再多一条创建路径也追得到
+        _sessionSignals.Attach(created);
         // 走到这里就只可能是"空态→会话"这一步（调用方只有 EnsureSessionAsync 的空态分支），
         // 首轮那些字已经随这一轮建了会话，页面壳那档草稿可以清了
         EmptyDraftConsumed?.Invoke(NewSessionIsAgentForm);
@@ -802,6 +806,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
             OnSessionHistoryReplaced, OnObservedTurnEnded,
             new LiveObserverSink(_transcript, _approvalAdopter.AllowsObservedApproval), _transcript,
             OnSpeechRequested, _turns.NotifyApprovalsSettled);
+        _sessionSignals = new ConversationSessionSignals(_signalHandlers);
         _driver.StateChanged += OnDriverStateChanged;
         PendingWork.Changed += OnPendingWorkChanged;
         SessionManager.Instance.Running.StateChanged += OnSessionRunStateChanged;
@@ -1022,19 +1027,6 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
         });
     }
 
-    /// <summary>挂上这个会话的信号。重复挂接先摘再挂，不攒订阅</summary>
-    private void AttachSessionSignals(ChatSession session)
-    {
-        DetachSessionSignals();
-        _signals = new SessionSignalSubscription(session, _signalHandlers);
-    }
-
-    private void DetachSessionSignals()
-    {
-        _signals?.Dispose();
-        _signals = null;
-    }
-
     private void OnDriverStateChanged()
     {
         NotifyRunStateChanged();
@@ -1232,7 +1224,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
         PendingWork.Changed -= OnPendingWorkChanged;
         SessionManager.Instance.Running.StateChanged -= OnSessionRunStateChanged;
         SessionManager.Instance.SessionUsageReported -= OnSessionUsageReported;
-        DetachSessionSignals();
+        _sessionSignals.Dispose();
         // 执行者归会话所有、比本视图活得久,回调不摘就是一路泄漏到已销毁的视图上
         if (CurrentRunner is { } runner) runner.BusyChanged = null;
         _turns.CancelPreparing();
@@ -1864,6 +1856,8 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
         ChatSession session = await AttachAsync(CurrentMeta, cancellationToken)
                               ?? throw new InvalidOperationException(
                                   $"Session '{CurrentMeta.SessionId}' could not be loaded.");
+        // 挂接可能换了本体（盘上新读的那份顶替了旧的），订阅得跟着走
+        _sessionSignals.Ensure(CurrentSession);
         ApplyMode();
         return session;
     }
@@ -1931,10 +1925,16 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
                 return;
             }
 
-            if (_deferredLoad is not { } deferred) return;
+            if (_deferredLoad is { } deferred)
+            {
+                _deferredLoad = null;
+                _ = LoadSessionAsync(deferred);
+                return;
+            }
 
-            _deferredLoad = null;
-            _ = LoadSessionAsync(deferred);
+            // 切回一个缓存实例不经过装载，而装载是订阅唯一的入口：不在这里确认一次，
+            // 它的历史追加、原位替换与实时流观察可能一直哑着（详见 ConversationSessionSignals）
+            _sessionSignals.Ensure(CurrentSession);
         }
     }
 
@@ -2084,7 +2084,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
             // 信号一律挂上,不只外驱时:「别处改了这个会话的历史」还有另一条来路——
             // 子会话窗口点「交回主代理」会往<b>派活者</b>的历史里写,而派活者此刻很可能就闲着
             // 开在界面上。不挂的话那条报告要关掉会话再打开才看得见
-            AttachSessionSignals(body);
+            _sessionSignals.Attach(body);
 
             // 外驱时执行者未必绑好,历史一律从会话本体读(两者本就是同一份)。
             // 取快照:回放要按下标切片,而这一轮可能已经在别处跑起来了

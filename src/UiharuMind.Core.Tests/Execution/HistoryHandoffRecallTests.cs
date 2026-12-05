@@ -6,13 +6,13 @@ namespace UiharuMind.Core.Tests.Execution;
 
 /// <summary>
 /// 记忆压缩末尾的回查段。和委派清单同一条取舍：<b>不由模型写</b>，从历史现算——
-/// 用户原话是约束的第一手来源，"别动 X"这种话正是摘要最容易丢的。
-/// 它只数<b>用户本人</b>说的话，并且有界：条数封顶 15，逐条原文不截断。
+/// 原话是约束的第一手来源，"别动 X"这种话正是摘要最容易丢的。
+/// 用户本人与派活方（主代理）插话都算，并且有界：条数封顶 30，逐条原文不截断。
 /// </summary>
 public class HistoryHandoffRecallTests
 {
     [Fact]
-    public void QuotesOnlyWhatTheUserTyped()
+    public void QuotesUserAndDispatcher_NotOtherSources()
     {
         List<ChatMessage> history =
         [
@@ -29,42 +29,56 @@ public class HistoryHandoffRecallTests
         string recall = HistoryHandoff.BuildRecall(history, null);
 
         Assert.Contains("- #1: 别动 vendor 目录", recall);
+        Assert.Contains("- #3: 派活方插的话", recall); //主代理交代的也算原话,压缩后不能忘
         Assert.Contains("- #8: 继续", recall);
         Assert.DoesNotContain("报告", recall);
         Assert.DoesNotContain("构建日志", recall);
-        Assert.DoesNotContain("插的话", recall);
         Assert.DoesNotContain("群里", recall);
         Assert.DoesNotContain("系统注入", recall);
     }
 
-    /// <summary>条数封顶：只带最近 15 条，不按篇幅截</summary>
+    /// <summary>子会话里主代理插话是派活方交代的任务，压缩后必须原样留着</summary>
     [Fact]
-    public void ShortMessages_AreCappedAtFifteen()
+    public void ParentInterjection_IsKeptVerbatim()
     {
-        List<ChatMessage> history = Enumerable.Range(1, 30)
+        ChatMessage interjection = new(ChatRole.User, "【主代理】改用本地模型，别动 vendor 目录");
+        ChatMessageAnnotations.MarkParentInterjection(interjection);
+        List<ChatMessage> history = [interjection, new ChatMessage(ChatRole.User, "收到")];
+
+        List<string> quotes = QuoteLines(HistoryHandoff.BuildRecall(history, null));
+
+        Assert.Equal(2, quotes.Count);
+        Assert.Equal("- #1: 【主代理】改用本地模型，别动 vendor 目录", quotes[0]);
+    }
+
+    /// <summary>条数封顶：只带最近 30 条，不按篇幅截</summary>
+    [Fact]
+    public void ShortMessages_AreCappedAtThirty()
+    {
+        List<ChatMessage> history = Enumerable.Range(1, 40)
             .Select(i => new ChatMessage(ChatRole.User, $"第{i}条"))
             .ToList();
 
         List<string> quotes = QuoteLines(HistoryHandoff.BuildRecall(history, null));
 
-        Assert.Equal(15, quotes.Count);
-        Assert.StartsWith("- #16:", quotes[0]); //连续地往前带,不跳条
-        Assert.StartsWith("- #30:", quotes[^1]); //最新的在最后
+        Assert.Equal(30, quotes.Count);
+        Assert.StartsWith("- #11:", quotes[0]); //连续地往前带,不跳条
+        Assert.StartsWith("- #40:", quotes[^1]); //最新的在最后
     }
 
     [Fact]
-    public void LongMessages_AreKeptVerbatim_AndCappedAtFifteen()
+    public void LongMessages_AreKeptVerbatim_AndCappedAtThirty()
     {
-        List<ChatMessage> history = Enumerable.Range(1, 30)
+        List<ChatMessage> history = Enumerable.Range(1, 40)
             .Select(i => new ChatMessage(ChatRole.User, $"第{i}条" + new string('字', 1000)))
             .ToList();
 
         List<string> quotes = QuoteLines(HistoryHandoff.BuildRecall(history, null));
 
-        Assert.Equal(15, quotes.Count);
+        Assert.Equal(30, quotes.Count);
         Assert.All(quotes, line => Assert.Contains(new string('字', 1000), line)); //原文不截断
-        Assert.StartsWith("- #16:", quotes[0]);
-        Assert.StartsWith("- #30:", quotes[^1]);
+        Assert.StartsWith("- #11:", quotes[0]);
+        Assert.StartsWith("- #40:", quotes[^1]);
     }
 
     /// <summary>只数条数、不比长度：即使只有两条也全带，超长粘贴原样进回忆段</summary>
@@ -86,16 +100,16 @@ public class HistoryHandoffRecallTests
     [Fact]
     public void PointsToTheTranscript_OnlyWhenOneWasWritten()
     {
-        List<ChatMessage> history = Enumerable.Range(1, 30)
-            .Select(i => new ChatMessage(ChatRole.User, $"第{i}条" + new string('字', 1000)))
+        List<ChatMessage> history = Enumerable.Range(1, 45)
+            .Select(i => new ChatMessage(ChatRole.User, $"第{i}条"))
             .ToList();
 
         string withTranscript = HistoryHandoff.BuildRecall(history, "/data/s.transcript.md");
         string without = HistoryHandoff.BuildRecall(history, null);
 
-        int omitted = 30 - QuoteLines(withTranscript).Count;
+        int omitted = 45 - QuoteLines(withTranscript).Count;
         Assert.Contains("\"/data/s.transcript.md\"", withTranscript);
-        Assert.Contains($"更早的 {omitted} 条用户消息", withTranscript); //带不下的那些指向转录
+        Assert.Contains($"更早的 {omitted} 条消息", withTranscript); //带不下的那些指向转录
         Assert.Contains("`Grep`", withTranscript);
         Assert.DoesNotContain("Grep", without); //搜不了的会话不给一个搜不了的提示
     }

@@ -55,6 +55,9 @@ public sealed class SessionSignalSubscription : IDisposable
     private readonly IDisposable _liveObservation;
     private bool _disposed;
 
+    /// <summary>挂的是哪个会话本体。视图据此判断要不要重挂：同一个会话标识可以有两个本体</summary>
+    internal ChatSession Session => _session;
+
     /// <summary>
     /// 挂上全部信号
     /// </summary>

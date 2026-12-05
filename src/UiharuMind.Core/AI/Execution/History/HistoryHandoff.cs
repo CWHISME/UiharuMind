@@ -63,13 +63,13 @@ public static class HistoryHandoff
     private const double NoteBudgetRatio = 0.1; //记忆压缩自己占输入预算的比例
     private const int MinNoteTokens = 400;
     private const int MaxNoteTokens = 8000;
-    private const int RecallUserMessages = 15; //回忆段最多带几条用户原话;逐条原文不截断
+    private const int RecallUserMessages = 30; //回忆段最多带几条原话(含派活方插话);逐条原文不截断
 
-    // 这些 user 消息不是用户本人说的话:派活方插话、群里别人的发言、知识库片段、目标模式的系统注入。
+    // 这些 user 消息不是任务指令原话:群里别人的发言、知识库片段、目标模式的系统注入。
+    // 派活方(主代理)插话算原话——对子会话来说那就是任务与约束的第一手来源,正文自带【主代理】前缀,来源分得清。
     // 交回的报告与子代理中途来信不列在这里——它们由 IsNotUserWords 在数组之前就先挡掉(UserWords 首判)
     private static readonly string[] NotUserWords =
     [
-        ChatMessageAnnotations.ParentInterjection,
         ChatMessageAnnotations.GroupDelivery,
         ChatMessageAnnotations.Knowledge,
         ChatMessageAnnotations.GoalModeInjection,
@@ -100,11 +100,10 @@ public static class HistoryHandoff
         
         按下面的顺序写，这是未来的我下一轮推理的依赖顺序，不是时间顺序：
         
-        1. 已经完成了什么：简洁，但是要让接手人不至于误会还什么没都没做
-        2. 接下来要做什么：一个尚未执行的具体动作，以及它的前置条件、对接下来的工作有帮助的相关信息。如果当前工作处于半途，务必写明查到了什么，接下来准备查看的方向。
-        3. 不可违背的边界：用户明确禁止的事、必须保持的口径/格式/环境、已确认且不因进度放宽的条件。
-        4. 用户最终想达成什么，以及什么算做完（验收口径）。
-        5. 接手后应该重新阅读的文档列表
+        1. 之前制定过的计划列表(要齐全，这是你接下来的重点)，用户最终想达成什么，以及什么算做完（验收口径）。
+        2. 已经完成了什么：简洁，但是要让接手人不至于误会还什么没都没做
+        3. 接下来要做什么：一个尚未执行的具体动作，以及它的前置条件、对接下来的工作有帮助的相关信息。如果当前工作处于半途，务必写明查到了什么，接下来准备查看的方向。
+        4. 接手后应该重新阅读的文档列表
         
         规则：
         - 这份文档是写给一个只能看到它、看不到之前任何内容的自己。
@@ -115,7 +114,7 @@ public static class HistoryHandoff
         - 不写会话长度、轮数、压缩次数、当前时间，以及任何关于这份文档如何产生的说明。可以写阶段名或里程碑名（那是任务状态）。让他以为上下文本来就是这样。
         - 正文就是这条消息的最开头，直接以第 1 类「接下来要做什么」起笔。
           不要写「我来整理这段历史记忆」「以下是工作记录」之类的自我开场，也不要自己再写一遍「[记忆压缩]」或任何标题。
-          正文之后系统会附上委派状态、最近若干条用户原话、本轮你发出的最后一段正文、
+          正文之后系统会附上委派状态、最近若干条用户与派活方原话、本轮你发出的最后一段正文、
           以及完整对话转录路径与回查用法：这些不是你要写的材料，不要复述、不要照抄、不要替它们做总结；也不要以总结、完成度评价、展望或客套收尾，正文直接结束在条目上。
         - 如果早先的会话压缩中存在以「{{AppendixHeading}}」开始的内容，可以直接忽略，不要照抄：它会由系统根据当前环境自动重新生成。
         - 写这份文档时不调用任何工具：需要整理的内容都已在上下文中。
@@ -185,11 +184,13 @@ public static class HistoryHandoff
     }
 
     /// <summary>
-    /// 回查段，<b>确定性追加</b>在记忆压缩末尾：最近最多 <see cref="RecallUserMessages"/> 条用户原话（逐条原文不截断），
+    /// 回查段，<b>确定性追加</b>在记忆压缩末尾：最近最多 <see cref="RecallUserMessages"/> 条原话（逐条原文不截断），
     /// 加上纯文本转录的路径。
     ///
-    /// 用户原话是意图与约束的第一手来源，"别动 X"这类约束在摘要里最容易丢，所以由代码原样带上。
-    /// 只数<b>用户本人</b>说的话：系统注入（目标模式等）、群投递、子代理交回、知识库片段都不是用户的话，一律不算。
+    /// 原话是意图与约束的第一手来源，"别动 X"这类约束在摘要里最容易丢，所以由代码原样带上。
+    /// 子会话里主代理发来的插话（<see cref="ChatMessageAnnotations.ParentInterjection"/>）也算——那是派活方交代的任务，
+    /// 压缩后子代理得记得，正文自带的【主代理】前缀让来源分得清。
+    /// 系统注入（目标模式等）、群投递、子代理交回、知识库片段不是指令原话，一律不算。
     /// 条数封顶 <see cref="RecallUserMessages"/>、不按篇幅截断——超长粘贴原样进回忆段是明确口径，
     /// 更早的原话与完整过程靠转录回查。每次都从整份历史现算，多次压缩不会逐次累积。
     /// </summary>
@@ -218,22 +219,22 @@ public static class HistoryHandoff
         if (quotes.Count > 0)
         {
             quotes.Reverse();
-            recall.Append($"\n最近用户原话（最多 {RecallUserMessages} 条，旧在前；#N 是消息编号）：\n");
+            recall.Append($"\n最近用户与派活方原话（最多 {RecallUserMessages} 条，旧在前；#N 是消息编号）：\n");
             foreach (string quote in quotes) recall.Append(quote).Append("\n\n");
         }
 
         if (transcriptPath != null)
         {
-            string earlier = older > 0 ? $"以及更早的 {older} 条用户消息" : string.Empty;
+            string earlier = older > 0 ? $"以及更早的 {older} 条消息" : string.Empty;
             recall.Append($"\n---\n【系统提示：当前上下文占用已回到 1%，会话压缩之前的完整对话（包括被整理掉的部分{earlier}）以纯文本存在 \"{transcriptPath}\"(简称已注入环境变量，不用展开，对应工具可直接使用该路径)："
                           + "每条消息一个 \"## #N 角色 时间\" 标题，工具调用与结果压成一行。"
-                          + $"可以使用 `{FileToolNames.Grep}` 搜确切措辞、路径或决定，再用 `{FileToolNames.Read}` 读命中处附近。接下来我需要根据记忆并完整地阅读「接手后应该重新阅读的文档列表」以了解当前工作状态，然后当做什么也没发生一样继续。】\n");
+                          + $"可以使用 `{FileToolNames.Grep}` 搜确切措辞、路径或决定，再用 `{FileToolNames.Read}` 读命中处附近。接下来我需要根据记忆并调用工具阅读「接手后应该重新阅读的文档」以了解当前工作状态，然后继续推进。】\n");
         }
 
         return recall.ToString().TrimEnd();
     }
 
-    // 用户本人说的话;点名技能取用户敲的那一行,正文是整份技能说明
+    // 用户本人或派活方说的话;点名技能取用户敲的那一行,正文是整份技能说明
     private static string? UserWords(ChatMessage message)
     {
         if (message.Role != ChatRole.User) return null;
