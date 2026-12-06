@@ -48,12 +48,7 @@ internal static class AgentInstructionsComposer
 
         if (workspaceInstructions.Length > 0)
         {
-            // 指针点名装配时实际存在的那个文件：装配方早知道是 AGENTS.md 还是 CLAUDE.md，
-            // 含糊着写会逼模型先 Glob 消歧（还可能扫出嵌套目录里的同名说明文件）。
-            // 路径默认相对工作目录，这里只需点名文件名，模型零搜索直接 Read。
-            AppendSection(sb,
-                WorkspaceSection(workspaceInstructions, WorkspaceInstructionsLoader.ResolveFileName(workingDirectory)),
-                EPromptSection.Workspace, registry);
+            AppendSection(sb, WorkspaceSection(workspaceInstructions), EPromptSection.Workspace, registry);
         }
 
         // coda 单独立段：它就是人格的压缩，合计仍归「角色提示」档（见能力面板汇总口径）；
@@ -155,16 +150,14 @@ internal static class AgentInstructionsComposer
     }
 
     /// <summary>
-    /// 工作区规矩段：标题 + 截断后的正文。
-    /// <b>当前无生产调用点</b>（主代理与子代理统一走 <see cref="WorkspacePointerSection"/>）：
-    /// 保留为指针方案失效时的回退实现，截断语义由测试钉住。
+    /// 工作区规矩段：标题 + 说明全文。主代理与子代理的生产落点。
+    /// 全文由 <see cref="WorkspaceInstructionsLoader.Load"/> 在装配入口读好、随装配快照失效重算。
     /// </summary>
     /// <param name="workspaceInstructions">工作区说明文件内容</param>
     /// <returns>整段文本</returns>
-    internal static string WorkspaceSection(string workspaceInstructions, string fileName = "")
+    internal static string WorkspaceSection(string workspaceInstructions)
     {
         return $"{AgentPromptHeadings.Workspace}\n\n{workspaceInstructions}";
-        // return $"{AgentPromptHeadings.Workspace}\n\n{TruncateWorkspaceInstructions(workspaceInstructions, fileName)}";
     }
 
     /// <summary>

@@ -44,7 +44,7 @@ public static class SubAgentToolPrompts
         "回复落地时会把你唤醒。\n" +
         "一条回复并不关闭话题：同一主题的后续（评审新修复、复核结论、收窄范围，甚至提交之后）都用 `" +
         SubAgentTool.MessageToolName + "` 发回同一位子代理——如果中途需要补充信息、与其交流，同样可以随时通过这种方式进行对话。只有新主题才新开一位——" +
-        "新开的不了解之前的对话，但是跟你一样了解工作区规则(AGENTS.md)。\n";
+        "新开的不了解之前的对话，但同样会被自动注入 AGENTS.md，因此不要让他重新阅读 AGENTS 文件。\n";
     /// <summary>
     /// <c>prompt</c> 参数说明。
     ///

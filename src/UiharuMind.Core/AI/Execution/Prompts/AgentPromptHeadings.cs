@@ -56,7 +56,7 @@ public static class AgentPromptHeadings
     public const string Extensions = "# 扩展";
 
     /// <summary>工作区规矩段（主代理与子代理共用）</summary>
-    public const string Workspace = "# 工作区规矩（来自项目的 AGENTS.md）";
+    public const string Workspace = "# 工作区规矩（自动注入-来自项目的 AGENTS.md）";
 
     /// <summary>
     /// 人格锚点段（系统提示末尾的身份回锚）。裸贴在工作区指针后面时，按 markdown 结构读
