@@ -436,7 +436,8 @@ internal sealed class PermissiveFileAccessTools
                   + $"以下条目没有生效，只需对它们重新 `{FileToolNames.Edit}`，已生效的不要重发：\n{plan.SkippedNote}\n\n已生效的改动："
                 : $"{FileToolNames.EditSucceededPrefix}{filePath}'（{edits.Count} 处编辑）。";
             string elisionNote = plan.ElisionNote is { } note ? "\n" + note : "";
-            return $"{head}{prefixNote}{elisionNote}{MemoryListLine(full, plan.NewText)}\n{diff}";
+            string singleIndentNote = plan.SingleIndentNote is { } single ? "\n" + single : "";
+            return $"{head}{prefixNote}{singleIndentNote}{elisionNote}{MemoryListLine(full, plan.NewText)}\n{diff}";
         }
         finally
         {

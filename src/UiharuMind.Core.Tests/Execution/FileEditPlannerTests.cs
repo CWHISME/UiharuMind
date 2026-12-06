@@ -148,8 +148,9 @@ public class FileEditPlannerTests
         // 无候选时绝不能给「具体第 N 行」的指向,也不能说「照下面最接近的匹配」——下面没有候选,那句引导是空头支票
         Assert.DoesNotContain("最接近的匹配：第", plan.Error);
         Assert.DoesNotContain("照下面「最接近的匹配」", plan.Error);
-        // 改为直接引导 Read 定位
-        Assert.Contains("请 `Read`", plan.Error);
+        // 没有落点时直说可能抄错文件，并引导 Read 确认，不再空指「提示位置附近」
+        Assert.Contains("抄错了文件", plan.Error);
+        Assert.Contains("`Read`", plan.Error);
     }
 
     /// <summary>
@@ -1157,6 +1158,184 @@ public class FileEditPlannerTests
 
         Assert.False(plan.Succeeded);
         Assert.Contains("之前没有原文", plan.Error);
+    }
+
+    #endregion
+
+    #region 省略记号变体（ADR 0088）
+
+    /// <summary>模型把跨行记号写成 Unicode 范围写法时照样认，不必等它自己猜对</summary>
+    [Fact]
+    public void Elision_UnicodeRangeVariant_IsAccepted()
+    {
+        string variant = "[" + '\u0000' + "-" + '\uffff' + "]*?";
+        FileEditPlan plan = Plan("head\nvoid A()\n{\n}\nvoid B()\n{\n}\ntail\n",
+            ("void A()" + variant + "void B()", "merged"));
+
+        Assert.True(plan.Succeeded, plan.Error);
+        Assert.Equal("head\nmerged\n{\n}\ntail\n", NewTextOf(plan));
+        Assert.NotNull(plan.ElisionNote);
+    }
+
+    /// <summary>漏了非贪婪 ? 的写法也按同一记号处理</summary>
+    [Fact]
+    public void Elision_UnicodeRangeWithoutQuestionMark_IsAccepted()
+    {
+        string variant = "[" + '\u0000' + "-" + '\uffff' + "]*";
+        FileEditPlan plan = Plan("head\nvoid A()\n{\n}\nvoid B()\n{\n}\ntail\n",
+            ("void A()" + variant + "void B()", "merged"));
+
+        Assert.True(plan.Succeeded, plan.Error);
+        Assert.Equal("head\nmerged\n{\n}\ntail\n", NewTextOf(plan));
+    }
+
+    #endregion
+
+    #region 单行缩进兜底
+
+    /// <summary>整段内容全对、只有一行多带一个制表符：按文件对齐命中，newString 原样写（它本来就是对的）</summary>
+    [Fact]
+    public void SingleLineIndent_ExtraTab_IsRescued_WithoutShiftingNewString()
+    {
+        FileEditPlan plan = Plan("a\n\t\t\"GameToolkit\",  // 日志\nc\n",
+            ("a\n\t\t\t\"GameToolkit\",  // 日志\nc", "a\n\t\t\"GameToolkit\",  // new\nc"));
+
+        Assert.True(plan.Succeeded, plan.Error);
+        Assert.Equal("a\n\t\t\"GameToolkit\",  // new\nc\n", NewTextOf(plan));
+        Assert.NotNull(plan.SingleIndentNote);
+        Assert.Contains("第 2 行", plan.SingleIndentNote);
+        Assert.Equal(EIndentShift.None, plan.IndentShift); //不能当成整段偏移
+        // 这里一个字符都没剥，不能对模型说「已去掉行号前缀」——那会和 SingleIndentNote 自相矛盾
+        Assert.False(plan.StrippedLinePrefixes);
+    }
+
+    /// <summary>文件比 oldString 多一个制表符：模型多半连 newString 也少抄了，按原样写会静默改坏缩进，不兜</summary>
+    [Fact]
+    public void SingleLineIndent_MissingTab_IsRejected()
+    {
+        FileEditPlan plan = Plan("a\n\t\tvalue();\nc\n", ("a\n\tvalue();\nc", "a\n\t\tvalue2();\nc"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("没有找到", plan.Error);
+    }
+
+    /// <summary>两处相似块、只有一处差一个 tab：修正后仍不唯一，不替模型挑</summary>
+    [Fact]
+    public void SingleLineIndent_Ambiguous_IsRejected()
+    {
+        // 两处都满足「第一行多一个 tab、第二行全等」：修正后两处都能命中，必须报歧义而不是挑一处。
+        string text = "\tone();\n\ttwo();\nX\n\tone();\n\ttwo();\n";
+        FileEditPlan plan = Plan(text, ("\t\tone();\n\ttwo();", "changed"));
+
+        Assert.False(plan.Succeeded);
+    }
+
+    /// <summary>内容本身不同：不能靠缩进兜底吞掉真正的抄错</summary>
+    [Fact]
+    public void SingleLineIndent_ContentDiff_IsRejected()
+    {
+        FileEditPlan plan = Plan("head\n\t\tfoo();\ntail\n", ("head\n\t\t\tfooo();\ntail", "x"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("没有找到", plan.Error);
+    }
+
+    /// <summary>多行里只有一行差两个制表符：不是「多带一个 Read 前缀」，不兜</summary>
+    [Fact]
+    public void SingleLineIndent_TwoTabs_IsRejected()
+    {
+        FileEditPlan plan = Plan("head\n\tfoo();\nend\n", ("head\n\t\t\tfoo();\nend", "x"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("没有找到", plan.Error);
+    }
+
+    #endregion
+
+    #region 失败回执给落点
+
+    /// <summary>没有整块候选时也要给 Read 落点：报文件规模与片段命中的行，不再是空话「提示位置附近」</summary>
+    [Fact]
+    public void MissingOldString_WithoutCandidate_GivesProbeLines()
+    {
+        FileEditPlan plan = Plan("head\npublic void SendMsg() { Log(); }\ntail\n",
+            ("public void SendMsg()\n{ totally unrelated lines here\n}", "x"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("文件共 3 行", plan.Error);
+        Assert.Contains("第 2 行", plan.Error);
+        Assert.Contains("请 `Read`", plan.Error);
+        Assert.DoesNotContain("最接近的匹配：第", plan.Error);
+    }
+
+    /// <summary>片段在文件里一处都没有时别硬指路，直说可能抄错文件</summary>
+    [Fact]
+    public void MissingOldString_NoProbeHits_SaysWrongFile()
+    {
+        FileEditPlan plan = Plan("a\n完全无关的一行\nc\n", ("zzzzz_qwerty_alpha\n{", "x"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("一处都没有", plan.Error);
+        Assert.Contains("抄错了文件", plan.Error);
+    }
+
+    /// <summary>重叠回执给出合并样例，别只说「合并成一条」让模型原样重发</summary>
+    [Fact]
+    public void Overlap_ShowsConcreteMergePlan()
+    {
+        FileEditPlan plan = Plan("abcdef\n", ("abcd", "X"), ("cdef", "Y"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("重叠的是 'cd'", plan.Error);
+        Assert.Contains("合并成一条再发", plan.Error);
+        Assert.Contains("oldString 写第 1 行起的整段原文", plan.Error);
+        Assert.Contains("newString 写两条合在一起的结果", plan.Error);
+    }
+
+    /// <summary>一条完全包住另一条：不能把两条 newString 首尾相接，那是错示范</summary>
+    [Fact]
+    public void Overlap_Nested_DoesNotSuggestConcatenatingNewStrings()
+    {
+        FileEditPlan plan = Plan("abcdefgh\n", ("abcdef", "X"), ("cdef", "Y"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("一条包住另一条", plan.Error);
+        Assert.DoesNotContain("newString 写两条合在一起的结果", plan.Error);
+        Assert.Contains("不要把两条的 newString 首尾相接", plan.Error);
+    }
+
+    /// <summary>两条从同一处开始：首尾相接会把原文写两遍，不给这个样例</summary>
+    [Fact]
+    public void Overlap_SameStart_IsTreatedAsNested()
+    {
+        FileEditPlan plan = Plan("abcdef\n", ("abc", "X"), ("abcdef", "Y"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("同一处开始", plan.Error);
+        Assert.DoesNotContain("newString 写两条合在一起的结果", plan.Error);
+    }
+
+    /// <summary>oldString 全是短行/空行：直说没法定位，别误报「抄错了文件」</summary>
+    [Fact]
+    public void MissingOldString_AllShortLines_SaysCannotLocate()
+    {
+        FileEditPlan plan = Plan("a\nbb\nccc\n", ("a\nzz", "x"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("每行都太短", plan.Error);
+        Assert.DoesNotContain("抄错了文件", plan.Error);
+    }
+
+    /// <summary>字面片段不中、但单行差一个词时给近似行：「少个 const」是最常见的抄错</summary>
+    [Fact]
+    public void MissingOldString_ApproximateProbe_FindsSimilarLine()
+    {
+        FileEditPlan plan = Plan("head\nconst int Value = 1;\ntail\n",
+            ("conts int Value = 1;\nnext line that never exists here", "x"));
+
+        Assert.False(plan.Succeeded);
+        Assert.Contains("有相近的行", plan.Error);
+        Assert.Contains("第 2 行", plan.Error);
     }
 
     #endregion

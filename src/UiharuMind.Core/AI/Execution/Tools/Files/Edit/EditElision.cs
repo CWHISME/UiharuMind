@@ -29,10 +29,27 @@ internal static class EditElision
     /// <summary>省略记号</summary>
     internal const string Token = @"[\s\S]*?";
 
-    internal static bool Contains(string text) => text.Contains(Token, StringComparison.Ordinal);
+    private static readonly string[] Variants = //模型偶尔把跨行任意字符写成 Unicode 范围写法，语义等价但字面不同，历史会话里见过三次
+    [
+        "[" + '\u0000' + "-" + '\uffff' + "]*?",
+        "[" + '\u0000' + "-" + '\uffff' + "]*",
+        "[\\u0000-\\uffff]*?",
+        "[\\u0000-\\uffff]*",
+    ];
+
+    /// <summary>把等价写法归一成 <see cref="Token"/>，归一后所有入口都只认一个字面串</summary>
+    private static string Normalize(string text)
+    {
+        foreach (string variant in Variants)
+            text = text.Replace(variant, Token, StringComparison.Ordinal);
+        return text;
+    }
+
+    internal static bool Contains(string text) => Normalize(text).Contains(Token, StringComparison.Ordinal);
 
     internal static int Count(string text)
     {
+        text = Normalize(text);
         int count = 0;
         for (int at = text.IndexOf(Token, StringComparison.Ordinal); at >= 0; at = text.IndexOf(Token, at + Token.Length, StringComparison.Ordinal))
             count++;
@@ -50,7 +67,7 @@ internal static class EditElision
     /// <returns>定位结果</returns>
     internal static ElidedMatch Locate(string text, List<TextLine> lines, string oldString, int index, string label)
     {
-        string normalized = oldString.Replace("\r\n", "\n");
+        string normalized = Normalize(oldString.Replace("\r\n", "\n"));
         if (IsLinePrefix(normalized)) return LocateLinePrefix(text, lines, normalized, index, label);
 
         string[] oldLines = normalized.Split('\n');
@@ -76,7 +93,7 @@ internal static class EditElision
     /// <returns>替换文本；记号数量对不上时为 null</returns>
     internal static string? Fill(string newString, string text, ElidedMatch match, Func<string, string> convert)
     {
-        string normalized = newString.Replace("\r\n", "\n");
+        string normalized = Normalize(newString.Replace("\r\n", "\n"));
         int tokens = Count(normalized);
         if (tokens == 0) return convert(newString);
         if (tokens != match.Gaps.Count) return null;
@@ -144,7 +161,7 @@ internal static class EditElision
         ElidedMatch now = Locate(text, lines, oldString, index, label);
         if (now.Kind != ELocateResult.Found) return now.Error!;
 
-        int tokens = Count(newString.Replace("\r\n", "\n"));
+        int tokens = Count(Normalize(newString.Replace("\r\n", "\n")));
         if (tokens != 0 && tokens != now.Gaps.Count)
         {
             return $"edits[{index}] 的 oldString 有 {now.Gaps.Count} 处省略记号 {Token}，newString 里却有 {tokens} 处。"

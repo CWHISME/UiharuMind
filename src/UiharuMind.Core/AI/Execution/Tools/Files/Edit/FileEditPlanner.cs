@@ -25,6 +25,9 @@ namespace UiharuMind.Core.AI.Execution.Files;
 /// 模型常把中文注释里的全角标点抄成半角（或反之），这层吸收能救回这类失败。</item>
 /// <item>缩进偏移：仍不中时，若每个非空行都只差同一段行首空白（整段多或少一层），按文件的缩进命中，
 /// newString 同样平移。Read 的行号分隔符与缩进同为制表符，模型删行号时常多删或少删一个。</item>
+/// <item>单行缩进：仍不中时，若整段只有一行的行首<b>比文件多一个制表符</b>、其余逐行内容全等、修正后唯一命中，
+/// 按文件对齐。只认这一个方向：反向意味着模型也可能少抄了 newString 的缩进，按原样写入会改坏文件。
+/// newString 不平移，回执说明修了哪一行。</item>
 /// <item>省略记号：仍不中且 oldString 含 <see cref="EditElision.Token"/> 时按记号拆段，开头唯一、之后就近，见 <see cref="EditElision"/> 与 ADR 0088。</item>
 /// </list>
 ///
@@ -109,6 +112,7 @@ public static class FileEditPlanner
         bool anyStripped = false;
         EIndentShift indentShift = EIndentShift.None;
         List<string> elisionNotes = [];
+        List<string> singleIndentNotes = [];
         for (int i = 0; i < edits.Count; i++)
         {
             bool strippedPrefixes = false;
@@ -141,6 +145,18 @@ public static class FileEditPlanner
                 {
                     newString = Reindent(newString, added, removed);
                     indentShift |= added.Length > 0 ? EIndentShift.Missing : EIndentShift.Extra;
+                }
+            }
+
+            // 单行多带一个 Read 前缀制表符：只有这一行的缩进错，newString 本来就是对的，不平移它。
+            // 不置 anyStripped：这里一个字符都没剥，不能对模型说「已去掉行号前缀」。
+            if (located.Kind == ELocateResult.NotFound)
+            {
+                located = EditLocator.LocateBySingleLineIndent(text, lines, oldString, out int singleLine);
+                if (located.Kind == ELocateResult.Found)
+                {
+                    singleIndentNotes.Add($"edits[{i}] 第 {singleLine} 行的行首多了一个制表符（与文件里这一行对齐了）；"
+                                          + "这多半是抄 Read 结果时把行号后的分隔符算进了缩进，newString 原样写入。");
                 }
             }
 
@@ -183,9 +199,7 @@ public static class FileEditPlanner
         for (int i = 1; i < matches.Count; i++)
         {
             if (matches[i - 1].End <= matches[i].Start) continue;
-            return FileEditPlan.Failed(
-                $"edits[{matches[i - 1].Index}] 与 edits[{matches[i].Index}] 在 '{label}' 中重叠。"
-                + "把它们合并成一条。");
+            return FileEditPlan.Failed(DescribeOverlap(matches[i - 1], matches[i], text, lines, label));
         }
 
         string newText = Apply(text, matches);
@@ -208,7 +222,48 @@ public static class FileEditPlanner
         return FileEditPlan.Success(newText, EditDiffBuilder.Build(text, lines, matches), envelope,
             strippedLinePrefixes: anyStripped, indentShift: indentShift,
             edits.Count, matches.Count, skippedNote, skipped.Select(edit => edit.Index).ToList(),
-            elisionNotes.Count == 0 ? null : string.Join("\n", elisionNotes));
+            elisionNotes.Count == 0 ? null : string.Join("\n", elisionNotes),
+            singleIndentNotes.Count == 0 ? null : string.Join("\n", singleIndentNotes));
+    }
+
+    /// <summary>
+    /// 重叠话术：报出两条各自的 oldString、位置与重叠的字面内容，并给出合并后的 oldString/newString 样例。
+    /// 只说「合并成一条」模型会原样重发——得把合并后该长什么样摆出来。
+    /// </summary>
+    private static string DescribeOverlap(EditMatch first, EditMatch second, string text, List<TextLine> lines, string label)
+    {
+        int firstLine = TextLines.IndexOf(lines, first.Start) + 1;
+        int secondLine = TextLines.IndexOf(lines, second.Start) + 1;
+        int unionStart = Math.Min(first.Start, second.Start);
+        int unionEnd = Math.Max(first.End, second.End);
+        int unionLine = TextLines.IndexOf(lines, unionStart) + 1;
+        string overlap = text[Math.Max(first.Start, second.Start)..Math.Min(first.End, second.End)];
+
+        // 并集区间就是合并后的 oldString。只有「两条首尾交叠、谁也没包住谁、起点不同」时才给 newString 样例：
+        // 一条包住另一条、或两条从同一处开始时，首尾相接会把已覆盖的内容重复一遍，是错示范。
+        string mergedOld = text[unionStart..unionEnd];
+        bool nested = first.Start == second.Start || first.End >= second.End;
+        string guidance = nested
+            ? $"  两条从同一处开始或一条包住另一条。newString 写你最终要的那一段，"
+              + "不要把两条的 newString 首尾相接——那样会把已覆盖的内容重复一遍。"
+            : $"  newString 写两条合在一起的结果，例如：{ClampForHint(first.NewText + second.NewText)}\n"
+              + "  样例未必是你要的改动，只说明合并的写法——按你的意图改这一段。";
+
+        return $"edits[{first.Index}]（第 {firstLine} 行）与 edits[{second.Index}]（第 {secondLine} 行）在 '{label}' 中重叠，"
+               + $"重叠的是 {ClampForHint(overlap)}。两条不能分批写，否则后写的会盖掉先写的。\n"
+               + "合并成一条再发：\n"
+               + $"  oldString 写第 {unionLine} 行起的整段原文：{ClampForHint(mergedOld)}\n"
+               + guidance;
+    }
+
+    private static string ClampForHint(string s)
+    {
+        const int limit = 200;
+        string oneLine = s.Replace("\r\n", "\n").Replace('\r', '\n').Replace('\n', '⏎');
+        if (oneLine.Length <= limit) return $"'{oneLine}'";
+        int end = limit;
+        if (char.IsLowSurrogate(oneLine[end]) && char.IsHighSurrogate(oneLine[end - 1])) end--;
+        return $"'{oneLine[..end]}…[已截断]'";
     }
 
     // 缩进平移：文件多的那段补到每个有内容的行首；oldString 多的那段从带着它的行首去掉，不带的多半是新写的行

@@ -28,6 +28,10 @@ internal static class EditMissHint
     private const int MaxBlockLines = 40; //最多评多少行的块：再大就放弃，评分随块行数变慢
     private const int MaxShownRows = 20; //最多列出多少条对照，超出折叠
     private const int MaxLineChars = 200; //超长行算编辑距离不划算，不做候选
+    private const int MaxFallbackLines = 5; //退路提示最多列几个候选行，够指路不再多花 token
+    private const int MinProbeChars = 6; //短于此的片段满文件都是，指了等于没指
+    private const int MaxProbeChars = 40; //超长行只取头尾，别把整行塞进探针
+    private const int MaxApproxProbes = 2; //精确命中为零时最多做几条单行近似，评分带剪枝仍不便宜
 
     /// <summary>
     /// 组装 NotFound 话术
@@ -73,7 +77,7 @@ internal static class EditMissHint
         {
             return before is { } far
                 ? BeforeSearchReason(context, far.Line, far.Count, anchors.Length, firstLine, fragment)
-                : WithoutCandidate(context);
+                : WithoutCandidate(context, anchors);
         }
 
         // 候选只从定位器搜过的区里挑：搜索起点之前的文本算「没找到」但不该占候选表
@@ -88,7 +92,7 @@ internal static class EditMissHint
             // 搜过的区里没有像样的候选：搜索起点之前那处才该当主语
             return before is { } only
                 ? BeforeSearchReason(context, only.Line, only.Count, anchors.Length, firstLine, fragment)
-                : WithoutCandidate(context);
+                : WithoutCandidate(context, anchors);
         }
 
         string message = WithCandidate(context) + Render(best, anchors, file, context);
@@ -147,10 +151,98 @@ internal static class EditMissHint
         + $"照下面「最接近的匹配」修正 {context.Naming.Subject}；只有位置不明确时，"
         + $"才 `{FileToolNames.Read}` 提示位置附近的一小段——不要重读整个文件。\n";
 
-    /// <summary>给不出候选时的话术：直接引导 Read 定位，不再提「最接近的匹配」</summary>
-    private static string WithoutCandidate(HintContext context) =>
-        $"{context.Naming.Where}在 '{context.Label}' 中没有找到，空白和换行也算在内。"
-        + $"请 `{FileToolNames.Read}` 提示位置附近的一小段，照着文件里的原文重发——不要重读整个文件。";
+    /// <summary>
+    /// 给不出整块候选时的话术：报文件行数、oldString 行数，再用锚点片段找几处「可能相关」的行给 Read 落点。
+    /// 片段命中不等于整块匹配，必须说清这是线索，免得模型照着一处片段就认定位置。
+    /// </summary>
+    private static string WithoutCandidate(HintContext context, string[] anchors)
+    {
+        string head = $"{context.Naming.Where}在 '{context.Label}' 中没有找到，空白和换行也算在内。"
+                      + $"文件共 {context.All.Length} 行，这段有 {anchors.Length} 行。";
+
+        // 锚点里取够长、非空的片段。长行取头/中/尾三截：模型抄错时错字常在行首或中间，
+        // 只取头尾会漏掉「const 少了/多了」这类最常见的差一行。按 UTF-16 边界截，别把代理对劈开。
+        HashSet<string> probes = [];
+        foreach (string anchor in anchors)
+        {
+            string trimmed = anchor.Trim();
+            if (trimmed.Length < MinProbeChars) continue;
+            if (trimmed.Length <= MaxProbeChars) probes.Add(trimmed);
+            else
+            {
+                probes.Add(Clip(trimmed, 0, MaxProbeChars));
+                probes.Add(Clip(trimmed, trimmed.Length / 2 - MaxProbeChars / 2, trimmed.Length / 2 + MaxProbeChars / 2));
+                probes.Add(Clip(trimmed, trimmed.Length - MaxProbeChars, trimmed.Length));
+            }
+        }
+
+        if (probes.Count == 0)
+            return head + "这段原文每行都太短或全是空行，没法按内容定位——"
+                          + $"补上前后几行再试；要追加到末尾就 `{FileToolNames.Read}` 最后几行，拿末尾那段作原文。";
+
+        // 只从搜索起点往后找：省略记号拆段时起点之前的命中属于上一段，指过去只会误导。
+        // 命中一处就停，不为计数跑满整行；报给模型的行号是文件行号（context.All 的下标 + 1）。
+        var hits = new List<int>();
+        for (int i = context.Skip; i < context.All.Length; i++)
+        {
+            string line = context.All[i];
+            if (probes.Any(p => line.Contains(p, StringComparison.Ordinal))) hits.Add(i + 1);
+        }
+
+        // 字面全不中时，拿头两条探针做单行近似——整块评分过不了门槛的差异，「少个 const」这类单行仍认得出
+        bool approximate = false;
+        if (hits.Count == 0)
+        {
+            string[] after = context.All[context.Skip..];
+            foreach (string probe in probes.Take(MaxApproxProbes))
+            {
+                if (NearestLine(probe, after) is { } near) hits.Add(context.Skip + near);
+            }
+            hits = hits.Distinct().OrderBy(line => line).ToList();
+            approximate = true;
+        }
+
+        if (hits.Count == 0)
+            return head + $"这段里的片段在文件中一处都没有——多半抄错了文件或用了旧版本，"
+                          + $"先 `{FileToolNames.Read}` 文件开头确认内容，再照原文重发。";
+
+        string where = string.Join("、", hits.Take(MaxFallbackLines).Select(line => $"第 {line} 行"));
+        if (hits.Count > MaxFallbackLines) where += $" 等 {hits.Count} 处";
+        string nature = approximate ? "有相近的行" : "出现过";
+        return head + $"这段里的片段在 {where} {nature}——这只是定位线索，不代表整段就在那里。"
+                    + $"请 `{FileToolNames.Read}` 这些行附近的一小段，照着文件里的原文重发——不要重读整个文件。";
+    }
+
+    /// <summary>单行近似定位：只认够像的一行，返回区内的 1 起算行号，没有就 null</summary>
+    private static int? NearestLine(string probe, string[] file)
+    {
+        // 短探针的半个长度太松（6 字探针预算 6，满文件都「相近」）；三分之一 + 至少 2 才够指路
+        int budget = Math.Max(2, probe.Length / 3);
+        int bestLine = -1;
+        int bestCost = budget + 1;
+        for (int i = 0; i < file.Length; i++)
+        {
+            string line = file[i];
+            if (line.Length == 0 || line.Length > MaxLineChars) continue;
+            int cost = DamerauLevenshtein(probe, line, budget);
+            if (cost < bestCost)
+            {
+                bestCost = cost;
+                bestLine = i + 1;
+                if (cost == 0) break;
+            }
+        }
+
+        return bestLine < 0 || bestCost > budget ? null : bestLine;
+    }
+
+    /// <summary>按 UTF-16 边界截取，避免把代理对劈成两个孤立代理</summary>
+    private static string Clip(string s, int start, int end)
+    {
+        if (start > 0 && char.IsHighSurrogate(s[start]) && char.IsLowSurrogate(s[start - 1])) start++;
+        if (end < s.Length && char.IsLowSurrogate(s[end]) && char.IsHighSurrogate(s[end - 1])) end--;
+        return s[start..end];
+    }
 
     #region 对齐
 

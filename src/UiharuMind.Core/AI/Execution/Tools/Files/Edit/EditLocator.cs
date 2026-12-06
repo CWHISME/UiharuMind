@@ -159,6 +159,83 @@ internal static class EditLocator
             consumesTerminator ? last.End : last.ContentEnd, 1);
     }
 
+    /// <summary>
+    /// 单行缩进兜底：oldString 与文件某窗口<b>逐行内容全等</b>（TrimEnd 后），只有一行行首比文件多一个制表符。
+    /// 专治 Read 行号前缀与缩进同形导致的「抄旧文本时多带一个 tab」——newString 本来就是对的，不平移。
+    /// 只认这一个方向：反向（文件多一个 tab）意味着模型少抄了缩进、newString 多半也少抄了，按原样写入会
+    /// 静默改坏文件缩进，退回失败回执让它自己改。内容有差异、方向或差值不对、修正后不唯一，都不认。
+    /// </summary>
+    /// <param name="text">原文</param>
+    /// <param name="lines">原文的行</param>
+    /// <param name="oldString">模型给的 oldString</param>
+    /// <param name="fixedLine">被修正的行号（1 起算）；没命中为 -1</param>
+    /// <returns>定位结果</returns>
+    internal static Location LocateBySingleLineIndent(string text, List<TextLine> lines, string oldString,
+        out int fixedLine)
+    {
+        fixedLine = -1;
+        string[] pieces = oldString.Replace("\r\n", "\n").Split('\n');
+        bool consumesTerminator = pieces.Length > 1 && pieces[^1].Length == 0;
+        int keyCount = consumesTerminator ? pieces.Length - 1 : pieces.Length;
+        if (keyCount == 0) return new Location(ELocateResult.NotFound, -1, -1, 0);
+
+        // 每行的「内容」与「行首空白」分开存；空行只按空行比，不参与缩进判定
+        string[] contents = new string[keyCount];
+        string[] leading = new string[keyCount];
+        for (int j = 0; j < keyCount; j++)
+        {
+            string piece = pieces[j].TrimEnd();
+            contents[j] = piece.TrimStart();
+            leading[j] = piece[..(piece.Length - contents[j].Length)];
+        }
+
+        List<(int Window, int DiffRow)> hits = [];
+        for (int i = 0; i + keyCount <= lines.Count; i++)
+        {
+            int diffRow = -1;
+            bool ok = true;
+            for (int j = 0; j < keyCount && ok; j++)
+            {
+                ReadOnlySpan<char> fileLine = FileLine(text, lines[i + j]);
+                if (contents[j].Length == 0)
+                {
+                    ok = fileLine.IsEmpty;
+                    continue;
+                }
+
+                string fileLead = fileLine[..(fileLine.Length - fileLine.TrimStart().Length)].ToString();
+                if (!fileLine[fileLead.Length..].SequenceEqual(contents[j]))
+                {
+                    ok = false; //内容不同，不是缩进问题
+                    continue;
+                }
+
+                if (fileLead == leading[j]) continue;
+                // 只认一个方向：oldString 的行首比文件多一个制表符。反向（文件多一个）不认——
+                // 那是模型少抄了缩进，它的 newString 多半也少抄了，按原样写入就静默少一层，改坏了文件。
+                // 那种情况退回失败回执，让模型看到空白差异自己改。
+                if (diffRow >= 0 || leading[j].Length != fileLead.Length + 1
+                    || leading[j][0] != '\t' || !leading[j][1..].SequenceEqual(fileLead))
+                {
+                    ok = false;
+                    continue;
+                }
+
+                diffRow = j;
+            }
+
+            if (ok && diffRow >= 0) hits.Add((i, diffRow));
+        }
+
+        if (hits.Count != 1) return new Location(ELocateResult.NotFound, -1, -1, 0); //0 处或歧义都不猜
+
+        (int window, int row) = hits[0];
+        fixedLine = window + row + 1;
+        TextLine last = lines[window + keyCount - 1];
+        return new Location(ELocateResult.Found, lines[window].Start,
+            consumesTerminator ? last.End : last.ContentEnd, 1);
+    }
+
     private static ReadOnlySpan<char> FileLine(string text, TextLine line) =>
         text.AsSpan(line.Start, line.ContentEnd - line.Start).TrimEnd();
 

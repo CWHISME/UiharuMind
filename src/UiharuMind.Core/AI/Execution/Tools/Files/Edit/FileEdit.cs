@@ -46,8 +46,10 @@ public sealed class FileEditPlan
 {
     private FileEditPlan(string? error, string newText, IReadOnlyList<LineDiffEntry> diff,
         TextFileEnvelope envelope, bool strippedLinePrefixes = false, EIndentShift indentShift = EIndentShift.None, int totalEdits = 0, int appliedEdits = 0,
-        string? skippedNote = null, IReadOnlyList<int>? skippedIndexes = null, string? elisionNote = null)
+        string? skippedNote = null, IReadOnlyList<int>? skippedIndexes = null, string? elisionNote = null,
+        string? singleIndentNote = null)
     {
+        SingleIndentNote = singleIndentNote;
         ElisionNote = elisionNote;
         SkippedIndexes = skippedIndexes ?? [];
         TotalEdits = totalEdits;
@@ -69,6 +71,9 @@ public sealed class FileEditPlan
 
     /// <summary>有条目靠缩进偏移才命中时，oldString 比文件多还是少了一层（newString 已同样平移，成功回执里说明）</summary>
     public EIndentShift IndentShift { get; }
+
+    /// <summary>有条目靠「单行行首多一个制表符」兜底命中时的说明（成功回执里告诉模型错在哪）；没有为 null</summary>
+    public string? SingleIndentNote { get; }
 
     /// <summary>有条目按省略记号命中时，每处省略实际覆盖的行（成功回执里说明，见 ADR 0088）；没有为 null</summary>
     public string? ElisionNote { get; }
@@ -104,6 +109,8 @@ public sealed class FileEditPlan
 
     internal static FileEditPlan Success(string newText, IReadOnlyList<LineDiffEntry> diff,
         TextFileEnvelope envelope, bool strippedLinePrefixes, EIndentShift indentShift, int totalEdits, int appliedEdits,
-        string? skippedNote, IReadOnlyList<int> skippedIndexes, string? elisionNote = null) =>
-        new(null, newText, diff, envelope, strippedLinePrefixes, indentShift, totalEdits, appliedEdits, skippedNote, skippedIndexes, elisionNote);
+        string? skippedNote, IReadOnlyList<int> skippedIndexes, string? elisionNote = null,
+        string? singleIndentNote = null) =>
+        new(null, newText, diff, envelope, strippedLinePrefixes, indentShift, totalEdits, appliedEdits,
+            skippedNote, skippedIndexes, elisionNote, singleIndentNote);
 }
