@@ -112,7 +112,7 @@ public static class ChatSessionTools
             "列出角色库。"),
         ToolJson.CreateFunction(([Description("要停止的子代理短号或完整标识")] string id) => StopSubSession(sessionId, id),
             StopToolName,
-            "强行停止本会话派出的一个正在跑的子代理。"),
+            "暂时停止本会话派出的一个正在跑的子代理，停止后你也可以选择用 SendMessage 重新唤醒，当前已存在的工作不受影响。"),
         ToolJson.CreateFunction(() => ListTasks(sessionId), ListTasksToolName,
             "列出本会话名下在跑的后台任务（含 SendMessage 发群/发单聊后自动起的等待任务）。"),
         ToolJson.CreateFunction(([Description("群名或短号，或本会话派出的子代理短号/完整标识")] string id,
