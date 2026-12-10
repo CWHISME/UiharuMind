@@ -92,6 +92,56 @@ public class GoalModeWakePolicyTests
         Assert.Equal(lastStop, GoalModeWakePolicy.NextFireOf(rule, Now, lastStop));
     }
 
+    /// <summary>默认的空闲规则：停下 30 秒后；后台活占着时的复核由控制器做，策略只算时刻</summary>
+    [Fact]
+    public void Idle_FiresThirtySecondsAfterLastStop()
+    {
+        GoalModeScheduleRule rule = GoalModeScheduleRule.Default;
+        Assert.Equal(EGoalScheduleKind.Idle, rule.Kind);
+        Assert.Equal(TimeSpan.FromSeconds(30), GoalModeWakePolicy.DefaultIdleDelay);
+        Assert.Equal(Now.AddSeconds(30), GoalModeWakePolicy.NextFireOf(rule, Now, Now));
+    }
+
+    /// <summary>后台活清空时只给空闲规则重新起算 30 秒；清空早于停下则仍从停下算</summary>
+    [Fact]
+    public void Idle_AnchorCanBeResetToWhenPendingWorkCleared()
+    {
+        DateTimeOffset lastStop = Now.AddMinutes(-5);
+        DateTimeOffset cleared = Now.AddSeconds(-5);
+        GoalModeScheduledWake wake = Assert.IsType<GoalModeScheduledWake>(GoalModeWakePolicy.NextWake(
+            [GoalModeScheduleRule.Default], Now, lastStop, idleStreak: 0, idleReadyAt: cleared));
+        Assert.Equal(cleared + TimeSpan.FromSeconds(30), wake.ScheduledAt);
+
+        GoalModeScheduledWake stillFromStop = Assert.IsType<GoalModeScheduledWake>(GoalModeWakePolicy.NextWake(
+            [GoalModeScheduleRule.Default], Now, lastStop, idleStreak: 0, idleReadyAt: lastStop.AddMinutes(-1)));
+        Assert.Equal(lastStop + TimeSpan.FromSeconds(30), stillFromStop.ScheduledAt);
+    }
+
+    /// <summary>同一时刻命中多条时取空闲规则：它带着「后台活占住就不叫」的判据</summary>
+    [Fact]
+    public void NextWake_TiePrefersIdle()
+    {
+        GoalModeScheduleRule interval = new(EGoalScheduleKind.Interval, Interval: TimeSpan.FromSeconds(30));
+        GoalModeScheduledWake wake = Assert.IsType<GoalModeScheduledWake>(
+            GoalModeWakePolicy.NextWake([interval, GoalModeScheduleRule.Default], Now, Now, idleStreak: 0));
+        Assert.Equal(Now.AddSeconds(30), wake.At);
+        Assert.Equal(EGoalScheduleKind.Idle, wake.Kind);
+    }
+
+    /// <summary>多条并存时把胜出的规则种类带出去：控制器只对空闲规则查后台活</summary>
+    [Fact]
+    public void NextWake_CarriesTheNearestRulesKind()
+    {
+        GoalModeScheduleRule interval = new(EGoalScheduleKind.Interval, Interval: TimeSpan.FromMinutes(30));
+        GoalModeScheduledWake idleWake = Assert.IsType<GoalModeScheduledWake>(
+            GoalModeWakePolicy.NextWake([interval, GoalModeScheduleRule.Default], Now, Now, idleStreak: 0));
+        Assert.Equal(EGoalScheduleKind.Idle, idleWake.Kind);
+
+        GoalModeScheduledWake intervalWake = Assert.IsType<GoalModeScheduledWake>(
+            GoalModeWakePolicy.NextWake([interval], Now, Now, idleStreak: 0));
+        Assert.Equal(EGoalScheduleKind.Interval, intervalWake.Kind);
+    }
+
     [Fact]
     public void LongerIdleStreak_BacksOffFurther()
     {
@@ -108,6 +158,7 @@ public class GoalModeWakePolicyTests
         Assert.True(GoalModeWakePolicy.IsWallClock(EGoalScheduleKind.OneShot));
         Assert.False(GoalModeWakePolicy.IsWallClock(EGoalScheduleKind.Interval));
         Assert.False(GoalModeWakePolicy.IsWallClock(EGoalScheduleKind.Immediate));
+        Assert.False(GoalModeWakePolicy.IsWallClock(EGoalScheduleKind.Idle));
     }
 
     /// <summary>撞忙窗口里被越过的墙钟时刻：含窗口起点本身（那一次就是它自己到点）</summary>

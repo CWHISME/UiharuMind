@@ -17,7 +17,9 @@ namespace UiharuMind.Core.AI.Chat.Single.GoalMode;
 /// <list type="bullet">
 /// <item>无保险丝：模型自判结束或用户手动结束是仅有的两条出路（运行期不设时长/轮数上限）</item>
 /// <item>没进展（产物指纹没变）不结束，只把下次唤醒再退避一段：逐次翻倍、封顶，一有进展就归零</item>
-/// <item>调度规则可多条并存：Daily / OneShot / Interval / Immediate 各自算下次触发时刻，取最近；OneShot 触发后作废</item>
+/// <item>调度规则可多条并存：Daily / OneShot / Interval / Immediate / Idle 各自算下次触发时刻，取最近；OneShot 触发后作废</item>
+/// <item>空闲规则（默认）到点若还有未了结的后台活（子代理 / 后台任务会自己唤醒）就不叫，
+/// 等 <see cref="PendingWork.Changed"/> 报清空后从那一刻重新起算 30 秒</item>
 /// <item>无人值守的后台活只归主实例（ADR 0064）：非主实例不恢复、不落盘、开不了</item>
 /// </list>
 /// 一轮结束的信号从 <see cref="SessionManager.Running"/>（<see cref="SessionRunRegistry.StateChanged"/>）取；
@@ -29,6 +31,8 @@ public sealed class GoalModeController
     private readonly Func<DateTimeOffset> _now;
     private readonly Func<ChatSession, string> _artifactStamp;
     private readonly Func<string, string, CancellationToken, Action?, Task> _wakeTurn;
+    private readonly Func<string?, bool> _hasPendingWork;
+    private readonly Action<Action<string>> _subscribePendingWorkChanged;
     private readonly object _sync = new();
     private readonly Dictionary<string, GoalModeSession> _sessions = new(); //会话 → 进行中的目标模式
     private readonly Dictionary<string, GoalModeSettings> _lastSettings = new(); //会话 → 最近一次设置（结束不删，Setup 弹窗回填用）
@@ -49,15 +53,21 @@ public sealed class GoalModeController
     /// <param name="now">当前时刻；null 取本地时间</param>
     /// <param name="artifactStamp">会话产物指纹（变了即有新产物）；null 按件数+最近改动算</param>
     /// <param name="wakeTurn">让会话再跑一轮（抢到会话后才执行 onStarted 里的注入）；null 走 <see cref="SessionWakeTurn.RunAsync"/></param>
+    /// <param name="hasPendingWork">会话还有未了结的后台活吗；null 取 <see cref="PendingWork.Has"/></param>
+    /// <param name="subscribePendingWorkChanged">挂「后台活增减」的通知；null 挂 <see cref="PendingWork.Changed"/></param>
     /// <param name="primary">是否主实例；null 取 <see cref="AppInstance.IsPrimary"/></param>
     public GoalModeController(Func<TimeSpan, CancellationToken, Task>? delay = null,
         Func<DateTimeOffset>? now = null, Func<ChatSession, string>? artifactStamp = null,
-        Func<string, string, CancellationToken, Action?, Task>? wakeTurn = null, bool? primary = null)
+        Func<string, string, CancellationToken, Action?, Task>? wakeTurn = null,
+        Func<string?, bool>? hasPendingWork = null,
+        Action<Action<string>>? subscribePendingWorkChanged = null, bool? primary = null)
     {
         _delay = delay ?? Task.Delay;
         _now = now ?? (() => DateTimeOffset.Now);
         _artifactStamp = artifactStamp ?? (session => WakeLoop.StampOf(GroupArtifacts.CollectForSession(session)));
         _wakeTurn = wakeTurn ?? SessionWakeTurn.RunAsync;
+        _hasPendingWork = hasPendingWork ?? PendingWork.Has;
+        _subscribePendingWorkChanged = subscribePendingWorkChanged ?? (handler => PendingWork.Changed += handler);
         IsOwner = primary ?? AppInstance.IsPrimary;
         if (!IsOwner)
         {
@@ -66,6 +76,7 @@ public sealed class GoalModeController
         }
 
         SessionManager.Instance.Running.StateChanged += OnStateChanged;
+        _subscribePendingWorkChanged(OnPendingWorkChanged);
         Restore();
     }
 
@@ -272,6 +283,9 @@ public sealed class GoalModeController
             session.BackoffLevel = stamp != session.ArtifactStamp ? 0 : session.BackoffLevel + 1;
             session.ArtifactStamp = stamp;
             session.LastStop = now;
+            // 新一轮停下就是新的起算点：上一次「等后台交回」的旗与锚点作废，由这次排程接手
+            session.IdleAwaiting = false;
+            session.IdleReadyAt = null;
             // 本循环自己那一轮还没收尾（收场广播早于它的尾巴）：排程交给尾巴——
             // 那儿 IsRunning 已清，谁排谁收也只剩一个排程者（账也留到那儿结）
             settled = !session.IsRunning;
@@ -339,7 +353,7 @@ public sealed class GoalModeController
         {
             if (session.IsEnded) return;
             wake = GoalModeWakePolicy.NextWake(session.Rules, _now(), session.LastStop,
-                idleStreak ?? session.BackoffLevel);
+                idleStreak ?? session.BackoffLevel, session.IdleReadyAt);
             if (wake is { } armed)
             {
                 session.ScheduledWakeAt = armed.ScheduledAt;
@@ -355,13 +369,41 @@ public sealed class GoalModeController
         RaiseStatusChanged(session.Session.SessionId);
         if (wake is { } next)
         {
-            DelayThenWakeAsync(session, next.At - _now(), token).LogOnFault("wake the goal mode session later");
+            DelayThenWakeAsync(session, next.At - _now(), token, next.Kind)
+                .LogOnFault("wake the goal mode session later");
         }
     }
 
-    private async Task DelayThenWakeAsync(GoalModeSession session, TimeSpan delay, CancellationToken token)
+    private async Task DelayThenWakeAsync(GoalModeSession session, TimeSpan delay, CancellationToken token,
+        EGoalScheduleKind kind)
     {
         if (!await WakeLoop.WaitAsync(_delay, delay, token).ConfigureAwait(false)) return;
+
+        // 空闲规则到点还有后台活：子代理 / 后台任务交回时自己会唤醒，这里不叫。
+        // 查活、撤等待、挂旗同一临界区：清空通知不会卡在中间漏掉；没挡下时不碰延迟，
+        // 下面那道共享的到点闸照常认领。等待期间越过 Daily / OneShot 的时刻照样记欠账，
+        // 否则墙钟规则会被空闲规则吞掉（原本撞忙是有补唤醒的）
+        if (kind == EGoalScheduleKind.Idle)
+        {
+            bool blocked;
+            lock (_sync)
+            {
+                blocked = _hasPendingWork(session.Session.SessionId);
+                if (blocked)
+                {
+                    if (session.ClaimDue(token, busy: false) == EWakeDue.Cancelled) return;
+                    OweForDue(session, session.ScheduledWakeAt ?? _now());
+                    session.IdleAwaiting = true;
+                    session.ScheduledWakeAt = null;
+                }
+            }
+
+            if (blocked)
+            {
+                RaiseStatusChanged(session.Session.SessionId); //等后台交回，此刻没有下次唤醒时刻
+                return;
+            }
+        }
 
         EWakeDue due;
         ClaimedTurn? turn;
@@ -382,6 +424,51 @@ public sealed class GoalModeController
 
         if (turn is { } claimed) RunClaimedTurn(session, claimed);
         else if (due == EWakeDue.Busy) RaiseStatusChanged(session.Session.SessionId);
+    }
+
+    // 后台活增减（⚠️ 可能在后台线程触发）。只认「清空」那一下：还有别的活没交回就继续等下一次通知。
+    // 与到点那侧同一套竞态兜底：先看活、再在锁里摘旗；重复通知只会重排同一条延迟
+    private void OnPendingWorkChanged(string sessionId)
+    {
+        GoalModeSession? session = null;
+        try
+        {
+            lock (_sync) session = _sessions.GetValueOrDefault(sessionId);
+            if (session == null || !session.IdleAwaiting) return;
+            if (_hasPendingWork(sessionId)) return; //还有别的活没交回：继续等下一次通知
+            RearmIdleAfterPendingWorkCleared(session);
+        }
+        catch (Exception e)
+        {
+            Log.Error($"Goal mode pending work change failed: session={sessionId}: {e}");
+            // 判据或重排出错也不能让等待旗永远挂着：按原来的停下时刻重排，下次到点再判
+            if (session == null) return;
+            lock (_sync)
+            {
+                session.IdleAwaiting = false;
+                session.IdleReadyAt = null;
+            }
+            try
+            {
+                ScheduleNext(session);
+            }
+            catch (Exception inner)
+            {
+                Log.Error($"Goal mode reschedule after a pending work error failed: {inner}");
+            }
+        }
+    }
+
+    // 后台活清空：从这一刻重新起算 30 秒。只挪空闲规则的锚点，别的规则仍按上次停下算
+    private void RearmIdleAfterPendingWorkCleared(GoalModeSession session)
+    {
+        lock (_sync)
+        {
+            if (!session.IdleAwaiting || session.IsEnded || session.IsRunning) return;
+            session.IdleAwaiting = false;
+            session.IdleReadyAt = _now();
+        }
+        ScheduleNext(session);
     }
 
     /// <summary>已占到的一轮：叫它需要的几样快照，全在控制器的锁里取</summary>
@@ -412,6 +499,8 @@ public sealed class GoalModeController
         session.ScheduledWakeAt = null;
         session.OwedWake = false;
         session.OwedSince = null;
+        session.IdleAwaiting = false;
+        session.IdleReadyAt = null;
         session.IsRunning = true;
         session.Turns++;
         return claimed;

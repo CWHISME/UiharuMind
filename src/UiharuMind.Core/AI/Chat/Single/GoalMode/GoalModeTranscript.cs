@@ -12,8 +12,8 @@ public static class GoalModeTranscript
     /// <summary>注入块的标签</summary>
     public const string Marker = "目标模式";
 
-    /// <summary>开启时落一条：目标 + 隐藏扩展用法（模型跨轮靠历史里的这一条不忘目标），
-    /// 并说明结束后不会再被唤醒——免得模型拿 goal.end 当「歇一会儿」用</summary>
+    /// <summary>开启时落一条：目标与当前时刻（模型跨轮靠历史里的这一条不忘目标）；
+    /// 结束方式由唤醒轮的提醒交代</summary>
     /// <param name="goal">目标文本</param>
     /// <param name="now">开启的时刻（模型手上没有别的时钟，首轮也把现在几点告诉它）</param>
     /// <returns>注入正文</returns>

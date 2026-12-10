@@ -3,10 +3,14 @@ namespace UiharuMind.Core.AI.Chat.Single.GoalMode;
 /// <summary>
 /// 目标模式的唤醒调度（与 <see cref="Group.Away.GroupAwayWakePolicy"/> 同一路：纯函数，好单测）。
 /// 规则各自算「下次触发时刻」取最近；没进展时在调度时刻上再退避一段——只放缓、不结束
-/// （目标模式无保险丝，出路只有模型自判结束或用户手动结束）
+/// （目标模式无保险丝，出路只有模型自判结束或用户手动结束）。
+/// 空闲规则（<see cref="EGoalScheduleKind.Idle"/>）只算时刻，到点有没有未了结的后台活由控制器判
 /// </summary>
 public static class GoalModeWakePolicy
 {
+    /// <summary>空闲规则停下后等多久唤醒（到点还有后台活也按这段复核）</summary>
+    public static readonly TimeSpan DefaultIdleDelay = TimeSpan.FromSeconds(30);
+
     /// <summary>没进展时退避的起始延迟</summary>
     public static readonly TimeSpan DefaultBackoffStart = TimeSpan.FromSeconds(60);
 
@@ -14,7 +18,7 @@ public static class GoalModeWakePolicy
     public static readonly TimeSpan DefaultBackoffMax = TimeSpan.FromMinutes(30);
 
     /// <summary>
-    /// 这条规则锚在墙钟上吗：每天 / 一次性是（那个时刻过去了就再没有），间隔 / 立即不是（锚在「停下」）。
+    /// 这条规则锚在墙钟上吗：每天 / 一次性是（那个时刻过去了就再没有），间隔 / 立即 / 空闲不是（锚在「停下」）。
     ///
     /// 撞上会话忙时，「这一刻该不该补」看的就是它——墙钟锚定的补，其余按新的停下重新起算。
     /// ⚠️ 新增规则种类时必须同步改这里与 <see cref="NextFireOf"/>，以及设置弹窗那一侧的分支表
@@ -51,6 +55,7 @@ public static class GoalModeWakePolicy
             EGoalScheduleKind.OneShot when rule.FireAt is { } f => f > now ? f : null,
             EGoalScheduleKind.Interval when rule.Interval is { } d => lastStop + d,
             EGoalScheduleKind.Immediate => lastStop,
+            EGoalScheduleKind.Idle => lastStop + DefaultIdleDelay,
             _ => null,
         };
     }
@@ -63,23 +68,38 @@ public static class GoalModeWakePolicy
     /// <param name="rules">调度规则</param>
     /// <param name="now">当前时刻</param>
     /// <param name="lastStop">最近一次停下的时刻</param>
-    /// <param name="idleStreak">连续没进展的轮数（0 不退避；1 退避 BackoffOf(0)，依此类推）</param>
+    /// <param name="idleStreak">连续没进展的轮数（0 退避；1 退避 BackoffOf(0)，依此类推）</param>
+    /// <param name="idleReadyAt">
+    /// 空闲规则上次被后台活挡下后、活清空的时刻；只给空闲规则重新起算 30 秒，别的规则仍锚在 <paramref name="lastStop"/>
+    /// </param>
     /// <returns>下次唤醒；没有可触发的规则为 null</returns>
     public static GoalModeScheduledWake? NextWake(IReadOnlyList<GoalModeScheduleRule> rules, DateTimeOffset now,
-        DateTimeOffset lastStop, int idleStreak)
+        DateTimeOffset lastStop, int idleStreak, DateTimeOffset? idleReadyAt = null)
     {
         DateTimeOffset? scheduled = null;
+        EGoalScheduleKind kind = default;
         foreach (GoalModeScheduleRule rule in rules)
         {
-            if (NextFireOf(rule, now, lastStop) is { } fire && (scheduled == null || fire < scheduled))
+            // 后台活清空晚于停下时，空闲规则从清空那一刻重新起算；停下发生在后的照旧从停下起算
+            DateTimeOffset anchor = rule.Kind == EGoalScheduleKind.Idle && idleReadyAt > lastStop
+                ? idleReadyAt.Value
+                : lastStop;
+            if (NextFireOf(rule, now, anchor) is { } fire)
             {
-                scheduled = fire;
+                // 同一时刻多条命中时取空闲规则：它也背着「有没有后台活」的判据，丢了就会违章唤醒
+                bool nearer = scheduled == null || fire < scheduled
+                    || (fire == scheduled && rule.Kind == EGoalScheduleKind.Idle && kind != EGoalScheduleKind.Idle);
+                if (nearer)
+                {
+                    scheduled = fire;
+                    kind = rule.Kind;
+                }
             }
         }
 
         if (scheduled is not { } at) return null;
         TimeSpan backoff = idleStreak <= 0 ? TimeSpan.Zero : BackoffOf(idleStreak - 1);
-        return new GoalModeScheduledWake(at + backoff, at);
+        return new GoalModeScheduledWake(at + backoff, at, kind);
     }
 
     /// <summary>

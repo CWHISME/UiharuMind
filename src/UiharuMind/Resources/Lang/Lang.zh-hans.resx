@@ -4118,6 +4118,9 @@
     <data name="GoalModeRuleImmediate" xml:space="preserve">
         <value>停下即唤醒</value>
     </data>
+    <data name="GoalModeRuleIdle" xml:space="preserve">
+        <value>空闲唤醒</value>
+    </data>
     <data name="GoalModeRuleDailyFormat" xml:space="preserve">
         <value>每天 {0}</value>
     </data>

@@ -58,6 +58,7 @@
                             <ComboBoxItem Content="{loc:Loc GoalModeRuleOneShot}" />
                             <ComboBoxItem Content="{loc:Loc GoalModeRuleInterval}" />
                             <ComboBoxItem Content="{loc:Loc GoalModeRuleImmediate}" />
+                            <ComboBoxItem Content="{loc:Loc GoalModeRuleIdle}" />
                         </ComboBox>
                     </Grid>
                     <Button Classes="Tertiary" HorizontalAlignment="Stretch"

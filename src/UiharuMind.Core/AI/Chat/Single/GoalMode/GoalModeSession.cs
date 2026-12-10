@@ -76,6 +76,15 @@ internal sealed class GoalModeSession : WakeLoopSession<EGoalModeEndReason>
     /// </summary>
     public DateTimeOffset? OwedSince { get; set; }
 
+    /// <summary>
+    /// 空闲唤醒到点被未了结的后台活挡下：等 <c>PendingWork.Changed</c> 报清空再重新排程。
+    /// 不落盘（重启后按最后停下时刻重排即可）
+    /// </summary>
+    public bool IdleAwaiting { get; set; }
+
+    /// <summary>后台活清空的时刻：只给空闲规则重新起算 30 秒（别的规则仍从 <see cref="LastStop"/> 起算）</summary>
+    public DateTimeOffset? IdleReadyAt { get; set; }
+
     /// <summary>从存档恢复</summary>
     /// <param name="session">会话</param>
     /// <param name="state">存档</param>
@@ -104,6 +113,8 @@ internal sealed class GoalModeSession : WakeLoopSession<EGoalModeEndReason>
         if (autoApproveApprovals.HasValue) AutoApproveApprovals = autoApproveApprovals.Value;
         if (rules == null || rules.SequenceEqual(Rules)) return false;
         Rules = rules;
+        IdleAwaiting = false;
+        IdleReadyAt = null;
         return true;
     }
 

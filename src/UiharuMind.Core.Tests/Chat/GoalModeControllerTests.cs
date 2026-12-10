@@ -22,6 +22,8 @@ public class GoalModeControllerTests
     private readonly GoalModeController _controller;
     private DateTimeOffset _now = DateTimeOffset.UnixEpoch;
     private string _stamp = "0";
+    private bool _hasPendingWork; //会话名下还有没交回的子代理 / 后台任务
+    private Action<string>? _pendingWorkChanged; //控制器挂上的后台活通知，测试里手动触发
     private bool _endOnNextTurn; //下一轮假装模型调 goal.end
     private string? _endReasonOverride; //goal.end 的 reason 覆盖（默认 done）
 
@@ -29,7 +31,8 @@ public class GoalModeControllerTests
     {
         GoalModePersistence.Save([]); //清掉别的测试残留，避免 Restore 误恢复
         GoalModePersistence.SaveRecent([]); //清掉别的测试残留的最近设置
-        _controller = new GoalModeController(Delay, () => _now, _ => _stamp, WakeTurn, primary: true);
+        _controller = new GoalModeController(Delay, () => _now, _ => _stamp, WakeTurn, _ => _hasPendingWork,
+            handler => _pendingWorkChanged = handler, primary: true);
         _controller.Ended += receipt =>
         {
             lock (_receipts) _receipts.Add(receipt);
@@ -49,7 +52,6 @@ public class GoalModeControllerTests
             Assert.NotNull(injection);
             Assert.Contains("写一份方案", injection.Text);
             Assert.Contains($"现在是 {_now:yyyy-MM-dd HH:mm}", injection.Text); // 首轮也知道现在几点
-            Assert.Contains("goal.end", injection.Text);
         }
         finally
         {
@@ -953,6 +955,112 @@ public class GoalModeControllerTests
         finally
         {
             controller.End(session.SessionId);
+            SessionManager.Instance.Delete(session.SessionId);
+        }
+    }
+
+    /// <summary>默认空闲规则：没有后台活时，停下 30 秒后唤醒（首轮没进展，退避另叠）</summary>
+    [Fact]
+    public async Task IdleRule_NoPendingWork_WakesThirtySecondsAfterStop()
+    {
+        ChatSession session = NewSession();
+        try
+        {
+            _controller.Start(session, new GoalModeSettings("目标", [GoalModeScheduleRule.Default]));
+            await Until(() => _delays.Count == 1);
+            Assert.Equal(GoalModeWakePolicy.DefaultIdleDelay + GoalModeWakePolicy.DefaultBackoffStart,
+                _delays[0].Delay);
+
+            _delays[0].Due.SetResult();
+            await Until(() => _wakeCalls.Count == 2);
+        }
+        finally
+        {
+            _controller.End(session.SessionId);
+            SessionManager.Instance.Delete(session.SessionId);
+        }
+    }
+
+    /// <summary>到点还有子代理 / 后台任务就不唤醒、不记欠账、不轮询；等清空通知起 30 秒再叫</summary>
+    [Fact]
+    public async Task IdleRule_PendingWork_DefersUntilNotifiedClear()
+    {
+        ChatSession session = NewSession();
+        try
+        {
+            _hasPendingWork = true;
+            _controller.Start(session, new GoalModeSettings("目标", [GoalModeScheduleRule.Default]));
+            await Until(() => _delays.Count == 1);
+
+            _delays[0].Due.SetResult(); //到点，后台还占着
+            await Until(() => _controller.StatusOf(session.SessionId)?.WakeAt == null);
+            Assert.Equal(1, _wakeCalls.Count);
+            Assert.Equal(1, _delays.Count); //没有轮询
+            Assert.False(_controller.StatusOf(session.SessionId)!.WakeOwed);
+
+            _pendingWorkChanged!(session.SessionId); //通知来了，但还有别的活没交回
+            Assert.Equal(1, _delays.Count);
+            Assert.Equal(1, _wakeCalls.Count);
+
+            _hasPendingWork = false;
+            _pendingWorkChanged!(session.SessionId); //清空：从这一刻重新起算
+            await Until(() => _delays.Count == 2);
+            // 30 秒从清空起算；没进展那一级的退避仍按原口径叠加
+            Assert.Equal(GoalModeWakePolicy.DefaultIdleDelay + GoalModeWakePolicy.DefaultBackoffStart,
+                _delays[1].Delay);
+
+            _delays[1].Due.SetResult();
+            await Until(() => _wakeCalls.Count == 2);
+        }
+        finally
+        {
+            _controller.End(session.SessionId);
+            SessionManager.Instance.Delete(session.SessionId);
+        }
+    }
+
+    /// <summary>空闲那次被后台活挡下时，等待期间越过的一次性规则仍要记欠账，不能被吞掉</summary>
+    [Fact]
+    public async Task IdleRule_BlockedWake_StillOwesTheMissedWallClockRule()
+    {
+        ChatSession session = NewSession();
+        try
+        {
+            DateTimeOffset oneShot = _now.AddSeconds(50);
+            _hasPendingWork = true;
+            _controller.Start(session, new GoalModeSettings("目标",
+                [new GoalModeScheduleRule(EGoalScheduleKind.OneShot, FireAt: oneShot), GoalModeScheduleRule.Default]));
+            await Until(() => _delays.Count == 1);
+
+            _now = oneShot.AddSeconds(10); //等待期间越过那次墙钟触发
+            _delays[0].Due.SetResult();
+            await Until(() => _controller.StatusOf(session.SessionId)?.WakeAt == null);
+            Assert.True(_controller.StatusOf(session.SessionId)!.WakeOwed);
+        }
+        finally
+        {
+            _controller.End(session.SessionId);
+            SessionManager.Instance.Delete(session.SessionId);
+        }
+    }
+
+    /// <summary>后台活只拦空闲规则：用户自己选的间隔规则照常到点唤醒</summary>
+    [Fact]
+    public async Task IntervalRule_IgnoresPendingWork()
+    {
+        ChatSession session = NewSession();
+        try
+        {
+            _hasPendingWork = true;
+            _controller.Start(session, new GoalModeSettings("目标", [Interval30]));
+            await Until(() => _delays.Count == 1);
+
+            _delays[0].Due.SetResult();
+            await Until(() => _wakeCalls.Count == 2);
+        }
+        finally
+        {
+            _controller.End(session.SessionId);
             SessionManager.Instance.Delete(session.SessionId);
         }
     }

@@ -4123,6 +4123,9 @@ Enable it?</value>
     <data name="GoalModeRuleImmediate" xml:space="preserve">
         <value>Right after each stop</value>
     </data>
+    <data name="GoalModeRuleIdle" xml:space="preserve">
+        <value>Idle wake</value>
+    </data>
     <data name="GoalModeRuleDailyFormat" xml:space="preserve">
         <value>Daily at {0}</value>
     </data>

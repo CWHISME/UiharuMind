@@ -178,9 +178,10 @@ conversations then move to the **Agent** side, and the character stops sending a
 - **Task list**: the sidebar shows the agent's todos. Turning this capability off hides the panel.
 - **Scheduled tasks**: create a task that runs later without a window open. Only pre-authorized shell commands can
   run in that mode; the sidebar lists pending, completed, failed and missed runs, and each run opens as a session.
-- **Goal mode**: give the session a goal and a wake schedule (**right after each stop**, **every N minutes**,
-  **daily at**, **once at**). The model keeps working after each turn and can end by itself or call `goal.end` when
-  it needs you. No progress only slows the wake (backoff) — it never ends the mode. **Auto-approve approvals**
+- **Goal mode**: give the session a goal and a wake schedule (**idle wake** — 30s after stopping, **right after each stop**,
+  **every N minutes**, **daily at**, **once at**). The default idle rule skips the wake while a sub-agent or
+  background task is still running, and restarts the 30s clock once it hands back. The model keeps working after each turn and can
+  end by itself or call `goal.end` when it needs you. No progress only slows the wake (backoff) — it never ends the mode. **Auto-approve approvals**
   makes wake turns run unattended; it is high risk and asks for an explicit confirmation first.
 - **Background tasks**: long commands started with **RunBackgroundTask** show a status row in the conversation and
   can be stopped from there.

@@ -27,21 +27,28 @@ public enum EGoalScheduleKind
 
     /// <summary>每次停下后立即唤醒</summary>
     Immediate,
+
+    /// <summary>
+    /// 每次停下后隔 30 秒唤醒；到点若还有未了结的后台活（子代理 / 后台任务会自己唤醒），
+    /// 就不唤醒，等它清空后从那一刻重新起算 30 秒
+    /// </summary>
+    Idle,
 }
 
 /// <summary>一条唤醒调度规则（序列化存档；可空字段按 <see cref="Kind"/> 取用）</summary>
 public sealed record GoalModeScheduleRule(EGoalScheduleKind Kind, TimeOnly? DailyTime = null,
     DateTimeOffset? FireAt = null, TimeSpan? Interval = null)
 {
-    /// <summary>没给规则时的默认循环：每 30 分钟，免得开了就停</summary>
-    public static GoalModeScheduleRule Default { get; } = new(EGoalScheduleKind.Interval, Interval: TimeSpan.FromMinutes(30));
+    /// <summary>没给规则时的默认规则：停下 30 秒后，没有未了结后台活就唤醒</summary>
+    public static GoalModeScheduleRule Default { get; } = new(EGoalScheduleKind.Idle);
 }
 
 /// <summary>策略算出的下次唤醒</summary>
 /// <param name="At">排给定时器的时刻（没进展的退避已并进去）</param>
 /// <param name="ScheduledAt">这条唤醒原本的触发时刻（不含退避）：判「撞忙时越过了哪一刻」得用它，
 /// 因为退避会把 At 推到那一刻之后，拿 At 当窗口起点会把墙钟时刻漏掉</param>
-public readonly record struct GoalModeScheduledWake(DateTimeOffset At, DateTimeOffset ScheduledAt);
+/// <param name="Kind">排上这次唤醒的规则：空闲规则到点还得看后台活清没清</param>
+public readonly record struct GoalModeScheduledWake(DateTimeOffset At, DateTimeOffset ScheduledAt, EGoalScheduleKind Kind);
 
 /// <summary>目标模式的参数：设置弹窗里能改的几样，一次交给控制器</summary>
 /// <param name="Goal">只给模型看的目标；<see cref="GoalModeController.Update"/> 里为 null 表示不改</param>

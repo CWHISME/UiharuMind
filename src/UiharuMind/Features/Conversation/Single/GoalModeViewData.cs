@@ -55,6 +55,7 @@ public sealed partial class GoalModeRuleEditorItem : ObservableObject
         EGoalScheduleKind.Daily => Loc.Text(LangKey.GoalModeRuleDailyFormat, DailyTime.ToString("HH:mm")),
         EGoalScheduleKind.OneShot => Loc.Text(LangKey.GoalModeRuleOneShotFormat, _fireAt.ToString("yyyy-MM-dd HH:mm")),
         EGoalScheduleKind.Immediate => Loc.Text(LangKey.GoalModeRuleImmediate),
+        EGoalScheduleKind.Idle => Loc.Text(LangKey.GoalModeRuleIdle),
         _ => Loc.Text(LangKey.GoalModeRuleIntervalFormat, IntervalMinutes.ToString("0")),
     };
 
