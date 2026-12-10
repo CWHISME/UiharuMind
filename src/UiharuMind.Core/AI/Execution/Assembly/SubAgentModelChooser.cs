@@ -61,11 +61,11 @@ internal sealed class LlmModelPinProbe : ISubAgentModelPinProbe
 }
 
 /// <summary>
-/// 派活时挑哪个模型：<b>点名 &gt; 设置页那一档（多选时依次取）&gt; 派活者/全局</b>。
+/// 派活时挑哪个模型：<b>点名 &gt; 设置页那一档（多选时优先空闲、全忙才依次取）&gt; 派活者/全局</b>。
 ///
 /// 优先级由 ADR 0031 定的：档位配置的语义是「默认用哪个」，派活时点名是「这一趟用哪个」，
-/// 更具体的覆盖更笼统的。多选后多出来的只有「默认那一档怎么挑一条」——依次取，见
-/// <see cref="SubAgentModelRotation"/>（ADR 0111）。
+/// 更具体的覆盖更笼统的。多选后多出来的只有「默认那一档怎么挑一条」——见
+/// <see cref="SubAgentModelRotation"/>（ADR 0111 及其忙闲修订）。
 ///
 /// 点名但钉不住时<b>回落到档位默认</b>（不是直接跟随主代理），并把实情写进回执：
 /// 那是派活方唯一能知道「我指定的模型没生效」的渠道——模型名解析从不抛异常，
@@ -83,19 +83,20 @@ internal static class SubAgentModelChooser
     /// <param name="requested">派活方这一趟点名的模型；空白视为没点名</param>
     /// <param name="config">全局 agent 设置</param>
     /// <param name="probe">钉得住的判据</param>
+    /// <param name="busyProbe">忙闲判据；省略表示不查忙闲（测试注入用）</param>
     /// <returns>钉在子会话上的模型名，以及要随回执交代的那句话</returns>
     public static ModelChoice Pick(SubAgentProfile profile, string? requested, AgentSettingConfig config,
-        ISubAgentModelPinProbe probe)
+        ISubAgentModelPinProbe probe, ISubAgentModelBusyProbe? busyProbe = null)
     {
         string? asked = Normalize(requested);
-        if (asked == null) return new ModelChoice(ConfiguredOrNext(profile, config, probe), string.Empty);
+        if (asked == null) return new ModelChoice(ConfiguredOrNext(profile, config, probe, busyProbe), string.Empty);
 
         // 点名的压过设置页那一档：那两项的语义是"默认用哪个"，而这一趟点名是"这一趟用哪个"。
         // 钉得住就不碰游标——点名的这一趟不该把下一趟的轮次带跑
         if (probe.Pin(asked) is { } pinned) return new ModelChoice(pinned, string.Empty);
 
         string reason = probe.Knows(asked) ? $"模型 '{asked}' 没有在运行" : $"没有名为 '{asked}' 的模型";
-        string? fallback = ConfiguredOrNext(profile, config, probe);
+        string? fallback = ConfiguredOrNext(profile, config, probe, busyProbe);
         // 落到哪儿就说到哪儿:默认模型也没得用时要讲明白这次跟随的是主代理的模型，
         // 否则「改用默认模型」这句话是假的，而界面只有一个模型名，看不出区别
         string target = fallback != null
@@ -105,7 +106,7 @@ internal static class SubAgentModelChooser
     }
 
     /// <summary>
-    /// 设置页配的那一档，<b>多选时依次取一条</b>；一条都钉不住时留日志再回落。
+    /// 设置页配的那一档，<b>多选时优先挑空闲的，全忙才依次取一条</b>；一条都钉不住时留日志再回落。
     ///
     /// 回落本身是必要的（本地模型没起来就是钉不得），但<b>必须留痕</b>：配置了探索模型却跑在
     /// 主代理模型上，界面上只有一个模型名，翻会话元数据才看得出差别，没有日志就等于没发生。
@@ -114,17 +115,20 @@ internal static class SubAgentModelChooser
     /// <param name="profile">子代理档</param>
     /// <param name="config">全局 agent 设置</param>
     /// <param name="probe">钉得住的判据</param>
+    /// <param name="busyProbe">忙闲判据；为 null 不查忙闲</param>
     /// <returns>钉得住的模型名；未配置或一条都钉不住时为 null（跟随派活者/全局）</returns>
     private static string? ConfiguredOrNext(SubAgentProfile profile, AgentSettingConfig config,
-        ISubAgentModelPinProbe probe)
+        ISubAgentModelPinProbe probe, ISubAgentModelBusyProbe? busyProbe)
     {
         IReadOnlyList<string> configured = profile.ResolveModelNames(config);
+        // 忙闲快照在整趟挑选开始时取一次：环形扫描里几条候选共用一个快照，避免中途状态漂移
+        IReadOnlySet<string>? busy = busyProbe?.BusyModels();
         string? pinned = SubAgentModelRotation.Next(profile.Type, configured, name =>
         {
             string? usable = probe.Pin(name);
             if (usable == null) Log.Debug($"Sub-agent model '{name}' ({profile.Type}) cannot be pinned; skipped.");
             return usable;
-        });
+        }, busy);
 
         if (pinned == null && configured.Count > 0)
         {

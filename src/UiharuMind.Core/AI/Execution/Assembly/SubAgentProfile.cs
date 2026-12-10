@@ -27,7 +27,7 @@ public enum ESubAgentType
 
     /// <summary>
     /// 脑（ADR 0082）：同步、有界、只读的小模型整理助手。恒定只读，配脑模型
-    /// （<c>AgentSettingConfig.BrainSubAgentModelNames</c>，可配多个、派活依次取用），只挂 Grep/Read。
+    /// （<c>AgentSettingConfig.BrainSubAgentModelNames</c>，可配多个、派活优先挑空闲的），只挂 Grep/Read。
     /// 任务是整理/总结大文件与被截断的工具结果，可被追问。
     /// </summary>
     Brain,
@@ -103,9 +103,10 @@ public sealed record SubAgentProfile
     /// <summary>
     /// 各类型子代理用各自配置的模型,未配置时回退到主代理模型。
     ///
-    /// <b>返回的是一份候选名单而不只是一个名字</b>:同一档可以配多个模型,派活依次取用
-    /// （<see cref="SubAgentModelRotation"/>，ADR 0111）——主代理一轮里连着派出几个子代理时，
-    /// 全落在同一个模型上会撞供应商的并发限额，表现就是「一委派就卡」。
+    /// <b>返回的是一份候选名单而不只是一个名字</b>:同一档可以配多个模型，派活优先挑空闲的、
+    /// 全忙才依次取（<see cref="SubAgentModelRotation"/>，ADR 0111 + ADR 0114）——
+    /// 主代理一轮里连着派出几个子代理时，全落在同一个模型上会撞供应商的并发限额，
+    /// 表现就是「一委派就卡」。
     /// </summary>
     /// <param name="config">全局 agent 设置</param>
     /// <returns>候选模型名的<b>快照</b>，按用户配置顺序；空列表表示用主代理模型</returns>

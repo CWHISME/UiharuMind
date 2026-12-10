@@ -940,14 +940,15 @@ public static class SubAgentTool
     /// 钉上去</b>，那会让惰性客户端死等，表现是 "Model is not running"。
     /// 本地模型无法热切换，于是天然落进这一支。
     ///
-    /// 没点名时走的是一档的候选名单，<b>依次取一条</b>（ADR 0111）：同时派出的几个子代理
-    /// 不该全挤在同一个模型上排队。取用细节在 <see cref="SubAgentModelRotation"/>。
+    /// 没点名时走的是一档的候选名单，<b>优先挑空闲的，全忙才依次取</b>（ADR 0111 及其忙闲修订）：
+    /// 同时派出的几个子代理不该全挤在同一个模型上排队。取用细节在 <see cref="SubAgentModelRotation"/>。
     /// </summary>
     /// <param name="profile">子代理档</param>
     /// <param name="requested">派活方这一趟点名的模型；空则用设置页配的那档默认</param>
     /// <returns>钉在子会话上的模型名，以及要随回执交代的那句话</returns>
     internal static ModelChoice ResolveSubAgentModelName(SubAgentProfile profile, string? requested = null) =>
-        SubAgentModelChooser.Pick(profile, requested, AgentSettingConfig.Current, LlmModelPinProbe.Instance);
+        SubAgentModelChooser.Pick(profile, requested, AgentSettingConfig.Current,
+            LlmModelPinProbe.Instance, SessionModelBusyProbe.Instance);
 
     /// <summary>
     /// 匿名委派用哪张身份卡。

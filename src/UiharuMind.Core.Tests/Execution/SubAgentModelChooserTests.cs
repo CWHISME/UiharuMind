@@ -4,7 +4,8 @@ using UiharuMind.Core.Configs;
 namespace UiharuMind.Core.Tests.Execution;
 
 /// <summary>
-/// 派活时挑模型：<b>点名 &gt; 档位默认（多选时依次取）&gt; 派活者/全局</b>（ADR 0031 + ADR 0111）。
+/// 派活时挑模型：<b>点名 &gt; 档位默认（多选时优先空闲、全忙才依次取）&gt; 派活者/全局</b>
+/// （ADR 0031 + ADR 0111 + ADR 0114）。
 ///
 /// 这里钉的是「一次派活一张票」这条语义：点名且钉得住的那一趟<b>不该</b>推进轮换游标，
 /// 否则用户偶尔点一次名，后面几趟的档位默认就整体错位了。判据用假探针注入，
@@ -99,6 +100,52 @@ public class SubAgentModelChooserTests
             SubAgentModelChooser.Pick(SubAgentProfile.Brain, null, config, probe).Name);
         Assert.Equal("general-model",
             SubAgentModelChooser.Pick(SubAgentProfile.General, null, config, probe).Name);
+    }
+
+    /// <summary>默认那一档的第一条正忙：挑空闲的那条（忙闲判据确实接到了 Rotation）</summary>
+    [Fact]
+    public void NoRequest_AvoidsBusyConfiguredModel()
+    {
+        AgentSettingConfig config = new() { GeneralSubAgentModelNames = { "a", "b" } };
+        FakeProbe probe = new("a", "b");
+        FakeBusyProbe busy = new("a");
+
+        ModelChoice pick = SubAgentModelChooser.Pick(SubAgentProfile.General, null, config, probe, busy);
+
+        Assert.Equal("b", pick.Name);
+    }
+
+    /// <summary>全忙时退回轮转第一条，不因为忙就跟随主代理</summary>
+    [Fact]
+    public void NoRequest_AllBusy_FallsBackToRotation()
+    {
+        AgentSettingConfig config = new() { GeneralSubAgentModelNames = { "a", "b" } };
+        FakeProbe probe = new("a", "b");
+        FakeBusyProbe busy = new("a", "b");
+
+        ModelChoice pick = SubAgentModelChooser.Pick(SubAgentProfile.General, null, config, probe, busy);
+
+        Assert.Equal("a", pick.Name);
+    }
+
+    /// <summary>点名钉得住时不受忙闲影响，也不推进游标——下一趟默认仍从第一条起</summary>
+    [Fact]
+    public void PinnedRequest_IgnoresBusy_AndDoesNotAdvanceRotation()
+    {
+        AgentSettingConfig config = new() { GeneralSubAgentModelNames = { "a", "b" } };
+        FakeProbe probe = new("a", "b", "named");
+        FakeBusyProbe busy = new("named", "a"); //点名的和默认第一条都忙
+
+        ModelChoice named = SubAgentModelChooser.Pick(SubAgentProfile.General, "named", config, probe, busy);
+        ModelChoice next = SubAgentModelChooser.Pick(SubAgentProfile.General, null, config, probe, busy);
+
+        Assert.Equal("named", named.Name);
+        Assert.Equal("b", next.Name); //游标没动，仍是 a；a 忙，取空闲的 b
+    }
+
+    private sealed class FakeBusyProbe(params string[] busy) : ISubAgentModelBusyProbe
+    {
+        public IReadOnlySet<string> BusyModels() => new HashSet<string>(busy);
     }
 
     private sealed class FakeProbe(params string[] pinnable) : ISubAgentModelPinProbe
