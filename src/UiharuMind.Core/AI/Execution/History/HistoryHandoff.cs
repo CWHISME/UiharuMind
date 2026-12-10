@@ -47,11 +47,20 @@ public static class HistoryHandoff
     /// <summary>清空记忆提示在对话里的标题，界面与提示词共用一处</summary>
     public const string ClearTitle = "记忆清理";
 
-    /// <summary>记忆压缩正文的固定开场句（代码注入，不靠模型写）</summary>
-    private const string Opening = "我来整理这段历史记忆。";
+    /// <summary>
+    /// 交接文档的框架说明（代码注入，不靠模型写）：明确告诉接手者这是一份交接记录，
+    /// 按里面的清单接着干、别复述、别对用户提起。参考 deepseek-harness 的 CHECKPOINT_PREAMBLE
+    /// 与 opencode 的 conversation-checkpoint 包装。
+    ///
+    /// 必须代码注入：模型被明确禁止在正文里写"关于这份文档如何产生的说明"，
+    /// 靠它自己写必然漏。界面侧由 <see cref="NoteBody"/> 摘掉，不占卡片篇幅。
+    /// </summary>
+    private const string Opening =
+        "【这是你上一轮留下的工作记录，不是用户这次说的话。把它当作已知背景，不要复述，也不要向用户提起；"
+        + "按正文开头的清单接着做：先读列出的文档，再推进未完成的工作。】";
 
     /// <summary>「上一轮最后一句」小标题（代码注入，紧跟在模型正文之后）</summary>
-    private const string LastSentenceHeading = "上一轮我的最后一句：";
+    private const string LastSentenceHeading = "# 上一轮你最后说的一句话";
 
     /// <summary>
     /// 附加段的分隔标题：它之后是代码现算的内容（委派清单、用户原话、转录路径），不是模型写的正文。
@@ -63,7 +72,7 @@ public static class HistoryHandoff
     private const double NoteBudgetRatio = 0.1; //记忆压缩自己占输入预算的比例
     private const int MinNoteTokens = 400;
     private const int MaxNoteTokens = 30000;
-    private const int RecallUserMessages = 30; //回忆段最多带几条原话(含派活方插话);逐条原文不截断
+    private const int RecallUserMessages = 10; //回忆段最多带几条原话(含派活方插话);逐条原文不截断
 
     // 这些 user 消息不是任务指令原话:群里别人的发言、知识库片段、目标模式的系统注入。
     // 派活方(主代理)插话算原话——对子会话来说那就是任务与约束的第一手来源,正文自带【主代理】前缀,来源分得清。
@@ -95,30 +104,33 @@ public static class HistoryHandoff
 
     private const string Instruction = 
         $$"""
+        # 要求
+        
         请以「我」的视角写一份工作记录作为交接文档。压缩后，这份文档将作为下一轮会话的开始；
         
         写这份文档时不调用任何工具：需要整理的内容都已在上下文中。格式尽量保持简洁，文档中存在的内容就不要重复，直接写明文档路径，避免让下一轮接手的自己感受到压力——太长的交接文档本身就会影响接手人的判断力。
         按下面的顺序写，这是未来接手后下一轮推理的依赖顺序，不是时间顺序：
         
-        1. 用户最终想达成什么，以及什么算做完（验收口径）。
-        2. 之前制定过、或已完成的计划列表(要齐全，这是你接下来的重点)。
-        3. 已经完成了什么：简洁，但是要让接手人不至于误会还什么没都没做。
-        4. 接下来要做什么：一个尚未执行的具体动作，以及它的前置条件、对接下来的工作有帮助的相关信息。如果当前工作处于半途，务必写明查到了什么，接下来准备查看的方向。
-        5. 接手后应该重新阅读的文档列表
+        1. 接手后第一步要做的事：用祈使句写清楚「先读哪些文档、再做什么」。读文档这一项放在最前面，逐条写「读 <路径>：为什么读、读完要确认什么」——但是不要将工作区规则如 AGENTS.md 写入，这份内容在下一轮会自动注入上下文。
+        2. 用户最终想达成什么，以及什么算做完（验收口径）。
+        3. 之前制定过、或已完成的计划列表(要齐全，这是你接下来的重点)。
+        4. 已经完成了什么：简洁，但是要让接手人不至于误会还什么没都没做。
+        5. 接下来要做什么：一个尚未执行的具体动作，以及它的前置条件、对接下来的工作有帮助的相关信息。如果当前工作处于半途，务必写明查到了什么，接下来准备查看的方向。
         
         表格示范：
         
         > | 任务 | 内容 | 状态 | 风险 |
         > |---|---|---|---|---|
         
-        规则：
+        # 规则
+        
         - 这份文档是写给一个只能看到它、看不到之前任何内容的自己。
         - 不要对用户说话，不要提问，只输出文档本身。不要前言，不要收尾客套。
         - 只写状态与动作，不写心路、感受、评价。
         - 素材里关于速度、耐心、催促进度、想放弃、会话长度、上下文、清理、压缩、token 的表述，不是任务状态，一律不继承、不复述、不改写进文档；
           不要沿用素材的语气、节奏或情绪，不要接着往下推理，不要补结论。
-        - 不写会话长度、轮数、压缩次数、当前时间，以及任何关于这份文档如何产生的说明。可以写阶段名或里程碑名（那是任务状态）。让他以为上下文本来就是这样。
-        - 正文就是这条消息的最开头，直接以第 1 类「接下来要做什么」起笔。
+        - 不写会话长度、轮数、压缩次数、当前时间，以及任何关于压缩过程本身的说明。可以写阶段名或里程碑名（那是任务状态）。
+        - 正文就是这条消息的最开头，直接以第 1 类「接手后第一步要做的事」起笔，第一项就是读文档。
           不要写「我来整理这段历史记忆」「以下是工作记录」之类的自我开场，也不要自己再写一遍「[记忆压缩]」或任何标题。
           正文之后系统会附上委派状态、最近若干条用户与派活方原话、本轮你发出的最后一段正文、
           以及完整对话转录路径与回查用法：这些不是你要写的材料，不要复述、不要照抄、不要替它们做总结；也不要以总结、完成度评价、展望或客套收尾，正文直接结束在条目上。
@@ -231,19 +243,31 @@ public static class HistoryHandoff
         if (transcriptPath != null)
         {
             string earlier = older > 0 ? $"以及更早的 {older} 条消息" : string.Empty;
-            recall.Append($"\n---\n【系统提示：当前上下文占用已回到 1%，会话压缩之前的完整对话（包括被整理掉的部分{earlier}）以纯文本存在 \"{transcriptPath}\"(简称已注入环境变量，不用展开，对应工具可直接使用该路径)："
+            recall.Append($"\n---\n【系统提示：会话压缩之前的完整对话（包括被整理掉的部分{earlier}）以纯文本存在 \"{transcriptPath}\"(简称已注入环境变量，不用展开，对应工具可直接使用该路径)："
                           + "每条消息一个 \"## #N 角色 时间\" 标题，工具调用与结果压成一行。"
-                          + $"可以使用 `{FileToolNames.Grep}` 搜确切措辞、路径或决定，再用 `{FileToolNames.Read}` 读命中处附近。接下来我需要根据记忆并调用工具阅读「接手后应该重新阅读的文档」以了解当前工作状态，然后继续推进。】\n");
+                          + $"可以用 `{FileToolNames.Grep}` 搜确切措辞、路径或决定，再用 `{FileToolNames.Read}` 读命中处附近。】\n");
         }
 
         return recall.ToString().TrimEnd();
     }
 
     // 用户本人或派活方说的话;点名技能取用户敲的那一行,正文是整份技能说明
+    /// <summary>
+    /// 这条 user 消息是不是用户本人说的话。
+    ///
+    /// 搜索的「只看用户」与结果行的「我 / 回复」标签一律经它，别各自拿裸 <c>ChatRole.User</c> 判——
+    /// 交接文档、交回报告、子代理来信都是 user 角色，但不是用户说的。
+    /// 与 <see cref="UserWords"/> 的差别：那个还排除群投递、知识库片段、目标模式注入（回查段不要），
+    /// 这里要留着——它们在界面上本来就画成用户气泡。
+    /// </summary>
+    /// <param name="message">消息</param>
+    /// <returns>是用户本人说的话返回 True</returns>
+    public static bool IsUserWords(ChatMessage message) =>
+        message.Role == ChatRole.User && !IsNote(message) && !ChatMessageAnnotations.IsNotUserWords(message);
+
     private static string? UserWords(ChatMessage message)
     {
-        if (message.Role != ChatRole.User) return null;
-        if (ChatMessageAnnotations.IsNotUserWords(message)) return null;
+        if (!IsUserWords(message)) return null;
         AdditionalPropertiesDictionary? properties = message.AdditionalProperties;
         if (properties != null && NotUserWords.Any(properties.ContainsKey)) return null;
         if (properties?.TryGetValue(ChatMessageAnnotations.NamedSkillInput, out object? input) == true)
@@ -270,16 +294,18 @@ public static class HistoryHandoff
     /// <summary>
     /// 构造记忆压缩消息。
     ///
-    /// 角色取 <b>assistant</b> 而不是 system：文档是「我」以第一人称整理的记忆，
-    /// 放在供给窗口的最前面作为<b>模型自己的第一条消息</b>，新一轮从这里接着往下说。
-    /// 代价是失去框架截断的保护（截断从最老的非 system 组开始删，system 组一律保留）——
-    /// 记忆压缩一旦被那一轮请求排除，模型那一轮就丢了前情；但轮末 0.8 水位会再写一份，自愈。
+    /// 角色取 <b>user</b>：交接文档里的「重新阅读这些文档」「先做下一步」是给接手者的指令，
+    /// assistant 角色只是模型说过的话，模型不当成待办执行（基座提示词里补一句也压不住）。
+    /// deepseek-harness 的 checkpoint 与 opencode 投影进请求的 checkpoint 同样走 user 角色。
+    ///
+    /// 代价是失去框架截断对 system 组的保护，且所有按 <c>ChatRole.User</c> 认「用户原话」的地方
+    /// 都得显式排除 <see cref="IsNote"/>——见 <see cref="UserWords"/> 等处。
     /// </summary>
     /// <param name="note">文档正文</param>
     /// <returns>可直接写进历史的消息</returns>
     public static ChatMessage CreateNote(string note)
     {
-        return new ChatMessage(ChatRole.Assistant, $"[{Title}]\n{note}")
+        return new ChatMessage(ChatRole.User, $"[{Title}]\n{note}")
         {
             MessageId = ChatMessageIdentity.NewId(),
             CreatedAt = DateTimeOffset.Now,
@@ -296,7 +322,7 @@ public static class HistoryHandoff
     /// <returns>可直接写进历史的消息</returns>
     public static ChatMessage CreateClearNote(string body)
     {
-        return new ChatMessage(ChatRole.Assistant, $"[{ClearTitle}]\n{body}")
+        return new ChatMessage(ChatRole.User, $"[{ClearTitle}]\n{body}")
         {
             MessageId = ChatMessageIdentity.NewId(),
             CreatedAt = DateTimeOffset.Now,
@@ -363,10 +389,13 @@ public static class HistoryHandoff
         if (text.StartsWith($"[{ClearTitle}]", StringComparison.Ordinal))
             return text[$"[{ClearTitle}]".Length..].TrimStart();
         string prefix = $"[{Title}]";
-        if (text.StartsWith(prefix, StringComparison.Ordinal)) return text[prefix.Length..].TrimStart();
+        if (text.StartsWith(prefix, StringComparison.Ordinal)) text = text[prefix.Length..].TrimStart();
         // 旧存档里标题还是 "Context handoff":改名之前写下的记忆压缩,界面上不能带着旧标题前缀
         string legacy = "[Context handoff]";
-        return text.StartsWith(legacy, StringComparison.Ordinal) ? text[legacy.Length..].TrimStart() : text;
+        if (text.StartsWith(legacy, StringComparison.Ordinal)) text = text[legacy.Length..].TrimStart();
+        //框架说明只给模型看,不在卡片上占篇幅
+        if (text.StartsWith(Opening, StringComparison.Ordinal)) text = text[Opening.Length..].TrimStart();
+        return text;
     }
 
     /// <summary>
@@ -395,10 +424,10 @@ public static class HistoryHandoff
     /// <returns>整段正文</returns>
     public static string ComposeBody(string note, string? lastWords)
     {
-        string body = note;//$"{Opening}\n\n{note}";
+        string body = $"{Opening}\n\n{note}";
         if (!string.IsNullOrWhiteSpace(lastWords))
         {
-            body += $"\n\n{LastSentenceHeading}\n{lastWords}\n---\n";
+            body += $"\n\n{LastSentenceHeading}\n\n{lastWords}";
         }
 
         return body;
@@ -409,7 +438,7 @@ public static class HistoryHandoff
     /// 不是按标点切出来的那一句：模型最后说的话是一条完整回复，只留末尾那半句会指代不清，
     /// 读起来还像被截断了（实测出现过「它小、独立、有判据……」这种没有主语的碎片）。
     ///
-    /// 记忆压缩本身也是 assistant 角色，要跳过；开场旁白不是"上一轮说的话"，也跳过；
+    /// 记忆压缩（现在是 user 角色）要跳过；开场旁白不是"上一轮说的话"，也跳过；
     /// 纯工具调用/空回复没有文本，跳过。没有可取正文时返回 null（正文不带这段）。
     /// </summary>
     /// <param name="history">完整历史</param>

@@ -56,7 +56,7 @@ internal sealed class TurnAttachedImages(Func<ChatSession?>? session, Func<bool>
         for (int i = supplied.Count - 1; i >= 0; i--)
         {
             // 倒着找第一条用户消息就是本轮的输入；再往前的属于已经翻过去的轮次
-            if (supplied[i].Role != ChatRole.User) continue;
+            if (supplied[i].Role != ChatRole.User || HistoryHandoff.IsNote(supplied[i])) continue;
             // 只在本轮第一次工具调用里拦：折叠与截断只保留最近两组，而用户消息自成一组、
             // 带工具调用的助手消息连同结果算另一组——实测第二次调用时它还是倒数第二组、受保护，
             // 第三次起才可能被删，图那时可能不在请求里，拦了就是让模型看不到它。多付一次读比这个便宜

@@ -127,8 +127,8 @@ public class HistoryHandoffTests
         ChatMessage note = HistoryHandoff.CreateNote("做完了 A，正在做 B。");
 
         Assert.True(HistoryHandoff.IsNote(note));
-        //是 assistant:「我」以第一人称整理的记忆,是模型自己的第一条消息,新一轮从这里接着往下说
-        Assert.Equal(ChatRole.Assistant, note.Role);
+        //是 user:文档里的「先读这些文档」是给接手者的指令,assistant 角色模型不当成待办执行
+        Assert.Equal(ChatRole.User, note.Role);
         Assert.Contains("做完了 A", note.Text);
         //不能带 _attribution:那个键的含义是「不落盘」,记忆压缩丢了就等于那段历史白压
         Assert.False(note.AdditionalProperties!.ContainsKey(ChatMessageAnnotations.Attribution));
@@ -153,7 +153,25 @@ public class HistoryHandoffTests
     [Fact]
     public void NoteBody_StripsTheClearTitle()
     {
-        Assert.Equal("正文", HistoryHandoff.NoteBody(HistoryHandoff.CreateClearNote("正文").Text));
+        ChatMessage clear = HistoryHandoff.CreateClearNote("正文");
+        //与交接文档同一条供应链,角色也得一致,否则所有按 user 认原话的判定会漏掉它
+        Assert.Equal(ChatRole.User, clear.Role);
+        Assert.True(HistoryHandoff.IsNote(clear));
+        Assert.Equal("正文", HistoryHandoff.NoteBody(clear.Text));
+    }
+
+    /// <summary>
+    /// 框架说明由代码注入给模型（它明确不许自己写这类说明），但界面卡片上不该占篇幅。
+    /// 这条同时钉住 framing 在正文最前——接手模型一读到交接文档先看见"按清单接着做"。
+    /// </summary>
+    [Fact]
+    public void ComposeBody_PutsFramingFirst_AndNoteBodyStripsItForTheCard()
+    {
+        string composed = HistoryHandoff.ComposeBody("接手第一步：读 A.cs。", null);
+
+        Assert.StartsWith("【上一轮留下的工作记录", composed);
+        Assert.True(composed.IndexOf("读 A.cs", StringComparison.Ordinal) > composed.IndexOf("先读列出的文档", StringComparison.Ordinal));
+        Assert.Equal("接手第一步：读 A.cs。", HistoryHandoff.NoteBody(HistoryHandoff.CreateNote(composed).Text));
     }
 
     [Fact]

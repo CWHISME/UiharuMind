@@ -10,6 +10,7 @@
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using UiharuMind.Core.AI.Chat;
+using UiharuMind.Core.AI.Execution.History;
 using UiharuMind.Core.AI.Memory;
 using UiharuMind.Core.Core.SimpleLog;
 
@@ -158,6 +159,8 @@ internal sealed class MemoryContextProvider : AIContextProvider
         for (int index = messages.Count - 1; index >= 0 && recent.Count < QueryTurnCount; index--)
         {
             if (messages[index].Role != ChatRole.User) continue;
+            //交接文档是 user 角色,但它是工作记录不是提问,拼进检索 query 会把向量拉偏
+            if (HistoryHandoff.IsNote(messages[index])) continue;
 
             string text = messages[index].Text.Trim();
             if (text.Length == 0) continue;

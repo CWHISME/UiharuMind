@@ -23,6 +23,7 @@ public class HistoryHandoffRecallTests
             Annotated("后台任务的构建日志末尾", ChatMessageAnnotations.BackgroundTaskReport),
             Annotated("目标模式的系统注入", ChatMessageAnnotations.GoalModeInjection),
             new(ChatRole.Assistant, "好的"),
+            HistoryHandoff.CreateNote("上一份交接文档"), //user 角色,但不是用户说的话
             new(ChatRole.User, "继续"),
         ];
 
@@ -30,11 +31,12 @@ public class HistoryHandoffRecallTests
 
         Assert.Contains("- #1: 别动 vendor 目录", recall);
         Assert.Contains("- #3: 派活方插的话", recall); //主代理交代的也算原话,压缩后不能忘
-        Assert.Contains("- #8: 继续", recall);
+        Assert.Contains("- #9: 继续", recall);
         Assert.DoesNotContain("报告", recall);
         Assert.DoesNotContain("构建日志", recall);
         Assert.DoesNotContain("群里", recall);
         Assert.DoesNotContain("系统注入", recall);
+        Assert.DoesNotContain("交接文档", recall); //滚雪球:上一份不能抄进下一份
     }
 
     /// <summary>子会话里主代理插话是派活方交代的任务，压缩后必须原样留着</summary>

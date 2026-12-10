@@ -10,6 +10,7 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
+using UiharuMind.Core.AI.Execution.History;
 using UiharuMind.Core.Core.SimpleLog;
 
 namespace UiharuMind.Core.AI.Chat.Search;
@@ -116,7 +117,7 @@ public static class SessionContentSearch
             if (SessionSearch.FindIn(message, index, keyword, options) is not { } hit) continue;
 
             count++;
-            latest.Enqueue(new SessionContentHit(index, hit.Kind, message.Role == ChatRole.User, hit.Snippet));
+            latest.Enqueue(new SessionContentHit(index, hit.Kind, HistoryHandoff.IsUserWords(message), hit.Snippet));
             if (latest.Count > latestPerSession) latest.Dequeue();
         }
 

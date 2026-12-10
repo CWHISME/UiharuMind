@@ -9,6 +9,7 @@
 
 using Microsoft.Extensions.AI;
 using UiharuMind.Core.AI.Chat.Search;
+using UiharuMind.Core.AI.Execution.History;
 using UiharuMind.Generated;
 using UiharuMind.Shared.Services;
 
@@ -22,7 +23,7 @@ public sealed class ConversationSearchHitRow
     public ConversationSearchHitRow(SessionSearchHit hit)
     {
         Hit = hit;
-        Label = LabelOf(hit.Kind, hit.Message.Role == ChatRole.User);
+        Label = LabelOf(hit.Kind, HistoryHandoff.IsUserWords(hit.Message));
     }
 
     /// <summary>命中</summary>

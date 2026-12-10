@@ -154,6 +154,30 @@ public class SessionSearchTests
         Assert.Empty(SessionSearch.Find([new ChatMessage(ChatRole.User, "缓存")], null, cancellationToken: TestContext.Current.CancellationToken));
     }
 
+    /// <summary>交接文档、交回报告、子代理来信都是 user 角色，但「只看用户」是翻自己发过的话</summary>
+    [Fact]
+    public void Find_OnlyUser_SkipsUserRoleMessagesThatAreNotUsersWords()
+    {
+        ChatMessage report = new(ChatRole.User, "缓存：子代理交回的报告")
+        {
+            AdditionalProperties = new AdditionalPropertiesDictionary { [ChatMessageAnnotations.SubAgentReport] = "sub-1" },
+        };
+        ChatMessage letter = new(ChatRole.User, "缓存：子代理中途来信");
+        ChatMessageAnnotations.MarkSubAgentMessage(letter, "sub-1");
+        List<ChatMessage> history = [
+            HistoryHandoff.CreateNote("缓存：上一份交接文档"),
+            report,
+            letter,
+            new(ChatRole.User, "我问过缓存"),
+        ];
+
+        SessionSearchOptions options = new(OnlyUser: true);
+        Assert.Equal([3], SessionSearch.Find(history, "缓存", options, TestContext.Current.CancellationToken)
+            .Select(x => x.MessageIndex));
+        Assert.Equal([3], SessionSearch.Find(history, null, options, TestContext.Current.CancellationToken)
+            .Select(x => x.MessageIndex));
+    }
+
     [Fact]
     public void Find_OnlyUser_SkipsInjectedUserMessages()
     {

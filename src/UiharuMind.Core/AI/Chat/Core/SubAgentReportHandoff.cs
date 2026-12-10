@@ -9,6 +9,7 @@
 
 using Microsoft.Extensions.AI;
 using UiharuMind.Core.AI.Character;
+using UiharuMind.Core.AI.Execution.History;
 using UiharuMind.Core.AI.Execution.Tools;
 
 namespace UiharuMind.Core.AI.Chat;
@@ -312,6 +313,8 @@ public static class SubAgentReportHandoff
         {
             ChatMessage message = history[i];
             if (message.Role != ChatRole.User || string.IsNullOrWhiteSpace(message.Text)) continue;
+            //交接文档是 user 角色,但它是模型写的工作记录,不是派活者交代的那句
+            if (HistoryHandoff.IsNote(message)) continue;
             if (ChatMessageAnnotations.IsParentInterjection(message)) continue;
             return message;
         }

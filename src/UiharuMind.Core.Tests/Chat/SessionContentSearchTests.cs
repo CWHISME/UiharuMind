@@ -1,6 +1,7 @@
 using Microsoft.Extensions.AI;
 using UiharuMind.Core.AI.Chat;
 using UiharuMind.Core.AI.Chat.Search;
+using UiharuMind.Core.AI.Execution.History;
 
 namespace UiharuMind.Core.Tests.Chat;
 
@@ -98,6 +99,18 @@ public class SessionContentSearchTests
         Assert.Equal(6, match.HitCount);
         Assert.Equal([5, 4, 3], match.Latest.Select(x => x.MessageIndex));
         Assert.All(match.Latest, x => Assert.True(x.IsUser));
+    }
+
+    /// <summary>交接文档是 user 角色,但结果行的「我 / 回复」标签不能算它说的</summary>
+    [Fact]
+    public void Scan_HandoffNote_IsNotLabelledAsUser()
+    {
+        File("a", HistoryHandoff.CreateNote("缓存：上一份交接文档"), new ChatMessage(ChatRole.User, "缓存：我问的"));
+
+        SessionContentMatch match = Assert.Single(Scan("缓存", "a"));
+
+        Assert.True(match.Latest[0].IsUser); //最近的在前
+        Assert.False(match.Latest[1].IsUser); //交接文档更早,但同样不标成"我"
     }
 
     /// <summary>损坏行照数行序（装载时会跳过它，所以点进去要在会话内重搜，不直接信下标）</summary>

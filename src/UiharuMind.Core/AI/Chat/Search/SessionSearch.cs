@@ -72,7 +72,7 @@ public static class SessionSearch
             if (keyword == null)
             {
                 // 用户消息只有正文，与 Extract 的 User 分支同一口径（点名调用显示用户敲的那行）；没有正文的没摘要可列，跳过
-                if (options.OnlyUser && history[i].Role == ChatRole.User &&
+                if (options.OnlyUser && HistoryHandoff.IsUserWords(history[i]) &&
                     !ChatMessageDisplay.IsFrameworkInjected(history[i]) &&
                     ChatMessageDisplay.TextOf(history[i]) is { Length: > 0 } body)
                     hits.Add(new SessionSearchHit(i, history[i], ESearchHitKind.Text, SnippetOf(body, 0, 0)));
@@ -98,7 +98,7 @@ public static class SessionSearch
     private static (ESearchHitKind Kind, string Snippet)? Match(ChatMessage message, string keyword,
         SessionSearchOptions options)
     {
-        if (options.OnlyUser && message.Role != ChatRole.User) return null; //只看用户:助手/系统/工具整条不要
+        if (options.OnlyUser && !HistoryHandoff.IsUserWords(message)) return null;
         if (ChatMessageDisplay.IsFrameworkInjected(message)) return null; //与界面同一口径:不画的不搜
 
         MessageText text = Extract(message, options);
@@ -132,7 +132,7 @@ public static class SessionSearch
             return new MessageText(message.Text, null, null);
 
         if (message.Role == ChatRole.User) return new MessageText(ChatMessageDisplay.TextOf(message), null, null);
-        // 交接文档的角色也是 system(见 HistoryHandoff.CreateNote),所以排在认完卡片之后
+        // 交接文档的角色是 user(见 HistoryHandoff.CreateNote),所以排在认完卡片之后
         if (message.Role == ChatRole.System) return default;
 
         StringBuilder body = new();
