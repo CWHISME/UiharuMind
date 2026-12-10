@@ -142,6 +142,26 @@ public class ConversationItemWindowTrimmerTests
         Assert.Equal(startBefore, fixture.Window.Start);
     }
 
+    /// <summary>
+    /// 历史被冷卸载后换实例重读：条目手里的来源已经不是历史里那一个，但 MessageId 还在。
+    /// 按引用匹配的年代这里会认丢锚点、一条不裁——窗口起点停在旧位，对账再把整段历史当窗口重放。
+    /// </summary>
+    [Fact]
+    public void AnchorSurvivesHistoryReload_ByStableMessageId()
+    {
+        Fixture fixture = new Fixture().WithAlternatingTurns(40);
+
+        List<ChatMessage> reloaded = fixture.History
+            .Select(m => new ChatMessage(m.Role, m.Text) { MessageId = m.MessageId })
+            .ToList();
+        fixture.History.Clear();
+        fixture.History.AddRange(reloaded);
+
+        Assert.True(fixture.NewTrimmer(10).TrimIfNeeded());
+        Assert.Equal(10, fixture.Items.Count);
+        Assert.Equal(30, fixture.Window.Start);
+    }
+
     [Fact]
     public void OverTheCap_TrimsToTheUserAnchorAndMovesTheWindowStart()
     {

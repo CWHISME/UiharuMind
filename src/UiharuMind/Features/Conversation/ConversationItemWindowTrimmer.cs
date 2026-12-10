@@ -261,14 +261,16 @@ public sealed class ConversationItemWindowTrimmer
     }
 
     /// <summary>
-    /// 按引用在历史里定位消息。<b>刻意不用 Equals</b>：<see cref="ChatMessage"/> 没有值语义，
-    /// 而条目持有的正是历史里那一个实例，引用比较既准确又不受内容改写影响。
+    /// 按<b>稳定标识</b>在历史里定位消息，不用引用：历史会被冷卸载后换实例重读（ADR 0104），
+    /// 条目手里那个来源已经不是历史里这一个，引用比较会把锚点判丢——裁不动，窗口起点也跟着不更新，
+    /// 于是对账把整段历史当成「用户翻出的窗口」重放。MessageId 跨实例稳定，正是为这个场景准备的。
     /// </summary>
     private static int IndexOfSame(IReadOnlyList<ChatMessage> history, ChatMessage target)
     {
+        string id = ChatMessageIdentity.Ensure(target);
         for (int i = 0; i < history.Count; i++)
         {
-            if (ReferenceEquals(history[i], target)) return i;
+            if (ChatMessageIdentity.Ensure(history[i]) == id) return i;
         }
 
         return -1;

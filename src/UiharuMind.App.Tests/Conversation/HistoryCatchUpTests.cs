@@ -1,3 +1,4 @@
+using System;
 using System.Collections.ObjectModel;
 using Microsoft.Extensions.AI;
 using UiharuMind.App.Tests.TestDoubles;
@@ -168,8 +169,9 @@ public class HistoryCatchUpTests
         // 界面上只有第一条
         items.Add(renderer.Build(session.History, 0, 1, liveTail: true)[0]);
 
-        ReconcileHost host = new(session, renderer) { IsSessionIdle = false };
-        ConversationHistoryReconciler reconciler = new(sink, new HistoryWindow(), host);
+        HistoryWindow window = new();
+        ReconcileHost host = new(session, renderer, sink, window) { IsSessionIdle = false };
+        ConversationHistoryReconciler reconciler = new(sink, window, host);
 
         reconciler.CatchUpTail("test");
 
@@ -207,8 +209,9 @@ public class HistoryCatchUpTests
         bubble.SetIdentity(ConversationItemIdentity.Temporary(segmentKey, EConversationItemKind.Text));
         sink.Add(bubble);
 
-        ReconcileHost host = new(session, renderer, actions) { IsSessionIdle = false };
-        ConversationHistoryReconciler reconciler = new(sink, new HistoryWindow(), host);
+        HistoryWindow window = new();
+        ReconcileHost host = new(session, renderer, sink, window, actions) { IsSessionIdle = false };
+        ConversationHistoryReconciler reconciler = new(sink, window, host);
 
         reconciler.CatchUpTail("stream not paired");
 
@@ -237,8 +240,9 @@ public class HistoryCatchUpTests
         Assert.True(bubble.Identity!.Value.IsFormal);
         sink.Add(bubble);
 
-        ReconcileHost host = new(session, renderer, actions) { IsSessionIdle = false };
-        ConversationHistoryReconciler reconciler = new(sink, new HistoryWindow(), host);
+        HistoryWindow window = new();
+        ReconcileHost host = new(session, renderer, sink, window, actions) { IsSessionIdle = false };
+        ConversationHistoryReconciler reconciler = new(sink, window, host);
 
         reconciler.CatchUpTail("pairing failed");
 
@@ -267,8 +271,9 @@ public class HistoryCatchUpTests
         TextConversationItem bubble = new(true, false) { Message = "对不上的正文", SourceMessage = sent };
         sink.Add(bubble);
 
-        ReconcileHost host = new(session, renderer, actions) { IsSessionIdle = true };
-        ConversationHistoryReconciler reconciler = new(sink, new HistoryWindow(), host);
+        HistoryWindow window = new();
+        ReconcileHost host = new(session, renderer, sink, window, actions) { IsSessionIdle = true };
+        ConversationHistoryReconciler reconciler = new(sink, window, host);
 
         reconciler.Reconcile("pairing failed at idle");
 
@@ -276,6 +281,63 @@ public class HistoryCatchUpTests
         Assert.NotSame(bubble, rebuilt);
         Assert.Same(landed, rebuilt.SourceMessage);
         Assert.True(rebuilt.Identity!.Value.IsFormal);
+    }
+
+    /// <summary>
+    /// 界面条目全是临时身份（配对还没认出来）时 rendered 集合为空，FindMissingTailStart 会一路
+    /// 扫到历史开头，缺口看着像「整段没画」。轮内不能拿这个当分歧去重放：转录器还攥着流式条目，
+    /// 有界重放的 DiscardAll 会把正在写的气泡摘掉，定格重放还会误收工具卡、误判审批。
+    /// 这一拍让给轮末，条目原样不动。
+    /// </summary>
+    [Fact]
+    public void CatchUpTail_HugeGap_DefersToIdleReconcile()
+    {
+        (ObservableCollection<ConversationItemBase> items, ConversationHistoryRenderer renderer,
+            ConversationItemSink sink) = Fixture();
+        ChatSession session = new() { SessionId = "huge-gap" };
+        for (int i = 0; i < 100; i++) session.History.Add(new ChatMessage(ChatRole.Assistant, $"m{i}"));
+
+        // 界面上只有一个临时身份的半成品，没有任何正式身份可认
+        ThinkingItem pending = new();
+        pending.SetIdentity(ConversationItemIdentity.Temporary("seg", EConversationItemKind.Thinking));
+        sink.Add(pending);
+
+        HistoryWindow window = new();
+        ReconcileHost host = new(session, renderer, sink, window) { IsSessionIdle = false };
+        ConversationHistoryReconciler reconciler = new(sink, window, host);
+
+        reconciler.CatchUpTail("pairing not settled");
+
+        Assert.False(host.UsedBoundedReplay, "轮内不能重放：DiscardAll 会摘掉转录器正在写的气泡");
+        Assert.False(host.BuiltLiveTail, "缺了 100 条也不该全量 append");
+        Assert.Same(pending, Assert.Single(items)); //半成品原样留着，没被摘掉
+    }
+
+    /// <summary>
+    /// 同一个大缺口到了轮末（没人跑）就该转有界重放：既不把整段历史一次性实体化，
+    /// 也不让轮内那拍留下的临时条目继续挂在界面上。
+    /// </summary>
+    [Fact]
+    public void Reconcile_HugeGap_UsesBoundedReplay()
+    {
+        (ObservableCollection<ConversationItemBase> items, ConversationHistoryRenderer renderer,
+            ConversationItemSink sink) = Fixture();
+        ChatSession session = new() { SessionId = "huge-gap-idle" };
+        for (int i = 0; i < 100; i++) session.History.Add(new ChatMessage(ChatRole.Assistant, $"m{i}"));
+
+        ThinkingItem pending = new();
+        pending.SetIdentity(ConversationItemIdentity.Temporary("seg", EConversationItemKind.Thinking));
+        sink.Add(pending);
+
+        HistoryWindow window = new();
+        ReconcileHost host = new(session, renderer, sink, window) { IsSessionIdle = true };
+        ConversationHistoryReconciler reconciler = new(sink, window, host);
+
+        reconciler.Reconcile("turn ended");
+
+        Assert.True(host.UsedBoundedReplay, "轮末该转有界重放，不该全量 append");
+        Assert.True(items.Count <= HistoryWindow.DefaultSize, $"重放只画一个窗口，实际 {items.Count} 条");
+        Assert.All(items, item => Assert.NotSame(pending, item)); //临时条目被定格重放销掉
     }
 
     /// <summary>
@@ -293,7 +355,7 @@ public class HistoryCatchUpTests
         Assert.NotEmpty(items);
 
         HistoryWindow window = new();
-        ReconcileHost host = new(new ChatSession(), renderer) { IsSessionIdle = true };
+        ReconcileHost host = new(new ChatSession(), renderer, sink, window) { IsSessionIdle = true };
         ConversationHistoryReconciler reconciler = new(sink, window, host);
 
         reconciler.Reconcile("history really empty");
@@ -323,9 +385,13 @@ public class HistoryCatchUpTests
 
     /// <summary>对账的宿主机位替身：只给对账要用的那几个窄依赖</summary>
     private sealed class ReconcileHost(ChatSession session, ConversationHistoryRenderer renderer,
-        ConversationItemActions? actions = null)
+        ConversationItemSink sink, HistoryWindow window, ConversationItemActions? actions = null)
         : IConversationReconcileHost
     {
+        private readonly ConversationItemSink _sink = sink;
+
+        /// <summary>与 Reconciler 共用同一个窗口：重放保住的起点就是它，替身不能另算一份</summary>
+        public HistoryWindow Window { get; } = window;
         public bool IsSessionIdle { get; init; }
         public bool IsSessionLoading => false;
         public ChatSession? CurrentSession => session;
@@ -333,8 +399,27 @@ public class HistoryCatchUpTests
         /// <summary>补画走的是不是直播口径（轮内必须走这条，否则刚补的卡会被标成没有结果）</summary>
         public bool BuiltLiveTail { get; private set; }
 
-        public void NotifyWindowChanged()
+        /// <summary>缺得太多时应当转有界重放，而不是全量 append</summary>
+        public bool UsedBoundedReplay { get; private set; }
+
+        /// <summary>替身的有界重放：与真实 Pager 同口径——一个窗口、画完不清空历史来源</summary>
+        public void ReplayBounded(IReadOnlyList<ChatMessage> history)
         {
+            UsedBoundedReplay = true;
+            _sink.DiscardAll();
+            if (history.Count == 0)
+            {
+                Window.Clear();
+                return;
+            }
+            int from = Window.Start >= history.Count
+                ? Math.Max(0, history.Count - Window.Size)
+                : Math.Max(0, Window.Start);
+            int to = Math.Min(history.Count, from + Window.Size);
+            foreach (ConversationItemBase item in renderer.Build(history, from, to))
+            {
+                _ = _sink.Add(item);
+            }
         }
 
         public List<ConversationItemBase> BuildItems(IReadOnlyList<ChatMessage> history, int from, int to) =>

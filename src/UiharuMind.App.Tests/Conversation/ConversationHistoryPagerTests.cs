@@ -71,6 +71,41 @@ public class ConversationHistoryPagerTests
         Assert.False(fixture.Pager.HasLoadedEarlier);
     }
 
+    /// <summary>
+    /// 对账重放不能把整段历史一次性实体化。窗口起点被推到历史开头、历史又涨到几千条时，
+    /// 旧实现从起点画到末尾——非虚拟化列表当场几千条目，UI 冻结、内存暴涨。
+    /// 现在只画一个窗口，起点仍保住（用户翻到哪就从哪重画），画完按预算收口。
+    /// </summary>
+    [Fact]
+    public void ReplayBounded_WithAncientWindowStart_DrawsOnlyOneWindow()
+    {
+        Fixture fixture = new(4000, maxItems: 25);
+        fixture.Pager.Replay(fixture.History, liveTail: false);
+        fixture.Pager.Window.SetStart(1); //模拟冷卸载后锚点失配留下的旧起点
+
+        fixture.Pager.ReplayBounded(fixture.History);
+
+        Assert.Equal(1, fixture.Pager.Window.Start); //起点没被重置到首屏；全量画再裁会把它推到末尾
+        Assert.Same(fixture.History[1], fixture.Items[0].SourceMessage); //从保住的那一段开始画
+    }
+
+    /// <summary>
+    /// 画完必须当场收口。上限小于一个窗口时，若漏掉 ReplayBounded 末尾那次 TrimToBudget，
+    /// 一个窗口的条目就会整个留在界面上（对账发生在轮末，后面没有消息边界会替我们裁）。
+    /// </summary>
+    [Fact]
+    public void ReplayBounded_OverBudget_TrimsImmediately()
+    {
+        Fixture fixture = new(4000, maxItems: 5);
+        fixture.Pager.Replay(fixture.History, liveTail: false);
+        fixture.Pager.Window.SetStart(3000);
+
+        fixture.Pager.ReplayBounded(fixture.History);
+
+        Assert.True(fixture.Items.Count < HistoryWindow.DefaultSize,
+            $"一个窗口画完就该收到上限以内，实际仍为 {fixture.Items.Count} 条（收口没发生）");
+    }
+
     /// <summary>搜索跳转往前续：一次一批，目标进窗就停，不把整段历史一口气画出来</summary>
     [Fact]
     public void LoadEarlierToward_StopsOnceTheTargetIsInTheWindow()

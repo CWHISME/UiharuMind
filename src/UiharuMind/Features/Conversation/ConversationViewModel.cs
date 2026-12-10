@@ -2251,7 +2251,8 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
     ChatSession? IConversationReconcileHost.CurrentSession => CurrentSession;
 
     /// <inheritdoc />
-    void IConversationReconcileHost.NotifyWindowChanged() => _pager.NotifyWindowChanged();
+    void IConversationReconcileHost.ReplayBounded(IReadOnlyList<ChatMessage> history) =>
+        _pager.ReplayBounded(history);
 
     /// <inheritdoc />
     List<ConversationItemBase> IConversationReconcileHost.BuildItems(IReadOnlyList<ChatMessage> history,

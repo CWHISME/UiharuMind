@@ -105,6 +105,38 @@ public sealed partial class ConversationHistoryPager : ObservableObject
     }
 
     /// <summary>
+    /// 对账判定分歧后的重放：保住用户翻出的起点，但只画一个窗口，画完立即按预算收口。
+    ///
+    /// <para>
+    /// 与 <see cref="Replay"/> 共用窗口口径，差别只在起点不重置。分歧时起点可能停在很旧的条码上
+    /// （历史被冷卸载换过实例），若无上界就会把整段历史一次性实体化。对账发生在轮末，
+    /// 后面没有消息边界会替我们裁，所以收口必须在这里做。
+    /// </para>
+    /// </summary>
+    /// <param name="history">当前完整历史</param>
+    public void ReplayBounded(IReadOnlyList<ChatMessage> history)
+    {
+        int count = history.Count;
+        if (count == 0)
+        {
+            // 历史真的空了（用户删光）时对账走这里。与 Reset 不同：那是不清条目的换会话清场，
+            // 这里必须清屏，否则配对失败的临时条目会留在界面上，等下一次追加挂到幽灵后面
+            _sink.DiscardAll();
+            Reset();
+            return;
+        }
+
+        int from = Window.Start >= count ? Math.Max(0, count - Window.Size) : Math.Max(0, Window.Start);
+        int to = Math.Min(count, from + Window.Size);
+
+        _sink.DiscardAll();
+        Window.SetStart(from);
+        _renderer.Append(history, from, to, liveTail: false);
+        SyncFlags();
+        TrimToBudget();
+    }
+
+    /// <summary>
     /// 向前扩展一窗历史。滚动位置的保持由调用方负责
     /// </summary>
     /// <returns>真的前插了条目返回 true（调用方据此决定要不要补偿视口）</returns>

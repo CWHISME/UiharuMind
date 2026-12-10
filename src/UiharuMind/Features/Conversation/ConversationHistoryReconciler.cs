@@ -35,8 +35,12 @@ public interface IConversationReconcileHost
     /// <summary>当前会话；无会话为 null</summary>
     ChatSession? CurrentSession { get; }
 
-    /// <summary>对账改写了窗口起点，请开窗那边把状态位重新投影出来</summary>
-    void NotifyWindowChanged();
+    /// <summary>
+    /// 重放当前窗口。起点由开窗那边保住、条数受它的上限约束，重放后立即收口——
+    /// 对账只判「该不该重画」，画多少归开窗那边管。
+    /// </summary>
+    /// <param name="history">当前完整历史</param>
+    void ReplayBounded(IReadOnlyList<ChatMessage> history);
 
     /// <summary>回放一段历史。定格重放（<c>liveTail: false</c>）：对账只在没人跑时动手，
     /// 此时尚无结果的调用就该按「历史里没有结果」收口，转圈卡才是谎报</summary>
@@ -195,6 +199,24 @@ public sealed class ConversationHistoryReconciler
     private void AppendTail(ChatSession session, IReadOnlyList<ChatMessage> history, int from, string reason,
         bool liveTail)
     {
+        // 缺得比一个窗口还多，就不是「尾部漏了几条」而是界面与历史整体失配
+        // （条目全是临时身份时 rendered 为空，FindMissingTailStart 会一路扫到 0）。
+        // 这时全量 append 会把几千条历史一次性实体化——转有界重放，走与分歧同一条路。
+        if (history.Count - from > HistoryWindow.DefaultSize * 2)
+        {
+            // 轮内不能重放：转录器还攥着流式条目的引用，有界重放的 DiscardAll 会把正在往上写的气泡摘掉；
+            // 定格重放还会把在跑的工具卡标成「无结果」、把未决审批判拒。与配对失败同一口径——
+            // 这一拍不补，等轮末 Reconcile 走有界重放（那时没人跑，DiscardAll 才是安全的）。
+            if (liveTail) return;
+
+            Log.Warning($"Conversation items diverged from history "
+                        + $"({history.Count - from} trailing message(s) not drawn); bounded replay "
+                        + $"(session={session.SessionId}, {reason}).");
+            _host.ReplayBounded(history);
+            _host.RefreshTokenUsage();
+            return;
+        }
+
         IReadOnlyList<ConversationItemBase> tail = liveTail
             ? _host.BuildLiveTailItems(history, from, history.Count)
             : _host.BuildItems(history, from, history.Count);
@@ -214,20 +236,13 @@ public sealed class ConversationHistoryReconciler
         _host.RefreshTokenUsage();
     }
 
-    /// <summary>全量重放当前窗口。旧条目的位图随条目走，直接 Clear 会泄漏</summary>
+    /// <summary>
+    /// 重放当前窗口。画哪一段、画多少归 <see cref="IConversationReconcileHost.ReplayBounded"/> 管，
+    /// 这里只负责判定该重画并触发。旧条目的位图随条目走，清空由那边走 sink 完成。
+    /// </summary>
     private void ReplayPreservingWindow(IReadOnlyList<ChatMessage> history)
     {
-        _sink.DiscardAll();
-
-        // 保住用户已翻出的窗口：HistoryWindow.Reset 会把起点打回首屏，
-        // 全量重放就把「加载更早」取回来的那几段又弄丢了。历史只增不减时起点原位；
-        // 被压缩或删除变短时钳到末尾。SetStart 顺带清掉首屏欠账——这一段整体重画，
-        // 欠的正是其中一部分，留着反而会在稍后重复前插。
-        int from = Math.Min(_window.Start, history.Count);
-        _window.SetStart(from);
-        _sink.AddRange(_host.BuildItems(history, from, history.Count));
-
-        _host.NotifyWindowChanged();
+        _host.ReplayBounded(history);
         _host.RefreshTokenUsage();
     }
 }
