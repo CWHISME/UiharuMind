@@ -15,7 +15,7 @@ public static class GoalModeWakePolicy
     public static readonly TimeSpan DefaultBackoffStart = TimeSpan.FromSeconds(60);
 
     /// <summary>没进展时退避的封顶</summary>
-    public static readonly TimeSpan DefaultBackoffMax = TimeSpan.FromMinutes(30);
+    public static readonly TimeSpan DefaultBackoffMax = TimeSpan.FromMinutes(15);
 
     /// <summary>
     /// 这条规则锚在墙钟上吗：每天 / 一次性是（那个时刻过去了就再没有），间隔 / 立即 / 空闲不是（锚在「停下」）。
