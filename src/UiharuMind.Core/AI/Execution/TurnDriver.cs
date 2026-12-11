@@ -98,6 +98,13 @@ public sealed partial class TurnDriver : IDisposable
     /// </summary>
     public bool WasCancelled { get; private set; }
 
+    /// <summary>
+    /// 这一轮是否撞上了退化（两道闸：跨服务调用的 <see cref="ToolCallLoopException"/> 与
+    /// 单条流内字符复读的 <see cref="RepetitionLoopException"/>）并由失败路径收尾。
+    /// 子代理据此换一条路继续原任务，而不是把整次委派判死。
+    /// </summary>
+    public bool WasLoopDetected { get; private set; }
+
     /// <summary>本轮是否正在跑</summary>
     public bool IsRunning
     {
@@ -197,6 +204,7 @@ public sealed partial class TurnDriver : IDisposable
 
         IsRunning = true;
         WasCancelled = false;
+        WasLoopDetected = false;
         _activeSession = session;
         // 「这一轮有没有用户参与」的唯一诚实判据就是有没有用户消息——唤醒轮的自激封顶据此清零
         if (userMessage != null) SessionWakeTurn.NoteUserTurn(session.SessionId);
@@ -434,6 +442,13 @@ public sealed partial class TurnDriver : IDisposable
             {
                 failureKind = ETurnNotice.ProviderRejected;
                 Log.Warning($"Agent turn failed: upstream safety check rejected the request. {e.Message}");
+            }
+            else if (e is ToolCallLoopException or RepetitionLoopException)
+            {
+                // 两道退化闸都是可预期的模型空转,不是系统故障。子代理读到这个标记会换路继续,
+                // 主线对话仍按失败收口——两种调用方共用这一个信号,行为差异留给调用方决定
+                WasLoopDetected = true;
+                Log.Warning($"Agent turn failed: degeneration detected ({e.GetType().Name}). {e.Message}");
             }
             else
                 Log.Error($"Agent turn failed: {e}");

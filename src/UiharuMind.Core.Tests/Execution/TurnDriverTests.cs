@@ -318,6 +318,69 @@ public class TurnDriverTests
         Assert.Single(runner.ReceivedRounds);
     }
 
+    /// <summary>
+    /// 跨服务调用的退化循环被认出后要留下信号，供子代理换路继续（主线对话仍按失败收口）。
+    /// 三轮完全相同的「思考 + 调用 + 结果」，callId 各不同——签名刻意不含 callId。
+    /// </summary>
+    [Fact]
+    public async Task ToolLoop_SetsWasLoopDetected_ButNotWasCancelled()
+    {
+        Func<IEnumerable<AIContent>> LoopRound(int index)
+        {
+            FunctionCallContent call = new($"call-{index}", "Shell", null);
+            return Round(
+                ServiceCallStartedContent.Instance,
+                new TextReasoningContent("同样的思考"),
+                call,
+                new FunctionResultContent($"call-{index}", "同样的结果"),
+                new ToolApprovalRequestContent($"approval-{index}", call));
+        }
+
+        StubRunner runner = new(LoopRound(0), LoopRound(1), LoopRound(2), LoopRound(3));
+        TurnDriver driver = new(new FakeSink(), new TurnUsageLedger());
+        int approvals = 0;
+
+        await driver.RunAsync(NewSession(), runner, Prompt(),
+            _ =>
+            {
+                approvals++;
+                return Task.FromResult<IReadOnlyList<ChatMessage>>([Prompt("批准")]);
+            }, externalCancellation: TestContext.Current.CancellationToken);
+
+        Assert.True(driver.WasLoopDetected);
+        Assert.False(driver.WasCancelled);
+        Assert.Equal(3, approvals); //首轮 SCS 结算时思考还是空的,第四发开头才认出;前三发各批一次
+    }
+
+    /// <summary>
+    /// 单条流内字符复读也要置位同一个信号——子代理两道退化闸都走换路，别只接工具循环那道。
+    /// 复读异常由 LazyChatClient 抛出，StubRunner 直接模拟它冒到 TurnDriver 的 catch。
+    /// </summary>
+    [Fact]
+    public async Task RepetitionLoop_SetsWasLoopDetected_ButNotWasCancelled()
+    {
+        StubRunner runner = new(FailingAfterTest("输出陷入复读", new TextReasoningContent("：**")));
+        TurnDriver driver = new(new FakeSink(), new TurnUsageLedger());
+
+        await driver.RunAsync(NewSession(), runner, Prompt(),
+            externalCancellation: TestContext.Current.CancellationToken);
+
+        Assert.True(driver.WasLoopDetected);
+        Assert.False(driver.WasCancelled);
+    }
+
+    /// <summary>一段内容流：吐完给定内容后撞上字符复读（复读异常由请求层抛出）</summary>
+    private static Func<IEnumerable<AIContent>> FailingAfterTest(string message, params AIContent[] before)
+    {
+        return () => FailingAfterTestCore(message, before);
+    }
+
+    private static IEnumerable<AIContent> FailingAfterTestCore(string message, AIContent[] before)
+    {
+        foreach (AIContent content in before) yield return content;
+        throw new RepetitionLoopException("思考", message);
+    }
+
     //================= 取消收尾 =================
 
     [Fact]

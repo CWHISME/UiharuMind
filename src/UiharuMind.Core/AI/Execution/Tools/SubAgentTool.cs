@@ -113,6 +113,12 @@ public static class SubAgentTool
     /// </summary>
     internal const int MaxBlankTurnStreak = 2;
 
+    /// <summary>
+    /// 退化循环后换路继续原任务的最大次数。检测本身要连续 3 轮完全相同才触发，
+    /// 两次换路等于最多再给 6 轮；还走不出来就是这条路真不通，停手让主代理接。
+    /// </summary>
+    private const int MaxLoopRecoveries = 2;
+
     /// <summary>空转计数的有效期，超过它重新计数（见 <see cref="MaxBlankTurnStreak"/>）</summary>
     internal static readonly TimeSpan BlankTurnWindow = TimeSpan.FromMinutes(10);
 
@@ -752,6 +758,8 @@ public static class SubAgentTool
         bool timedOut = false;
         bool stopped = false; //被用户/外部停掉。派活者的令牌回答不了,只有 TurnDriver 知道
         int unansweredClosed = 0; //审批未决封掉的孤儿调用数(正常结束路径用,见下)
+        int loopRecoveries = 0; //退化后换路继续的次数,报告里要交代
+        bool usedSummaryRound = false; //报告是否靠追加的「请总结」轮补出来的,要交代来源
         // 委派期间主代理那一头是同步阻塞的,日志里不留痕就只剩一段无法解释的沉默——
         // 用户看着像卡死(实际是子代理在跑)。起止各一条,带上子会话标识便于对到那个窗口
         long startedAt = Environment.TickCount64;
@@ -812,11 +820,33 @@ public static class SubAgentTool
             // 那属于 stopped 而非 timedOut，见 parentToken）
             (timedOut, stopped) = ResolveOutcome(driver.WasCancelled,
                 timeoutSource.IsCancellationRequested, parentToken.IsCancellationRequested);
+            bool loopDetected = driver.WasLoopDetected;
+
+            // 退化循环:不把整次委派判死,换一条路继续原任务。新 driver 的看门狗从头计数,
+            // runner 与 turnSink 沿用同一个——历史是前缀追加,服务端缓存不冷,报告也接着攒。
+            // 每轮都先封孤儿:上一轮的调用被退化掐断,不补结果会在严格服务端留 tool_call 孤儿。
+            while (loopDetected && loopRecoveries < MaxLoopRecoveries
+                   && !stopped && !timeoutSource.IsCancellationRequested)
+            {
+                loopRecoveries++;
+                Log.Warning($"Sub-agent tool loop, rerouting: session={session.SessionId} attempt={loopRecoveries}");
+                using TurnDriver retryDriver = new(turnSink, new TurnUsageLedger());
+                await retryDriver.RunAsync(session, runner,
+                        new ChatMessage(ChatRole.User,
+                            SubAgentPrompts.BuildContinueAfterLoopPrompt(message)),
+                        resolver, timeoutSource.Token)
+                    .ConfigureAwait(false);
+                (timedOut, stopped) = ResolveOutcome(retryDriver.WasCancelled,
+                    timeoutSource.IsCancellationRequested, parentToken.IsCancellationRequested);
+                loopDetected = retryDriver.WasLoopDetected;
+                unansweredClosed += ToolCallCancellation.CloseUnansweredAtTail(session,
+                    ToolCallCancellation.ApprovalUnansweredResultText);
+            }
 
             // 兜底网:正常结束时理论上不应再有孤儿(嵌套审批已按拒绝收口),
             // 留着防其他漏网路径。先封再总结:总结那一轮要看到"没跑成",
-            // 否则模型会把没干的活写进报告
-            unansweredClosed = ToolCallCancellation.CloseUnansweredAtTail(session,
+            // 否则模型会把没干的活写进报告。换路轮封过的要累加,别在这里冲掉
+            unansweredClosed += ToolCallCancellation.CloseUnansweredAtTail(session,
                 ToolCallCancellation.ApprovalUnansweredResultText);
 
             // 代码兜底:模型以工具调用结束、之后没产出文本(没写收尾总结)。
@@ -828,6 +858,7 @@ public static class SubAgentTool
             // 这一个一动不动(见 TurnDriver.WasCancelled)
             if (turnSink.Report.NeedsSummary && !stopped && !timeoutSource.Token.IsCancellationRequested)
             {
+                usedSummaryRound = true;
                 using TurnDriver summaryDriver = new(turnSink, new TurnUsageLedger());
                 //总结那一轮也可能被停,别把半截总结当成完整报告
                 await summaryDriver.RunAsync(session, runner,
@@ -884,6 +915,29 @@ public static class SubAgentTool
         else if (!timedOut && !stopped)
         {
             ClearBlankTurn(session.SessionId);
+        }
+        if (loopRecoveries > 0)
+        {
+            // 报告有两种来源:最后一次工具调用之后的正文(正常结论),或全程旁白兜底(Build 里那段
+            // 「没写出最终答案就停了」)。换路耗尽又没总结成功时落到后者——得说清任务没做完,
+            // 不能让主代理把"我接下来去查 X"的过程话当成换路后的结论。
+            bool hasConclusion = turnSink.Report.HasConclusion;
+            string core = hasConclusion
+                ? "换路前的重复过程不算结论，以他最后给出的正文为准。"
+                : "他换路后仍没能给出收尾结论，上面若有正文只是过程旁白——任务未完成，需要你接手。";
+            // 总结轮也可能没写出正文。只有真有结论时才说「由总结轮补出」，
+            // 否则「任务未完成」与「结论已补出」会在同一句里自相矛盾
+            string summaryNote = usedSummaryRound
+                ? hasConclusion ? "结论由追加的「请总结」轮补出。" : "追加的「请总结」轮同样没写出结论。"
+                : "";
+            report += $"\n（注：这一轮里他的输出陷入重复（反复生成同样的文字，或反复调同一把工具）而空转，"
+                      + $"系统要求他换路继续，共 {loopRecoveries} 次。"
+                      + core + summaryNote + "）";
+        }
+        else if (usedSummaryRound)
+        {
+            // 没换路但走了总结轮:报告是模型被要求补写的收尾,不是自然得出的结尾,主代理该知道
+            report += "\n（注：他原本以工具调用收尾、没写结论，这份正文是系统追加一轮「请总结」让他补的。）";
         }
         // 派活方中途插过话:报告里可能答了原任务之外的东西,主代理该知道这份结论不全是它要的。
         // 与用户插话分开交代——两者来源不同,混成一句会让主代理误判是谁改了方向。
@@ -1064,6 +1118,12 @@ public static class SubAgentTool
         /// 用于代码兜底:追加一轮"请总结"让模型补上报告。
         /// </summary>
         public bool NeedsSummary => _hadToolCall && _report.Length == 0 && _allText.Length > 0;
+
+        /// <summary>
+        /// 报告里是不是真的有结论正文（最后一次工具调用之后写的），而不只是过程旁白兜底。
+        /// 换路/总结的说明据此区分「任务完成」与「没做完只留了旁白」。
+        /// </summary>
+        public bool HasConclusion => _report.Length > 0;
 
         /// <summary>
         /// 这一轮<b>一个字的正文都没有</b>（思考段不算），且没有工具调用。工具调用本身算产出，

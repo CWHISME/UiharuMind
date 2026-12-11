@@ -86,4 +86,16 @@ public static class SubAgentPrompts
 
     /// <summary>代码兜底追加总结轮时的提问</summary>
     public const string SummaryPrompt = "请用一段话总结这一轮的发现和结论，作为本轮结论。";
+
+    /// <summary>
+    /// 退化后要求换一条路继续原任务的提问。带上原任务，避免模型丢了目标。
+    /// 覆盖两道闸：单条流内字符复读、跨服务调用的整段工具调用重放——两者症状不同，措辞都要认。
+    /// </summary>
+    /// <param name="task">本次委派的原任务文本</param>
+    /// <returns>追加给子代理的纠偏消息</returns>
+    public static string BuildContinueAfterLoopPrompt(string task) =>
+        "检测到你刚才的输出陷入重复：要么反复生成同样的文字，要么反复调用同一把工具、得到同样的结果。"
+        + "那条路已确认走不通，不要再做同样的尝试。换一种不同的方式，继续完成这个任务：\n"
+        + task + "\n"
+        + "如果确实无法推进，就直接说明卡在哪里，不要空转。";
 }
