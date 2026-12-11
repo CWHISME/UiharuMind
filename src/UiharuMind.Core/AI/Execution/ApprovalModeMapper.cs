@@ -40,8 +40,9 @@ public enum EAgentPermissionMode
 /// <b>档位语义只有这一处定义</b>——主代理与子代理都从这里取规则,否则"完全自动"在两边
 /// 会渐渐变成两个意思(有不变量测试钉住)。
 ///
-/// 一条贯穿三档的硬规则:<b>工作区外的写入永不自动放行</b>，唯一的例外是会话自己的产出房间
-/// （<c>approvedWriteRoot</c>，程序管辖、有界、随会话删除——与"磁盘任何地方"不是一回事）。
+/// 一条贯穿三档的硬规则:<b>工作区外的写入永不自动放行</b>，例外都是程序管辖、有界的目录——
+/// 会话自己的产出房间（<c>approvedWriteRoot</c>，随会话删除）、记忆目录、以及项目共享的 worktree 根
+/// （<c>worktreesRoot</c>，跟工作区走）——都与"磁盘任何地方"不是一回事。
 /// 扩展调用（<see cref="ExtensionCalls.CallName"/>）不归档位管，逐条按风险判（ADR 0079，见 <see cref="ExtensionRisk"/>）。
 /// 用户点一次现成的"本会话允许"之后框架自己会把该工具整会话放行,所以这里不需要任何额外状态。
 /// 它是有意做成"减法"而非"加一条否决规则"的——框架的 AutoApprovalRules 是<b>或</b>语义,
@@ -63,11 +64,11 @@ public static class ApprovalModeMapper
     /// <param name="memoryWriteRoot">记忆目录绝对路径(ADR 0028):落在里面的<b>写</b>入
     /// 任何权限档自动放行;空串表示无豁免。范围只认 <c>Memory/</c> 这一格,删除不在此列(走 shell)</param>
     /// <param name="sessionExtensionApprovalSource">本会话放行过的扩展名来源,可空</param>
-    /// <param name="sessionWorktreeRootsSource">本会话登记的 worktree 来源(worktree 扩展写入,
-    /// 落在里面、且登记工作区与当前工作区一致的写入视为界内;规则每次执行时现取现用,变化无需重建装配),可空</param>
-    /// <param name="worktreesRoot">worktree 根（create 的默认落盘处）;空串表示没有。
-    /// 必须与执行层同一份（<see cref="AgentAssemblyPlan.WorktreesRoot"/>），否则模型写 <c>$WORKTREES/…</c> 时
-    /// 执行落在树里、审批判成界外</param>
+    /// <param name="sessionWorktreeRootsSource">本会话额外登记的 worktree 来源(落在项目 worktree 根<b>之外</b>、
+    /// 用 set 接管的那些;根内的写入无需登记已界内。仍要求登记工作区与当前一致;规则每次执行时现取现用),可空</param>
+    /// <param name="worktreesRoot">项目 worktree 根（create 的默认落盘处）;空串表示没有。
+    /// 落在里面的写入视为界内、无需登记，必须与执行层同一份（<see cref="AgentAssemblyPlan.WorktreesRoot"/>），
+    /// 否则模型写 <c>$WORKTREES/…</c> 时执行落在树里、审批判成界外</param>
     /// <param name="unattendedSource">无人在场的来源（定时运行、被定时运行派出、离席）：每次判定现取；
     /// 「只认扩展不再询问」那一档在这一刻直接拒，可空</param>
     /// <returns>规则列表</returns>
@@ -94,8 +95,8 @@ public static class ApprovalModeMapper
     /// <param name="approvedWriteRoot">会话自己的产出房间绝对路径</param>
     /// <param name="memoryWriteRoot">记忆目录绝对路径</param>
     /// <param name="sessionExtensionApprovalSource">本会话放行过的扩展名来源,可空</param>
-    /// <param name="sessionWorktreeRootsSource">本会话登记的 worktree 来源,可空</param>
-    /// <param name="worktreesRoot">worktree 根（create 的默认落盘处）;空串表示没有</param>
+    /// <param name="sessionWorktreeRootsSource">本会话额外登记的 worktree 来源(根外落点),可空</param>
+    /// <param name="worktreesRoot">项目 worktree 根（create 的默认落盘处）;空串表示没有;根内写入天然界内</param>
     /// <param name="unattendedSource">无人在场的来源：每次判定现取（离席可能在一轮中途开始或结束），可空</param>
     /// <returns>规则列表</returns>
     public static List<Func<ToolAutoApprovalRuleContext, ValueTask<bool>>> BuildRules(
@@ -271,8 +272,9 @@ public static class ApprovalModeMapper
         => FileToolNames.Mutating.Contains(functionCall.Name);
 
     /// <summary>
-    /// 这次调用是不是越界写入（离席时化身据此不替用户点，ADR 0055）。与放行规则同一份口径，草稿目录算界内。
-    /// 化身替用户点的那一口不认会话登记的 worktree（无人能确认那是否用户本意），沿用老行为
+    /// 这次调用是不是越界写入（离席时化身据此不替用户点，ADR 0055）。与放行规则同一份口径，
+    /// 草稿目录与项目 worktree 根算界内。化身替用户点的那一口仍不认会话登记的 worktree（根外落点，
+    /// 无人能确认那是否用户本意）；项目 worktree 根是程序管辖的，认得
     /// </summary>
     /// <param name="functionCall">工具调用</param>
     /// <param name="paths">发起调用的会话的路径口径</param>
@@ -281,11 +283,11 @@ public static class ApprovalModeMapper
         IsOutOfWorkspaceWrite(functionCall, paths, worktreeGrants: null);
 
     /// <summary>
-    /// 同上，另给本会话登记的 worktree（化身对派活者自己的 worktree 放行；与放行规则同一份口径）
+    /// 同上，另给本会话登记的 worktree（化身对派活者根外登记的 worktree 放行；与放行规则同一份口径）
     /// </summary>
     /// <param name="functionCall">工具调用</param>
-    /// <param name="paths">发起调用的会话的路径口径</param>
-    /// <param name="worktreeGrants">会话登记的 worktree（含登记工作区）；落在里面且工作区一致的写入视为界内</param>
+    /// <param name="paths">发起调用的会话的路径口径（含项目 worktree 根，根内天然界内）</param>
+    /// <param name="worktreeGrants">会话额外登记的 worktree（根外落点，含登记工作区）；落在里面且工作区一致的写入视为界内</param>
     /// <returns>越界写入为 true</returns>
     public static bool IsOutOfWorkspaceWrite(FunctionCallContent functionCall, AgentPathResolver paths,
         IReadOnlyList<ChatSession.SessionWorktreeGrant>? worktreeGrants) =>
@@ -305,8 +307,8 @@ public static class ApprovalModeMapper
     /// 接受这个缺口,因为能这么干的模型同样能直接用 shell,而真正的边界是"用户点了那一下"——
     /// 每次审批都去 realpath 一趟只是把成本花在挡不住的地方。
     /// </summary>
-    /// <param name="worktreeGrants">会话登记的 worktree（已规范化）；落在里面、且登记工作区与当前有效工作区
-    /// 一致才视为界内；空则无豁免。换绑工作区后旧登记自然失效</param>
+    /// <param name="worktreeGrants">会话在根外额外登记的 worktree（已规范化）；落在里面、且登记工作区与当前
+    /// 有效工作区一致才视为界内；空则根外无豁免（项目 worktree 根内仍靠 paths 判界内）。换绑工作区后旧登记自然失效</param>
     /// <returns>越界写入为 true</returns>
     private static bool IsOutOfWorkspaceWriteCore(FunctionCallContent functionCall, AgentPathResolver paths,
         IReadOnlyList<ChatSession.SessionWorktreeGrant>? worktreeGrants)
@@ -324,7 +326,8 @@ public static class ApprovalModeMapper
     }
 
     /// <summary>
-    /// 「这个绝对路径算不算本会话界内」的判据：工作区、草稿房间、登记且同工作区的 worktree。
+    /// 「这个绝对路径算不算本会话界内」的判据：工作区、草稿房间、项目 worktree 根（跟工作区走、
+    /// 根内天然界内），以及登记且同工作区的根外 worktree。
     /// <b>只有这一处定义</b>：审批放行、风险分级（浏览器的界内文件页面）与离席化身都问它，
     /// 各写一份就会出现「规则放行了、卡上却写着每次都问」。
     /// 没绑工作区时一律 false：沙箱里没有「界内」可言。
@@ -342,6 +345,9 @@ public static class ApprovalModeMapper
         if (normalized.Length == 0) return false;
         if (AgentPathResolver.IsUnder(normalized, paths.WorkspaceRoot)) return true;
         if (AgentPathResolver.IsUnder(normalized, paths.DraftRoot)) return true;
+        // 项目 worktree 根是程序管辖的共享副本区，跟工作区走、落在里面的写入天然界内，无需逐会话登记。
+        // 按当前工作区算：换绑后旧树自然不在界内，与登记带工作区同一层保护。
+        if (AgentPathResolver.IsUnder(normalized, paths.WorktreesRoot)) return true;
         IReadOnlyList<ChatSession.SessionWorktreeGrant>? grants = worktreeGrantsSource?.Invoke();
         return grants is { Count: > 0 } && grants.Any(g =>
             g is { Root.Length: > 0, Workspace.Length: > 0 } &&

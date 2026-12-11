@@ -53,6 +53,26 @@ public class RepetitionLoopDetectorTests
         Assert.True(FeedInDeltas(new RepetitionLoopDetector(), Prose(2000) + loop) > 0);
     }
 
+    /// <summary>
+    /// 一整段长结论逐字重复也要认出。实测模型把 359 字的段落复读了十几遍、攒到 53 万字，
+    /// 旧上限 256 整个漏判——周期只要超 256，FindPeriod 就永远匹配不上。
+    /// </summary>
+    [Fact]
+    public void LongParagraphLoop_IsCaught()
+    {
+        const string unit =
+            "So the core issue is that the merged chain doesn't reset the dog count between segments—"
+            + "the draft is missing the disposal steps that would let each script start fresh with zero dogs. "
+            + "I need to flag this as a critical collision and recommend adding 托付 or 让 it leave actions "
+            + "at the end of each segment to clear the player's dogs before the next segment begins. ";
+        Assert.Equal(359, unit.Length); //锁住这段即是从实机日志里量出的那个周期
+
+        string loop = string.Concat(Enumerable.Repeat(unit, 30));
+        int caughtAt = FeedInDeltas(new RepetitionLoopDetector(), Prose(3000) + loop);
+
+        Assert.InRange(caughtAt, 3000 + 1, 3000 + RepetitionLoopDetector.WindowChars + 512);
+    }
+
     [Fact]
     public void NormalProse_IsNotFlagged()
     {

@@ -12,8 +12,9 @@ internal sealed class RepetitionLoopDetector
     /// <summary>判定窗口：这么长的尾巴整段是严格周期才算复读</summary>
     public const int WindowChars = 4096;
 
-    /// <summary>最长周期：周期再长就不像复读，而且窗口里至少要重复十几遍才够判</summary>
-    public const int MaxPeriod = 256;
+    /// <summary>最长周期：周期再长就不像复读，而且窗口里至少要重复多遍才够判。
+    /// 实测有模型把一整段约 360 字的结论逐字重复十几遍——256 会整个漏掉，512 才兜得住。</summary>
+    public const int MaxPeriod = 512;
 
     private const int CheckIntervalChars = 256; //每攒这么多新字检查一次
 

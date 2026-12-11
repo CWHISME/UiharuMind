@@ -97,7 +97,7 @@ public class WorktreeTests
         string result = await new WorktreeGitService(git).CreateAsync(session, "feature/x", null, null,
             CreateTarget("feature", "x"), TestContext.Current.CancellationToken);
 
-        Assert.Contains("已创建并登记", result);
+        Assert.Contains("已创建 worktree", result);
         Assert.Contains("$WORKTREES/feature/x", result); // 落点在根下：给简写，不逼模型抄带哈希的长路径
         Assert.Contains("$WORKTREES", result);
         Assert.Contains(target, session.SnapshotSessionApprovedWorktreeRoots().Select(x => x.Root));
@@ -224,7 +224,7 @@ public class WorktreeTests
         string result = await new WorktreeGitService(new FakeGit()).CreateAsync(session, "feature/x", null, null,
             outside, TestContext.Current.CancellationToken);
 
-        Assert.Contains("已创建并登记", result);
+        Assert.Contains("已创建 worktree", result);
         Assert.Contains(outside, session.SnapshotSessionApprovedWorktreeRoots().Select(x => x.Root));
     }
 
@@ -256,6 +256,44 @@ public class WorktreeTests
             Assert.Contains(target, session.SnapshotSessionApprovedWorktreeRoots().Select(x => x.Root));
             Assert.True(File.Exists(Path.Combine(target, "a.txt")), "内容应被复制");
             Assert.False(Directory.Exists(Path.Combine(target, "node_modules")), "node_modules 应被排除");
+            Assert.True(File.Exists(Path.Combine(target, WorktreeLayout.MarkerFileName)), "应写标记供枚举识别");
+        }
+        finally
+        {
+            if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
+            if (Directory.Exists(src)) Directory.Delete(src, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// 标记写失败（标记名被同名目录占住）时返回 Error 并清理半成品副本——
+    /// 不留一个已复制完、却因无标记而扫描永远发现不了的孤儿目录
+    /// </summary>
+    [Fact]
+    public async Task Create_NoGit_MarkerWriteFails_CleansUpAndReturnsError()
+    {
+        string src = Path.Combine(Path.GetTempPath(), "wrk-no-git-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(src);
+        string target = Path.Combine(WorktreeLayout.GetWorktreesRoot(src), "copy");
+        try
+        {
+            File.WriteAllText(Path.Combine(src, "a.txt"), "x");
+            // 源里放一个与标记同名的目录：复制到 target 后，标记路径成目录，File.WriteAllText 失败
+            Directory.CreateDirectory(Path.Combine(src, WorktreeLayout.MarkerFileName));
+            ChatSession session = new() { IsTransient = true, WorkspacePath = src };
+            FakeGit git = new()
+            {
+                Handler = (_, args) => args is ["rev-parse", "--git-common-dir"]
+                    ? new WorktreeGitResult(string.Empty, "not a git repository", 128)
+                    : null,
+            };
+
+            string result = await new WorktreeGitService(git).CreateAsync(session, "copy", null, null, null,
+                TestContext.Current.CancellationToken);
+
+            Assert.StartsWith("Error:", result);
+            Assert.False(Directory.Exists(target), "半成品副本应被清理");
+            Assert.Empty(session.SnapshotSessionApprovedWorktreeRoots());
         }
         finally
         {
@@ -284,13 +322,95 @@ public class WorktreeTests
 
             string result = await new WorktreeGitService(git).SetAsync(session, copy, TestContext.Current.CancellationToken);
 
-            Assert.Contains("已登记", result);
+            Assert.Contains("已认领", result);
             Assert.Contains("未做同仓库校验", result);
             Assert.Contains(copy, session.SnapshotSessionApprovedWorktreeRoots().Select(x => x.Root));
         }
         finally
         {
             if (Directory.Exists(copy)) Directory.Delete(copy, recursive: true);
+            if (Directory.Exists(workspace)) Directory.Delete(workspace, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// 根内手工纯副本 set 认领后补写标记：原本「审批认它界内可写，list/sync/remove 却看不见」，
+    /// 补标记后枚举能扫到。根外落点不补——扫描本就不进根外，写了也没用
+    /// </summary>
+    [Fact]
+    public async Task Set_NoGit_InRoot_WritesMarker_OutsideRoot_DoesNot()
+    {
+        string workspace = Path.Combine(Path.GetTempPath(), "wrk-no-git-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(workspace);
+        string worktreesRoot = WorktreeLayout.GetWorktreesRoot(Path.GetFullPath(workspace));
+        string inRoot = Path.Combine(worktreesRoot, "handmade-" + Guid.NewGuid().ToString("N")[..8]);
+        string outsideRoot = Path.Combine(Path.GetTempPath(), "wk-outside-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(inRoot);
+        Directory.CreateDirectory(outsideRoot);
+        try
+        {
+            ChatSession session = new() { IsTransient = true, WorkspacePath = workspace };
+            FakeGit git = new()
+            {
+                Handler = (_, args) => args is ["rev-parse", "--git-common-dir"]
+                    ? new WorktreeGitResult(string.Empty, "not a git repository", 128)
+                    : null,
+            };
+            WorktreeGitService service = new(git);
+
+            await service.SetAsync(session, inRoot, TestContext.Current.CancellationToken);
+            await service.SetAsync(session, outsideRoot, TestContext.Current.CancellationToken);
+
+            Assert.True(File.Exists(Path.Combine(inRoot, WorktreeLayout.MarkerFileName)), "根内应补标记供枚举识别");
+            Assert.False(File.Exists(Path.Combine(outsideRoot, WorktreeLayout.MarkerFileName)), "根外不补标记");
+        }
+        finally
+        {
+            if (Directory.Exists(inRoot)) Directory.Delete(inRoot, recursive: true);
+            if (Directory.Exists(outsideRoot)) Directory.Delete(outsideRoot, recursive: true);
+            if (Directory.Exists(workspace)) Directory.Delete(workspace, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// 工作目录是正常的 git 仓库、用户手工往根内放了个纯副本时，set 不能因"不是 git 工作树"拒掉——
+    /// 那正是「可写但不可见」最常见的样子。根内认领并补标记；根外的非 git 目录照旧拒绝
+    /// </summary>
+    [Fact]
+    public async Task Set_GitWorkspace_ManualCopyInRoot_IsClaimedAndMarked()
+    {
+        string workspace = Path.Combine(Path.GetTempPath(), "wrk-git-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(workspace);
+        string worktreesRoot = WorktreeLayout.GetWorktreesRoot(Path.GetFullPath(workspace));
+        string inRoot = Path.Combine(worktreesRoot, "handmade-" + Guid.NewGuid().ToString("N")[..8]);
+        string outsideRoot = Path.Combine(Path.GetTempPath(), "wk-outside-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(inRoot);
+        Directory.CreateDirectory(outsideRoot);
+        try
+        {
+            ChatSession session = new() { IsTransient = true, WorkspacePath = workspace };
+            FakeGit git = new()
+            {
+                Handler = (dir, args) =>
+                    args is ["rev-parse", "--show-toplevel"] &&
+                    (string.Equals(dir, inRoot, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(dir, outsideRoot, StringComparison.OrdinalIgnoreCase))
+                        ? new WorktreeGitResult(string.Empty, "not a git work tree", 128)
+                        : null,
+            };
+            WorktreeGitService service = new(git);
+
+            string claimed = await service.SetAsync(session, inRoot, TestContext.Current.CancellationToken);
+            string refused = await service.SetAsync(session, outsideRoot, TestContext.Current.CancellationToken);
+
+            Assert.Contains("已认领", claimed);
+            Assert.True(File.Exists(Path.Combine(inRoot, WorktreeLayout.MarkerFileName)), "根内手工副本应补标记");
+            Assert.StartsWith("Error:", refused); // 根外非 git 目录不靠认领变界内
+        }
+        finally
+        {
+            if (Directory.Exists(inRoot)) Directory.Delete(inRoot, recursive: true);
+            if (Directory.Exists(outsideRoot)) Directory.Delete(outsideRoot, recursive: true);
             if (Directory.Exists(workspace)) Directory.Delete(workspace, recursive: true);
         }
     }
@@ -319,7 +439,8 @@ public class WorktreeTests
 
             string removed = await new WorktreeGitService(git).RemoveAsync(session, copy, force: true,
                 TestContext.Current.CancellationToken);
-            Assert.Contains("已删除并取消登记", removed);
+            Assert.Contains("已删除 worktree", removed);
+            Assert.Contains("取消本会话登记", removed);
             Assert.False(Directory.Exists(copy));
             Assert.Empty(session.SnapshotSessionApprovedWorktreeRoots());
         }
@@ -412,7 +533,7 @@ public class WorktreeTests
             string result = await new WorktreeGitService(git).SetAsync(session, target,
                 TestContext.Current.CancellationToken);
 
-            Assert.Contains("已登记", result);
+            Assert.Contains("已认领", result);
             Assert.Contains(target, session.SnapshotSessionApprovedWorktreeRoots().Select(x => x.Root));
         }
         finally
@@ -451,7 +572,7 @@ public class WorktreeTests
             string result = await new WorktreeGitService(git).SetAsync(session, target,
                 TestContext.Current.CancellationToken);
 
-            Assert.Contains("已登记", result);
+            Assert.Contains("已认领", result);
             Assert.Contains(target, session.SnapshotSessionApprovedWorktreeRoots().Select(x => x.Root));
         }
         finally
@@ -546,15 +667,17 @@ public class WorktreeTests
     }
 
     [Fact]
-    public void Status_ListsWorkspaceAndRegisteredRoots()
+    public async Task Status_ListsWorkspaceAndProjectWorktrees()
     {
         ChatSession session = NewSession();
         session.AddSessionApprovedWorktreeRoot("/tmp/wt/a");
 
-        string text = WorktreeGitService.Status(session);
+        string text = await new WorktreeGitService(new FakeGit())
+            .StatusAsync(session, TestContext.Current.CancellationToken);
 
         Assert.Contains(Workspace, text);
         Assert.Contains(Path.GetFullPath("/tmp/wt/a"), text);
+        Assert.Contains("[已登记]", text);
         Assert.Contains("$DRAFT", text);
         Assert.Contains("$MEMORY", text);
     }
@@ -574,7 +697,8 @@ public class WorktreeTests
             string result = await new WorktreeGitService(git).RemoveAsync(session, root, force: false,
                 TestContext.Current.CancellationToken);
 
-            Assert.Contains("已删除并取消登记", result);
+            Assert.Contains("已删除 worktree", result);
+            Assert.Contains("取消本会话登记", result);
             Assert.Empty(session.SnapshotSessionApprovedWorktreeRoots());
             Assert.Contains($"worktree remove {root}", git.Commands);
         }
@@ -623,18 +747,47 @@ public class WorktreeTests
         string result = await new WorktreeGitService(git).RemoveAsync(session, root, force: false,
             TestContext.Current.CancellationToken);
 
-        Assert.Contains("已取消登记", result);
+        Assert.Contains("已清理", result);
         Assert.Contains(git.Commands, c => c.Contains("prune", StringComparison.Ordinal));
         Assert.Empty(session.SnapshotSessionApprovedWorktreeRoots());
     }
 
+    /// <summary>项目里有、但本会话没登记的 worktree 也能删（共享资源不设会话墙）</summary>
     [Fact]
-    public async Task Remove_UnregisteredPath_ReturnsError()
+    public async Task Remove_UnregisteredProjectWorktree_Succeeds()
+    {
+        ChatSession session = NewSession();
+        string root = Path.GetFullPath("/tmp/uiharu-ws-worktrees/shared");
+        Directory.CreateDirectory(root);
+        FakeGit git = new()
+        {
+            Handler = (_, args) => args is ["worktree", "list", "--porcelain"]
+                ? new WorktreeGitResult($"worktree {Workspace}\nworktree {root}\n", string.Empty, 0)
+                : null,
+        };
+        try
+        {
+            string result = await new WorktreeGitService(git).RemoveAsync(session, root, force: false,
+                TestContext.Current.CancellationToken);
+
+            Assert.Contains("已删除 worktree", result);
+            Assert.DoesNotContain("取消本会话登记", result);
+            Assert.Empty(session.SnapshotSessionApprovedWorktreeRoots());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>项目里根本不存在的路径仍然报错</summary>
+    [Fact]
+    public async Task Remove_PathOutsideProject_ReturnsError()
     {
         string result = await new WorktreeGitService(new FakeGit()).RemoveAsync(NewSession(), "/tmp/wt/nope",
             force: false, TestContext.Current.CancellationToken);
 
-        Assert.Contains("没有登记过", result);
+        Assert.Contains("当前项目里没有 worktree", result);
     }
 
     [Fact]
@@ -690,15 +843,80 @@ public class WorktreeTests
         Assert.Contains(Path.GetFullPath("/tmp/wt/outside"), text);
     }
 
+    /// <summary>list 列的是项目共享集合：别的会话建的、本会话没登记的 worktree 也要出现，并标 [未登记]</summary>
+    [Fact]
+    public async Task List_IncludesUnregisteredProjectWorktree()
+    {
+        ChatSession session = NewSession();
+        string shared = Path.Combine(WorktreeLayout.GetWorktreesRoot(Workspace), "shared");
+        FakeGit git = new()
+        {
+            Handler = (_, args) => args is ["worktree", "list", "--porcelain"]
+                ? new WorktreeGitResult($"worktree {Workspace}\nworktree {shared}\n", string.Empty, 0)
+                : null,
+        };
+
+        string text = await new WorktreeGitService(git).ListAsync(session, TestContext.Current.CancellationToken);
+
+        Assert.Contains("当前项目的 worktree", text);
+        Assert.Contains("$WORKTREES/shared", text);
+        Assert.Contains("[未登记]", text);
+        Assert.DoesNotContain(session.SnapshotSessionApprovedWorktreeRoots(), _ => true); // 本会话确实没登记
+    }
+
+    /// <summary>
+    /// 扫描分支（git 注册表没列出、也没会话登记的纯副本）只认标记：容器里放说明文件不把容器误当树，
+    /// 也不把只有子目录的纯容器误判成树；带标记的嵌套树能找到。评审指出的两个误判都在这条分支上
+    /// </summary>
+    [Fact]
+    public async Task List_ScanBranch_OnlyMarkerDirectoriesAreWorktrees()
+    {
+        ChatSession session = NewSession();
+        string wtRoot = WorktreeLayout.GetWorktreesRoot(Path.GetFullPath(Workspace));
+        string caseRoot = Path.Combine(wtRoot, "scan-" + Guid.NewGuid().ToString("N")[..8]);
+        string withMarker = Path.Combine(caseRoot, "feature", "x");
+        string containerWithFile = Path.Combine(caseRoot, "feature");
+        string onlySubdirs = Path.Combine(caseRoot, "container-only", "src");
+        Directory.CreateDirectory(withMarker);
+        Directory.CreateDirectory(onlySubdirs);
+        File.WriteAllText(Path.Combine(containerWithFile, "README.md"), "说明文件"); // 容器顶层有文件
+        File.WriteAllText(Path.Combine(withMarker, WorktreeLayout.MarkerFileName), "marker");
+        File.WriteAllText(Path.Combine(onlySubdirs, "a.txt"), "只有子目录，无标记");
+        // git 注册表只列主工作区：逼 Collect 走扫描分支
+        FakeGit git = new()
+        {
+            Handler = (_, args) => args is ["worktree", "list", "--porcelain"]
+                ? new WorktreeGitResult($"worktree {Workspace}\n", string.Empty, 0)
+                : null,
+        };
+        try
+        {
+            string text = await new WorktreeGitService(git).ListAsync(session, TestContext.Current.CancellationToken);
+
+            string portable = text.Replace('\\', '/');
+            // 只有带标记的 feature/x 是树：列表里正好一条 scan- 条目，且就是 feature/x
+            string[] treeLines = portable.Split('\n').Where(l => l.StartsWith("- $WORKTREES/scan-",
+                StringComparison.Ordinal)).ToArray();
+            Assert.Single(treeLines);
+            Assert.Contains("feature/x", treeLines[0]);
+            Assert.DoesNotContain("container-only", portable);
+        }
+        finally
+        {
+            if (Directory.Exists(caseRoot)) Directory.Delete(caseRoot, recursive: true);
+        }
+    }
+
     /// <summary>status 同样把登记 root 转成 $WORKTREES/… 简写</summary>
     [Fact]
-    public void Status_ShowsTheWorktreesShorthand_ForRootsUnderTheRoot()
+    public async Task Status_ShowsTheWorktreesShorthand_ForRootsUnderTheRoot()
     {
         ChatSession session = NewSession();
         string wtRoot = WorktreeLayout.GetWorktreesRoot(Workspace);
         session.AddSessionApprovedWorktreeRoot(Path.Combine(wtRoot, "feature", "x"));
 
-        string text = WorktreeGitService.Status(session);
+        string text = await new WorktreeGitService(new FakeGit())
+            .StatusAsync(session, TestContext.Current.CancellationToken);
 
         Assert.Contains("$WORKTREES/feature/x", text);
     }
@@ -1105,24 +1323,118 @@ public class WorktreeTests
         }
     }
 
-    /// <summary>同步只对已登记的 worktree 生效：没登记过的 path 报错</summary>
+    /// <summary>项目里有、但本会话没登记的 worktree 也能同步</summary>
     [Fact]
-    public async Task Sync_UnregisteredPath_ReturnsError()
+    public async Task Sync_UnregisteredProjectWorktree_Succeeds()
+    {
+        ChatSession session = NewSession();
+        string root = Path.GetFullPath("/tmp/uiharu-ws-worktrees/shared");
+        Directory.CreateDirectory(root);
+        FakeGit git = new()
+        {
+            Handler = (_, args) => args is ["worktree", "list", "--porcelain"]
+                ? new WorktreeGitResult($"worktree {Workspace}\nworktree {root}\n", string.Empty, 0)
+                : null,
+        };
+        try
+        {
+            string result = await new WorktreeGitService(git).SyncAsync(session, root,
+                TestContext.Current.CancellationToken);
+
+            Assert.Contains($"同步 1 个 worktree", result);
+            Assert.Contains(root, result);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>项目里根本不存在这个路径：报错</summary>
+    [Fact]
+    public async Task Sync_PathOutsideProject_ReturnsError()
     {
         string result = await new WorktreeGitService(new FakeGit()).SyncAsync(NewSession(), "/tmp/wt/nope",
             TestContext.Current.CancellationToken);
 
-        Assert.Contains("没有登记过", result);
+        Assert.Contains("当前项目里没有 worktree", result);
     }
 
-    /// <summary>没有登记的 worktree：提示先 create/set</summary>
+    /// <summary>项目里没有 worktree：提示先建</summary>
     [Fact]
     public async Task Sync_NoRoots_ReturnsError()
     {
         string result = await new WorktreeGitService(new FakeGit()).SyncAsync(NewSession(), null,
             TestContext.Current.CancellationToken);
 
-        Assert.Contains("没有登记的 worktree", result);
+        Assert.Contains("当前项目没有 worktree", result);
+    }
+
+    /// <summary>
+    /// 无参 sync 只同步本会话认领的树：别的会话建的树即使列得出来也跳过。
+    /// 纯副本同步是覆盖式复制，无差别同步会抹掉别的会话未提交的改动
+    /// </summary>
+    [Fact]
+    public async Task Sync_NoPath_SkipsTreesNotClaimedBySession()
+    {
+        ChatSession session = NewSession();
+        string mine = Path.GetFullPath("/tmp/uiharu-sync-mine");
+        string theirs = Path.GetFullPath("/tmp/uiharu-sync-theirs");
+        Directory.CreateDirectory(mine);
+        Directory.CreateDirectory(theirs);
+        File.WriteAllText(Path.Combine(mine, "keep.txt"), "mine");
+        File.WriteAllText(Path.Combine(theirs, "keep.txt"), "theirs");
+        session.AddSessionApprovedWorktreeRoot(mine);
+        FakeGit git = new()
+        {
+            Handler = (_, args) => args is ["worktree", "list", "--porcelain"]
+                ? new WorktreeGitResult($"worktree {Workspace}\nworktree {mine}\nworktree {theirs}\n",
+                    string.Empty, 0)
+                : null,
+        };
+        try
+        {
+            string result = await new WorktreeGitService(git).SyncAsync(session, null,
+                TestContext.Current.CancellationToken);
+
+            Assert.Contains("同步 1 个本会话认领的 worktree", result);
+            Assert.Contains($"- {mine}", result);
+            Assert.Contains("另有 1 个未认领的 worktree 未同步", result);
+            // 同步清单里逐棵列路径（"- {root}"）：theirs 不在清单 = 没被同步
+            Assert.DoesNotContain($"- {theirs}", result);
+        }
+        finally
+        {
+            Directory.Delete(mine, recursive: true);
+            Directory.Delete(theirs, recursive: true);
+        }
+    }
+
+    /// <summary>本会话没认领任何树、但项目里有别的会话的树：无参 sync 提示用 path 指定，不误覆盖</summary>
+    [Fact]
+    public async Task Sync_NoPath_NoClaimsButProjectHasTrees_Reports()
+    {
+        ChatSession session = NewSession();
+        string theirs = Path.GetFullPath("/tmp/uiharu-sync-other-only");
+        Directory.CreateDirectory(theirs);
+        FakeGit git = new()
+        {
+            Handler = (_, args) => args is ["worktree", "list", "--porcelain"]
+                ? new WorktreeGitResult($"worktree {Workspace}\nworktree {theirs}\n", string.Empty, 0)
+                : null,
+        };
+        try
+        {
+            string result = await new WorktreeGitService(git).SyncAsync(session, null,
+                TestContext.Current.CancellationToken);
+
+            Assert.Contains("本会话没有认领的 worktree", result);
+            Assert.Contains("worktree.sync <path>", result);
+        }
+        finally
+        {
+            Directory.Delete(theirs, recursive: true);
+        }
     }
 
     /// <summary>纯副本：把主工作区内容重新复制过去，覆盖已有文件</summary>
@@ -1160,6 +1472,53 @@ public class WorktreeTests
     }
 
     //================= 审批动态豁免 =================
+
+    /// <summary>
+    /// 项目 Worktrees 根内的写入天然界内：没登记也免审批，不依赖会话登记这道闸。
+    /// 免审批范围按工作区算——换绑工作区后旧树自然落界外（与登记带工作区同一层保护）。
+    /// </summary>
+    [Theory]
+    [InlineData(EAgentPermissionMode.AutoEdit, true)]
+    [InlineData(EAgentPermissionMode.FullAuto, true)]
+    [InlineData(EAgentPermissionMode.ReadOnly, false)]
+    public async Task Approval_ProjectWorktreesRoot_ExemptWithoutRegistration(EAgentPermissionMode mode, bool expected)
+    {
+        string worktreesRoot = WorktreeLayout.GetWorktreesRoot(Path.GetFullPath(Workspace));
+        // 不传 worktreeGrants：根内不靠登记。别的会话建的树落在同一根下，本会话照样免审批。
+        List<Func<ToolAutoApprovalRuleContext, ValueTask<bool>>> rules =
+            ApprovalModeMapper.BuildRules(mode, Workspace, worktreesRoot: worktreesRoot);
+        string inside = Path.Combine(worktreesRoot, "other-session-tree", "src", "A.cs");
+
+        Assert.Equal(expected, await ApprovalRuleProbe.IsApprovedAsync(rules, Edit(inside)));
+
+        // 换绑工作区：同一物理路径在新工作区的口径下不再是「项目根内」
+        string otherRoot = WorktreeLayout.GetWorktreesRoot(Path.GetFullPath("/tmp/another-ws"));
+        Assert.NotEqual(worktreesRoot, otherRoot);
+        List<Func<ToolAutoApprovalRuleContext, ValueTask<bool>>> rebound =
+            ApprovalModeMapper.BuildRules(EAgentPermissionMode.AutoEdit, Workspace, worktreesRoot: otherRoot);
+        Assert.False(await ApprovalRuleProbe.IsApprovedAsync(rebound, Edit(inside)));
+    }
+
+    /// <summary>根外落点仍需登记才免审批——set 的意义就在这；没登记时老老实实弹卡</summary>
+    [Fact]
+    public async Task Approval_OutsideWorktreesRoot_StillNeedsRegistration()
+    {
+        string worktreesRoot = WorktreeLayout.GetWorktreesRoot(Path.GetFullPath(Workspace));
+        string outside = Path.GetFullPath("/tmp/uiharu-outside-worktrees/tree/src/A.cs");
+        Assert.False(AgentPathResolver.IsUnder(outside, worktreesRoot));
+
+        List<Func<ToolAutoApprovalRuleContext, ValueTask<bool>>> rules =
+            ApprovalModeMapper.BuildRules(EAgentPermissionMode.AutoEdit, Workspace, worktreesRoot: worktreesRoot);
+        Assert.False(await ApprovalRuleProbe.IsApprovedAsync(rules, Edit(outside)));
+
+        // 登记后放行（登记带的工作区与当前一致）
+        List<ChatSession.SessionWorktreeGrant> roots =
+            [new(Path.GetDirectoryName(Path.GetDirectoryName(outside))!, Path.GetFullPath(Workspace))];
+        List<Func<ToolAutoApprovalRuleContext, ValueTask<bool>>> withGrant =
+            ApprovalModeMapper.BuildRules(EAgentPermissionMode.AutoEdit, Workspace,
+                sessionWorktreeRootsSource: () => roots, worktreesRoot: worktreesRoot);
+        Assert.True(await ApprovalRuleProbe.IsApprovedAsync(withGrant, Edit(outside)));
+    }
 
     /// <summary>登记后 worktree 内写入免审批；取消后立即恢复要审批——同一规则集，无需重建装配</summary>
     [Fact]
