@@ -34,3 +34,21 @@
   管的是「这一排开关怎么改这些设置」，不是「输入区的状态」。把它们抽成 `ComposerViewModel`
   等于搬走别人的状态：正文卡片要读 `IsPlaintext`、装配要读 `PermissionModeIndex`、
   会话头与信号要刷 `Tray`，抽出去就得原样转发回来。
+
+## 卡顿时先看这里（探针）
+
+`UIHARU_STARTUP_PROBE=1` 起，点击停止到界面松手这一条线会在日志里留下六个数
+（`Log.Debug`，阈值 5ms，低于它的段不报）：
+
+| 打点名 | 量的是什么 | 线程 |
+|---|---|---|
+| `conversation/stop:ui` | 点击这一帧整段（读状态 + 派发 + 群停 + 撤插话） | UI |
+| `conversation/stop:group` | 群调度器停当前发言人与后排 | UI |
+| `conversation/stop:interjections` | 撤掉待发插话 | UI |
+| `conversation/stop:cancel` | `Cancel()` 同步跑完所有回调（HTTP 断流、MCP 收尾…） | 线程池 |
+| `conversation/stop:approvals` | 收掉待决审批卡 | UI（Post 回来） |
+| `conversation/stop:click-to-idle` | 点击到会话真的转空闲（含轮末收尾） | 跨线程 |
+| `conversation/reconcile:<reason>` | 轮末/空闲那一次尾部对账 | UI |
+
+哪一个数字大，就去看那一段；`click-to-idle` 大而 `cancel` 小，说明钱花在轮末收尾上，
+而不是取消本身。

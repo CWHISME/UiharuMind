@@ -367,9 +367,17 @@ public partial class ConversationViewModel
     /// </summary>
     private void OnStopSending()
     {
+        // 这一整条线分六段打点（置 UIHARU_STARTUP_PROBE=1 才出）：点击那一帧的几段在本方法里，
+        // 取消回调在后台那段自己报，轮末对账在 Signals 那边报，最后总账是 click-to-idle。
+        // 要定位「卡在哪」就看这六个数，别再靠猜
+        long stopBegin = StartupPhaseProbe.Begin();
+
         // 这两个必须在 UI 线程上先读：它们是视图状态，交出去之后就读到别人的了
         bool externallyDriven = IsExternallyDriven;
         string? sessionId = CurrentMeta?.SessionId;
+        // 点击这一刻记下来：轮末转空闲时（可能在别的线程上）用它报「点了到界面真的松手」多久
+        _stopClickTicks = sessionId == null ? 0 : StartupPhaseProbe.Begin();
+        _stopClickSessionId = sessionId;
         long cancelBegin = StartupPhaseProbe.Begin();
 
         _ = Task.Run(() =>
@@ -392,13 +400,30 @@ public partial class ConversationViewModel
 
             // 令牌先停、再收卡：反过来的话那张「已拒」的回应可能让这一轮抢在取消落地前
             // 又发一次请求。卡在界面集合上，回 UI 线程收
-            Dispatcher.UIThread.Post(_transcript.CancelPendingApprovals);
+            Dispatcher.UIThread.Post(() =>
+            {
+                long approvalsBegin = StartupPhaseProbe.Begin();
+                _transcript.CancelPendingApprovals();
+                StartupPhaseProbe.End("conversation/stop:approvals", approvalsBegin);
+            });
         });
 
         // 群壳的「在跑」是调度器那一圈,停它才停得下当前发言人与后面还没轮到的人
+        long groupBegin = StartupPhaseProbe.Begin();
         Group?.Stop();
+        StartupPhaseProbe.End("conversation/stop:group", groupBegin);
+
+        long interjectionsBegin = StartupPhaseProbe.Begin();
         _ = Interjections.CancelAllAsync(); //停止后待发的插话不该还挂在输入区,也从队列撤掉
+        StartupPhaseProbe.End("conversation/stop:interjections", interjectionsBegin);
+
+        StartupPhaseProbe.End("conversation/stop:ui", stopBegin);
     }
+
+    // 点击停止那一刻的时间戳与所属会话：轮末转空闲时（可能在后台线程上）用它报总账。
+    // 0 表示探针没开或没有会话，End 会忽略
+    private long _stopClickTicks;
+    private string? _stopClickSessionId;
 
     partial void OnInputTextChanged(string value)
     {

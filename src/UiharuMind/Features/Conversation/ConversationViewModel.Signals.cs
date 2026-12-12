@@ -21,6 +21,7 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.AI;
 using UiharuMind.Core.AI.Chat;
 using UiharuMind.Core.AI.Core;
+using UiharuMind.Core.Core.Diagnostics;
 using UiharuMind.Core.AI.Character;
 using UiharuMind.Core.AI.Execution;
 using UiharuMind.Core.AI.Models;
@@ -96,7 +97,18 @@ public partial class ConversationViewModel
         // 本会话转空闲了：唤醒轮之类别处驱动的轮次到此应该已经把内容留在了历史里，
         // 还对不上就是实时通道漏了，对一次尾部（方法内部只在没人跑时动手）
         bool busy = SessionManager.Instance.Running.IsBusy(sessionId);
-        if (!busy) ReconcileHistoryTail("session idle");
+        if (!busy)
+        {
+            // 若这是刚被「停止」的那一轮：报「点了到真的转空闲」有多久。探针没开时为 0，End 忽略
+            if (sessionId == _stopClickSessionId)
+            {
+                StartupPhaseProbe.End("conversation/stop:click-to-idle", _stopClickTicks);
+                _stopClickSessionId = null;
+                _stopClickTicks = 0;
+            }
+
+            ReconcileHistoryTail("session idle");
+        }
         Dispatcher.UIThread.Post(() =>
         {
             // 别处开跑了(唤醒轮、子会话被续跑):实时流要往条目末尾追加,停在旧消息那段就接不上。
@@ -216,7 +228,12 @@ public partial class ConversationViewModel
     /// <param name="reason">触发来源，进日志，方便区分是哪条路兜住的</param>
     private void ReconcileHistoryTail(string reason)
     {
-        Dispatcher.UIThread.Post(() => _stream.Reconcile(reason));
+        Dispatcher.UIThread.Post(() =>
+        {
+            long reconcileBegin = StartupPhaseProbe.Begin();
+            _stream.Reconcile(reason);
+            StartupPhaseProbe.End($"conversation/reconcile:{reason}", reconcileBegin);
+        });
     }
 
     /// <summary>名下的后台委派多了或少了一个。<b>可能来自后台线程</b>，marshal 之后再通知绑定</summary>
