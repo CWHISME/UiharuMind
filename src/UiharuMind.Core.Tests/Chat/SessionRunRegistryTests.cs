@@ -177,4 +177,41 @@ public class SessionRunRegistryTests
 
         Assert.Empty(settled);
     }
+
+    /// <summary>
+    /// 等下一次收场：收场一到就返回 true，不必等满兜底时间。送信层靠它取代「按固定节拍问忙闲」，
+    /// 否则收信人那一轮跑完了，报告还要干等到下一个节拍才出现
+    /// </summary>
+    [Fact]
+    public async Task WaitForSettle_ReturnsAsSoonAsTheTurnEnds()
+    {
+        SessionRunRegistry registry = new();
+        IDisposable run = registry.BeginRun("a");
+
+        Task<bool> waiting = registry.WaitForSettleAsync("a", TimeSpan.FromSeconds(30));
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        Assert.False(waiting.IsCompleted);
+
+        run.Dispose();
+
+        Assert.True(await waiting.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>
+    /// 没人收场时按兜底时间返回 false，而不是永远挂着；别的会话收场也不算数。
+    /// 只等「下一次」事件、不读当前状态：此刻本来就空闲时也老实等满，免得调用方热循环
+    /// </summary>
+    [Fact]
+    public async Task WaitForSettle_TimesOut_OnAnotherSessionOrWhenNothingHappens()
+    {
+        SessionRunRegistry registry = new();
+        using IDisposable other = registry.BeginRun("b");
+
+        Assert.False(await registry.WaitForSettleAsync("a", TimeSpan.FromMilliseconds(80),
+            TestContext.Current.CancellationToken));
+
+        other.Dispose(); //此刻 a 早已空闲：仍然只等下一次事件
+        Assert.False(await registry.WaitForSettleAsync("a", TimeSpan.FromMilliseconds(80),
+            TestContext.Current.CancellationToken));
+    }
 }

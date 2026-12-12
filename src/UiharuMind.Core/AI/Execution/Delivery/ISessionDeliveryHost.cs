@@ -16,8 +16,14 @@ namespace UiharuMind.Core.AI.Execution.Delivery;
 /// </summary>
 internal interface ISessionDeliveryHost
 {
-    /// <summary>会话正忙时隔多久再看一次</summary>
+    /// <summary>等不到收信人收场信号时的兜底间隔（不是重试节拍：收场一到就立刻再看一眼）</summary>
     TimeSpan BusyRetryInterval { get; }
+
+    /// <summary>
+    /// 等收信人这一轮收场（权威信号），最多等 <paramref name="maxWait"/>。
+    /// 返回「等到过」——没等到就是兜底超时，照旧按 <see cref="BusyRetryInterval"/> 再看一次
+    /// </summary>
+    Task<bool> WaitForSettleAsync(string sessionId, TimeSpan maxWait);
 
     /// <summary>按标识取会话，没有为 null</summary>
     ChatSession? Load(string sessionId);

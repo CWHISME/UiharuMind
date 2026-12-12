@@ -83,6 +83,32 @@ public class SessionDeliveryTests
         Assert.Single(_host.Wakes);
     }
 
+    /// <summary>
+    /// 收信人忙时不是按节拍干等：那一轮一收场就立刻再看一眼。
+    /// 兜底间隔拉到 60 秒——只有「等的是收场信号」才会在毫秒级完成；按固定节拍摸的话这里会挂住
+    /// </summary>
+    [Fact]
+    public async Task WhenTheTurnSettles_RetriesImmediately_InsteadOfWaitingOutTheInterval()
+    {
+        _host.RetryInterval = TimeSpan.FromSeconds(60);
+        _host.Busy = true;
+        _host.Runner.OnInjected = _ => false; //插进那一轮、留在队列：这一轮不再调模型，没人取走
+
+        Task<EDeliveryOutcome> delivering = DeliverAsync(new TestLetter(_host.Session));
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Assert.False(delivering.IsCompleted);
+
+        // 这一轮收场：插进去的那封没被取走 → 撤回来自己落盘并叫醒
+        _host.Busy = false;
+        _host.RaiseSettle();
+
+        EDeliveryOutcome outcome = await delivering.WaitAsync(TimeSpan.FromSeconds(10),
+            TestContext.Current.CancellationToken);
+        Assert.Equal(EDeliveryOutcome.Written, outcome);
+        Assert.Single(_host.Runner.Withdrawn);
+        Assert.Single(_host.Session.History);
+    }
+
     /// <summary>执行者已经换掉、队列跟着没了：撤不动也不能当成送到了</summary>
     [Fact]
     public async Task WithdrawImpossible_WritesInstead()
@@ -258,7 +284,29 @@ public class SessionDeliveryTests
 
         public List<string> Wakes { get; } = [];
 
-        public TimeSpan BusyRetryInterval => TimeSpan.FromMilliseconds(10);
+        // 兜底间隔默认取小，测试不用等；要证明「等的是信号不是节拍」的那条会把它拉长
+        public TimeSpan RetryInterval { get; set; } = TimeSpan.FromMilliseconds(10);
+
+        public TimeSpan BusyRetryInterval => RetryInterval;
+
+        // 送信层的兜底等法：默认真等到超时（与真实宿主在没人收场时一样）；
+        // 测试可 RaiseSettle() 立刻放它过去，用来验「收场信号一到就重试」
+        public TaskCompletionSource Settle { get; private set; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<bool> WaitForSettleAsync(string sessionId, TimeSpan maxWait)
+        {
+            Task first = await Task.WhenAny(Settle.Task, Task.Delay(maxWait));
+            return first == Settle.Task;
+        }
+
+        /// <summary>模拟「收信人这一轮收场了」</summary>
+        public void RaiseSettle()
+        {
+            TaskCompletionSource previous = Settle;
+            Settle = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            previous.TrySetResult();
+        }
 
         public ChatSession? Load(string sessionId) => Session;
 

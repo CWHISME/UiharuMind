@@ -71,9 +71,10 @@ public sealed class SessionRunRegistry
     /// 都别做，那等于把它们压进那一轮的 finally，点一下停止、跑完一轮都可能先卡一下。
     /// </para>
     /// <para>
-    /// 顺序是「改状态的先后次序」，且<b>同步</b>：目标模式靠「收场广播早于自己那一轮清 IsRunning」
-    /// 决定由谁排下一次唤醒（见 <c>GoalModeController.OnTurnEnded</c> 的 <c>settled</c>）。
-    /// 这个事件不能改成排队延迟发送，那会把这个先后颠倒过来。
+    /// 顺序是「改状态的先后次序」，且<b>同步</b>。这条广播本身<b>不带</b>「哪一轮收场了」，
+    /// 所以别拿它判「我那一轮跑完没有」——那是 <see cref="TurnSettled"/> 的事（ADR 0115）。
+    /// 从前目标模式靠「本广播早于自己那一轮清 IsRunning」去猜，那是一次不可测的时序约定，
+    /// 现在不依赖了；真有人想把它改成排队延迟发送，界面这一侧仍然可用。
     /// </para>
     /// </summary>
     public event Action<string>? StateChanged;
@@ -256,6 +257,56 @@ public sealed class SessionRunRegistry
             {
                 Log.Error($"Turn settled listener failed: session={sessionId}: {e}");
             }
+        }
+    }
+
+    /// <summary>
+    /// 等到这个会话<b>下一次收场</b>，最多等 <paramref name="maxWait"/>。
+    ///
+    /// <para>
+    /// 给「等他那一轮跑完再动手」的取用方（送信要等收信人那一轮结束才写历史）：从前按固定间隔
+    /// 反复问 <see cref="IsBusy"/>，快则白等一个间隔，慢则用户看得见地迟一拍。收场事件是权威信号，
+    /// 有它就别猜。
+    /// </para>
+    /// <para>
+    /// <b>只等下一次事件，不读当前状态</b>：若此刻已经空闲，这里会老实等到超时。读出「已空闲就立刻返回」
+    /// 会让「状态还是 Pending 但此刻没在跑」的调用方变成热循环（每次立刻返回、马上重试），
+    /// 而多等一个间隔的代价只是迟一拍——两者不对称。
+    /// </para>
+    /// </summary>
+    /// <param name="sessionId">会话标识；为空视为等到（没有会话就没有要等的事）</param>
+    /// <param name="maxWait">最多等多久（兜底：事件漏掉也不至于永远等下去）</param>
+    /// <param name="cancellationToken">放弃等待</param>
+    /// <returns>等到收场为 true；超时为 false</returns>
+    public async Task<bool> WaitForSettleAsync(string? sessionId, TimeSpan maxWait,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrEmpty(sessionId)) return true;
+        if (maxWait <= TimeSpan.Zero) return false;
+
+        TaskCompletionSource settled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void OnSettled(string id, ETurnOwner _)
+        {
+            if (id == sessionId) settled.TrySetResult();
+        }
+
+        TurnSettled += OnSettled;
+        try
+        {
+            Task timeout = Task.Delay(maxWait, cancellationToken);
+            Task first = await Task.WhenAny(settled.Task, timeout).ConfigureAwait(false);
+            if (first != settled.Task)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return false;
+            }
+
+            return true;
+        }
+        finally
+        {
+            TurnSettled -= OnSettled;
         }
     }
 

@@ -76,7 +76,8 @@ public sealed class SessionDelivery
                 if (state == EInjected.Persisted) return EDeliveryOutcome.Consumed;
                 if (state == EInjected.Pending)
                 {
-                    await Task.Delay(_host.BusyRetryInterval).ConfigureAwait(false);
+                    // 「等它取走、或那一轮收尾」= 等收场信号；事件是权威的，超时只是兜底
+                    await _host.WaitForSettleAsync(sessionId, _host.BusyRetryInterval).ConfigureAwait(false);
                     continue;
                 }
 
@@ -103,7 +104,8 @@ public sealed class SessionDelivery
             }
 
             (injectedInto, injected) = await TryInjectAsync(letter).ConfigureAwait(false);
-            await Task.Delay(_host.BusyRetryInterval).ConfigureAwait(false);
+            // 同上：收信人这一轮一收场就重试，不是干等一个节拍
+            await _host.WaitForSettleAsync(sessionId, _host.BusyRetryInterval).ConfigureAwait(false);
         }
     }
 
@@ -264,5 +266,8 @@ public sealed class SessionDelivery
         public ICharacterRunner RunnerOf(ChatSession session) => session.Runner;
 
         public Task WakeAsync(string sessionId, string cause) => SessionWakeTurn.RunAsync(sessionId, cause);
+
+        public Task<bool> WaitForSettleAsync(string sessionId, TimeSpan maxWait) =>
+            SessionManager.Instance.Running.WaitForSettleAsync(sessionId, maxWait);
     }
 }
