@@ -26,32 +26,27 @@ using UiharuMind.Generated;
 namespace UiharuMind.Features.Conversation;
 
 /// <summary>
-/// 转录器：把 <see cref="AIContent"/> 流装配成可渲染的会话条目序列。
-/// 实时流与历史回放是同一个类的两个实例，区别只在构造时交代的落点集合
-/// ——因此不再需要「按落点判空来分叉」这种隐式开关。
+/// 转录器：把 <see cref="AIContent"/> 流装配成可渲染的会话条目序列。实时流与历史回放是同一个类的
+/// 两个实例，区别只在构造时交代的落点集合。
 ///
-/// 藏在里面的复杂度：十种内容的分派、正文流里 &lt;think&gt; 段的分离、工具调用与结果按
-/// CallId 的配对回写、流段的开合、审批请求的待决与本轮收集。
-///
-/// 流段的边界<b>不由本类推演</b>：新的一发开始时执行者发 <see cref="ServiceCallStartedContent"/>
-/// （发请求前同步给出，不迟到），用户消息被消费时发 <see cref="UserMessageContent"/>——
-/// 本类只照着收段、画气泡。遇到工具调用与 think/text 切换仍然收段，那是同一条消息之内的形状，
-/// 回放走的也是同一规则。
-///
-/// <see cref="MessageBoundaryContent"/> 只用来通知「历史已落盘」（回填与裁剪的时机），
-/// <b>不拿它收段</b>：它落的是上一发的消息，而且实测会晚于下一次调用首帧十几秒——
-/// 照它收段会把这一发正在流的内容劈成两份（同一段思考两张卡、一条回复两个气泡）。
-///
-/// 它是 <see cref="ITurnSink"/> 的界面侧实现——<see cref="TurnDriver"/> 只认那五个成员，
-/// 因此不认识本类，也不认识任何条目类型。
-///
+/// <para>
+/// 复杂度在四件事：十种内容的分派、正文流里 &lt;think&gt; 段的分离、工具调用与结果按 CallId 配对回写、
+/// 流段的开合与审批的本轮收集。段的边界<b>不由本类推演</b>——新一发开始时执行者发
+/// <see cref="ServiceCallStartedContent"/>、用户消息被消费时发 <see cref="UserMessageContent"/>，
+/// 本类照着收段；遇到工具调用与 think/text 切换也收段（那是同一条消息之内的形状，回放同一规则）。
+/// </para>
+/// <para>
+/// <see cref="MessageBoundaryContent"/> 只通知「历史已落盘」，<b>不拿它收段</b>：它落的是上一发的消息、
+/// 且实测会晚十几秒，照它收段会把正在流的内容劈成两份。
+/// 本类是 <see cref="ITurnSink"/> 的界面侧实现，<see cref="TurnDriver"/> 不认识任何条目类型。
+/// </para>
 /// <para>
 /// <b>入口</b>：<see cref="Apply"/> 一条内容进界面 · <see cref="CloseSegment"/> 收段 ·
 /// <see cref="DiscardSegment"/> 重发时整段撤销 · <see cref="FinalizeReplay"/> 回放收尾 ·
 /// <see cref="BeginMessageScope"/> 换消息开作用域 · <see cref="Reset"/> 切会话清场 ·
-/// 审批那五个（<see cref="TakeRoundApprovals"/> / <see cref="ResolveApprovals"/> /
+/// 审批五个（<see cref="TakeRoundApprovals"/> / <see cref="ResolveApprovals"/> /
 /// <see cref="ResolveApprovalsElsewhere"/> / <see cref="CancelPendingApprovals"/>）。
-/// 实现分在：.Content.cs 内容 → 条目 · .ToolCalls.cs 工具卡与收尾 · .Approvals.cs 审批卡
+/// 实现在 .Content.cs（内容→条目）/ .ToolCalls.cs（工具卡与收尾）/ .Approvals.cs（审批卡）
 /// </para>
 /// </summary>
 public sealed partial class ConversationTranscript : ITurnSink

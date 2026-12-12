@@ -24,9 +24,7 @@ namespace UiharuMind.Features.Conversation.Stream;
 /// </summary>
 public interface IConversationReconcileHost
 {
-    /// <summary>
-    /// 会话此刻没人在跑：自己没跑、登记处空闲、也没有别处的实时流（唤醒轮占位与直播置位之间有一瞬空窗，三者都得看）
-    /// </summary>
+    /// <summary>会话此刻没人在跑：自己没跑、登记处空闲、也没有别处的实时流（三者缺一不可）</summary>
     bool IsSessionIdle { get; }
 
     /// <summary>会话是否正在加载</summary>
@@ -35,37 +33,27 @@ public interface IConversationReconcileHost
     /// <summary>当前会话；无会话为 null</summary>
     ChatSession? CurrentSession { get; }
 
-    /// <summary>
-    /// 重放当前窗口：只画<b>末尾一窗</b>、画完立即收口——对账只判「该不该重画」，画多少归开窗那边管。
-    /// <b>必须画到历史末尾</b>：窗口就是「[起点, 末尾)」，丢掉末尾等于让界面永远停在半途。
-    /// </summary>
+    /// <summary>重放当前窗口：只判「该不该重画」，画多少归开窗那边管；必须画到末尾</summary>
     /// <param name="history">当前完整历史</param>
     void ReplayBounded(IReadOnlyList<ChatMessage> history);
 
-    /// <summary>回放一段历史。定格重放（<c>liveTail: false</c>）：对账只在没人跑时动手，
-    /// 此时尚无结果的调用就该按「历史里没有结果」收口，转圈卡才是谎报</summary>
+    /// <summary>定格回放一段历史：没人跑时动手，尚无结果的调用按「历史里没有结果」收口</summary>
     /// <param name="history">完整历史</param>
     /// <param name="from">起始下标</param>
     /// <param name="to">结束下标（不含）</param>
     /// <returns>装配好的条目</returns>
     List<ConversationItemBase> BuildItems(IReadOnlyList<ChatMessage> history, int from, int to);
 
-    /// <summary>
-    /// 回放一段<b>还在长的尾巴</b>（<c>liveTail: true</c>）：轮内补画用，尚无结果的调用继续转圈。
-    /// 与 <see cref="BuildItems"/> 分成两个口而不是加一个 bool：两者的语义是「定格」与「直播」，
-    /// 混成一个参数后，谁在轮内谁在轮末就看不出去了
-    /// </summary>
+    /// <summary>直播回放一段还在长的尾巴：尚无结果的调用继续转圈。与定格分成两个口而不是一个 bool——
+    /// 混成一个参数后，谁在轮内谁在轮末就看不出去了</summary>
     /// <param name="history">完整历史</param>
     /// <param name="from">起始下标</param>
     /// <param name="to">结束下标（不含）</param>
     /// <returns>装配好的条目</returns>
     List<ConversationItemBase> BuildLiveTailItems(IReadOnlyList<ChatMessage> history, int from, int to);
 
-    /// <summary>
-    /// 把界面上来源还没落定的流式条目与历史配对，并让思考卡接上落盘的统计（幂等）。对账先配对再判定——
-    /// 「没人跑」不等于「都配好了」：轮末配对走后台线程，到这里仍可能是空来源，
-    /// 不先配就判定，尾巴上那张思考卡会被当成漏画又追加一张。
-    /// </summary>
+    /// <summary>流式条目与历史配对，并让思考卡接上落盘统计（幂等）。对账必须<b>先配再判</b>：
+    /// 「没人跑」不等于「都配好了」，不先配的话尾巴那张思考卡会被当成漏画又画一张</summary>
     /// <param name="history">当前历史</param>
     /// <returns>尾部临时条目都已配上来源返回 true；还有没配上的（配对失败）返回 false</returns>
     bool SettleStreamedItems(IReadOnlyList<ChatMessage> history);
@@ -75,24 +63,17 @@ public interface IConversationReconcileHost
 }
 
 /// <summary>
-/// 界面条目与历史的<b>对账执行处</b>：从 <see cref="ConversationViewModel"/> 拆出来，
-/// 那个类已经两千多行，对账不该再往里堆。
-///
-/// 管的事只有一件：交回报告 / 唤醒回复已落盘、但实时通道（历史追加信号、内容流观察）
-/// 都没把那几条画出来时，按历史补齐（实机见过：落盘与唤醒轮都在，
-/// 后续报告与回复却要切会话才看得见）。
-///
-/// 只在<b>没人跑</b>时动手——有轮在跑时归流式与观察轮结束检查管，
-/// 此时重放会跟直播打架。触发点是「名下委派全部交回」（pending 归零）、
-/// 「本会话转空闲」与「观察轮结束」：都是“本该有新内容、也该安静了”的时刻。
-/// 顺序对不上走全量重放，尾部漏画走增量追加。
-///
-/// 幂等：对得上时直接返回；增量追加不 Clear 窗口、不重解已渲染的位图，
-/// 用户翻出来的更早消息原位不动。
+/// 界面条目与历史的<b>对账执行处</b>：管一件事——内容已落盘、实时通道却没画出来时按历史补齐
+/// （实机：报告与唤醒回复要切会话才看得见）。触发点是「名下委派全部交回」「本会话转空闲」
+/// 「观察轮结束」，都是"本该有新内容、也该安静了"的时刻。
 ///
 /// <para>
-/// <b>入口</b>：<see cref="Reconcile"/> 轮末/空闲对一次（顺序分歧 → 有界重放，尾部漏画 → 增量追加）；
-/// <see cref="CatchUpTail"/> 轮内按直播口径补一次。两个都只许在 UI 线程上调
+/// 只在<b>没人跑</b>时动手（有轮在跑归流式管，重放会跟直播打架）：顺序对不上走有界重放，
+/// 尾部漏画走增量追加。幂等——对得上直接返回，增量追加不 Clear 窗口、不重解位图。
+/// </para>
+/// <para>
+/// <b>入口</b>：<see cref="Reconcile"/> 空闲时对一次 · <see cref="CatchUpTail"/> 轮内按直播口径补一次。
+/// 两个都只许在 UI 线程上调
 /// </para>
 /// </summary>
 public sealed class ConversationHistoryReconciler
@@ -112,10 +93,7 @@ public sealed class ConversationHistoryReconciler
         _host = host;
     }
 
-    /// <summary>
-    /// 对账一次。<b>必须在 UI 线程上调用</b>——读写的是界面条目集合，
-    /// 跨线程的 marshal 由调用方（视图模型）负责。
-    /// </summary>
+    /// <summary>对账一次。<b>必须在 UI 线程上调用</b>：读写的是界面条目集合，marshal 由调用方负责</summary>
     /// <param name="reason">触发来源，进日志，方便区分是哪条路兜住的</param>
     public void Reconcile(string reason)
     {
