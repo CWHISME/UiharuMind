@@ -44,11 +44,11 @@ namespace UiharuMind.Features.Conversation;
 /// 输入与发送：一条消息从输入框到进入运行循环的全部路径，外加停止与重试。
 ///
 /// 这里的分叉多于别处：运行中打字是插话、清空记忆与手动压缩是命令、群里是群发言、
-/// 备份档被别的实例占着要拦下来——每一条都必须在<b>画气泡之前</b>决定，画了再拒会留下一条要被对账抹掉的假气泡。
+/// 备份档被别的实例占着要拦下来。
 ///
 /// <para>
 /// <b>入口</b>：<see cref="SendMessage"/> 发送/插话
-///   · <see cref="SendCoreAsync"/> 全部分叉的落点
+///   · <see cref="SendCoreAsync"/> 四段分叉（顺序即优先级），落点是 <see cref="SendAsMessageAsync"/>
 ///   · <see cref="OnStopSending"/> 停止
 ///   · <see cref="RegenerateLast"/> 重试最后一条
 /// </para>
@@ -104,10 +104,7 @@ public partial class ConversationViewModel
         OnInputExtra();
     }
 
-    /// <summary>
-    /// 采纳补全候选。命令面板上那一个的转发——回车与 Tab 的改道点必须留在本类的
-    /// 命令入口上（见 <see cref="SendMessage"/>），这个转发让调用方不必绕道面板
-    /// </summary>
+    /// <summary>采纳补全候选。转发面板那一个：回车与 Tab 的改道点必须留在本类的命令入口上（见 <see cref="SendMessage"/>）</summary>
     /// <returns>是否采纳了候选</returns>
     public bool AcceptCandidate() => Palette.AcceptCandidate();
 
@@ -159,116 +156,137 @@ public partial class ConversationViewModel
         if (target != null) await _itemActions.Retry(target);
     }
 
+    /// <summary>
+    /// 发送/插话的落点：先回最新，再按优先级问四段分叉，最后落到正常发送。
+    ///
+    /// <b>顺序即优先级</b>（群 → 压缩 → 清空 → 插话 → 发送）。每段都在<b>画气泡之前</b>决定：
+    /// 画了再拒会留下一条要被对账抹掉的假气泡。加一条分叉就在这五行里插一行。
+    /// </summary>
     private async Task SendCoreAsync(string text)
     {
         ReturnToLatestIfDetached(); //停在搜索跳到的旧消息那里时发话:先回到末尾,新气泡才接得上
-        // 群壳永不跑轮:打的字一律是群发言,交给调度器——闲着就开一圈,跑着就插进当前发言人那一轮。
-        // 排在最前:压缩命令、以角色身份发送、插话这几条路对群壳都不成立
-        if (Group is { } group)
-        {
-            (string postText, List<DataContent>? images) = Tray.BuildGroupPost(text, Tray.TakePending());
-            Tray.FlushOwnedFiles(); //粘贴图落的盘归群壳：删群时一并删
-            ScrollToEnd = true;
-            await group.PostAsync(postText, images);
-            return;
-        }
 
-        // 手动压缩:任务的自然边界由你比水位更清楚,在边界上压缩,交接文档质量高得多。
-        // 命令后跟的文字作为额外指示随写文档的请求一起交给模型(见 TryParseCompact)
-        if (CommandPaletteViewData.TryParseCompact(text, out string? compactExtra))
-        {
-            if (IsGenerating)
-            {
-                // 运行中命令没处安放:把字还给输入框并明说,静默吞掉就是"点了没反应"
-                InputText = text;
-                _messages.ShowNotification(
-                    Loc.Text(LangKey.CompactWhileRunning), severity: MessageSeverity.Warning);
-                return;
-            }
+        if (await TryPostToGroupAsync(text)) return;
+        if (await TryRunCompactCommandAsync(text)) return;
+        if (await TryRunClearCommandAsync(text)) return;
+        if (await TryInterjectAsync(text)) return;
 
-            if (CurrentSession is not { } current)
-            {
-                // 空会话(新建未发首轮):没有可压缩的内容,明说而不是静默吞掉
-                _messages.ShowNotification(
-                    Loc.Text(LangKey.HandoffNothingToCompact), severity: MessageSeverity.Information);
-                return;
-            }
+        await SendAsMessageAsync(text);
+    }
 
-            // 用全局事实而非本地 Busy:同会话可能被另一窗口/外驱压缩,本地 driver 看不到
-            if (TurnDriver.IsCompacting(current.SessionId))
-            {
-                // 正在整理时再敲一次:防重复写两份交接文档、出两张卡
-                _messages.ShowNotification(
-                    Loc.Text(LangKey.CompactAlreadyInProgress), severity: MessageSeverity.Information);
-                return;
-            }
+    /// <summary>
+    /// 群发言：群壳永不跑轮，打的字一律交给调度器——闲着就开一圈，跑着就插进当前发言人那一轮。
+    /// 排在最前：压缩命令、以角色身份发送、插话这几条路对群壳都不成立
+    /// </summary>
+    private async Task<bool> TryPostToGroupAsync(string text)
+    {
+        if (Group is not { } group) return false;
 
-            if (RefuseBlockedTurn(text)) return;
-            await _driver.CompactAsync(current, current.Runner, compactExtra);
-            return;
-        }
+        (string postText, List<DataContent>? images) = Tray.BuildGroupPost(text, Tray.TakePending());
+        Tray.FlushOwnedFiles(); //粘贴图落的盘归群壳：删群时一并删
+        ScrollToEnd = true;
+        await group.PostAsync(postText, images);
+        return true;
+    }
 
-        // 清空记忆 = 不带总结的记忆压缩:模型从清空提示起看不见之前的内容,界面与原始文件(转录)保留
-        if (CommandPaletteViewData.TryParseClear(text))
-        {
-            if (IsGenerating)
-            {
-                InputText = text;
-                _messages.ShowNotification(
-                    Loc.Text(LangKey.ClearWhileRunning), severity: MessageSeverity.Warning);
-                return;
-            }
+    /// <summary>
+    /// 手动压缩：任务的自然边界由你比水位更清楚，在边界上压缩，交接文档质量高得多。
+    /// 命令后跟的文字作为额外指示随写文档的请求一起交给模型（见 <see cref="CommandPaletteViewData.TryParseCompact"/>）
+    /// </summary>
+    /// <returns>是压缩命令返回 true（含各种拒绝：拒绝都已明说，不再往下走）</returns>
+    private async Task<bool> TryRunCompactCommandAsync(string text)
+    {
+        if (!CommandPaletteViewData.TryParseCompact(text, out string? extraInstructions)) return false;
 
-            if (CurrentSession is not { } toClear)
-            {
-                _messages.ShowNotification(
-                    Loc.Text(LangKey.ClearNothing), severity: MessageSeverity.Information);
-                return;
-            }
-
-            // 正在整理时再敲一次同样拒绝:清空提示与交接文档都会写进历史,并发两条会搞乱供给起点
-            if (TurnDriver.IsCompacting(toClear.SessionId))
-            {
-                _messages.ShowNotification(
-                    Loc.Text(LangKey.CompactAlreadyInProgress), severity: MessageSeverity.Information);
-                return;
-            }
-
-            if (RefuseBlockedTurn(text)) return;
-            // 破坏性操作,先确认再清;确认文案说明界面与原始文件会保留
-            if (!await _messages.ConfirmAsync(Loc.Text(LangKey.ClearConfirmText))) return;
-            await _driver.ClearAsync(toClear, toClear.Runner);
-            return;
-        }
-
-        // 运行中输入 = 插话:入注入队列,agent 下一次机会消费。
-        // 此刻<b>不进时间轴</b>:它在时间轴上的位置是"模型消费它的那一刻",由执行者在那一刻
-        // 发 UserMessageContent 画出来。发送时就画会把它排在正在流的回复前面,而历史里它在后面。
-        // 等待期间在输入区挂一条待发提示,免得看着像没发出去
+        // 运行中命令没处安放:字还给输入框并明说
         if (IsGenerating)
         {
-            // 群成员会话正在跑群里那一轮:打字不该插话——插话的回应会被群轮按「这一轮正文」
-            // 收成群发言,私聊就泄进群里了。掉到正常发送路径:轮次运行器过闸时叫停那一轮,私聊完再接回(ADR 0063)
-            if (GroupMember?.IsRunningGroupTurn(_driver.IsRunning) != true)
-            {
-                // 插话与正常发送共用同一套组装:附件盘上的图要进消息,不能只发 text
-                List<ConversationAttachment>? interjectionAttachments = Tray.TakePending();
-                ChatMessage? interjection = CurrentSession == null
-                    ? null
-                    : BuildOutgoingMessage(text, interjectionAttachments);
-                if (await Interjections.TryInjectAsync(interjection, text, interjectionAttachments)) return;
-
-                // 排不进去(执行者还在装配、或这个执行者不支持注入):字和附件已还回去,明说一声
-                _messages.ShowNotification(
-                    Loc.Text(LangKey.AgentInterjectUnavailable), severity: MessageSeverity.Warning);
-                return;
-            }
-
-            // 他正在群里发言:明说先停下那一轮,接着走下面的正常发送路径
-            _messages.ShowNotification(
-                Loc.Text(LangKey.GroupMemberPreemptTip), severity: MessageSeverity.Information);
+            RefuseCommandWhileRunning(text, LangKey.CompactWhileRunning);
+            return true;
         }
 
+        // 空会话(新建未发首轮):没有可压缩的内容,明说而不是静默吞掉
+        if (CurrentSession is not { } current)
+        {
+            _messages.ShowNotification(
+                Loc.Text(LangKey.HandoffNothingToCompact), severity: MessageSeverity.Information);
+            return true;
+        }
+
+        if (RefuseWhileCompacting(current)) return true;
+        if (RefuseBlockedTurn(text)) return true;
+
+        await _driver.CompactAsync(current, current.Runner, extraInstructions);
+        return true;
+    }
+
+    /// <summary>
+    /// 清空记忆 = 不带总结的记忆压缩：模型从清空提示起看不见之前的内容，界面与原始文件（转录）保留
+    /// </summary>
+    /// <returns>是清空命令返回 true（含拒绝与用户取消确认）</returns>
+    private async Task<bool> TryRunClearCommandAsync(string text)
+    {
+        if (!CommandPaletteViewData.TryParseClear(text)) return false;
+
+        if (IsGenerating)
+        {
+            RefuseCommandWhileRunning(text, LangKey.ClearWhileRunning);
+            return true;
+        }
+
+        if (CurrentSession is not { } toClear)
+        {
+            _messages.ShowNotification(
+                Loc.Text(LangKey.ClearNothing), severity: MessageSeverity.Information);
+            return true;
+        }
+
+        if (RefuseWhileCompacting(toClear)) return true;
+        if (RefuseBlockedTurn(text)) return true;
+
+        // 破坏性操作,先确认再清;确认文案说明界面与原始文件会保留
+        if (!await _messages.ConfirmAsync(Loc.Text(LangKey.ClearConfirmText))) return true;
+        await _driver.ClearAsync(toClear, toClear.Runner);
+        return true;
+    }
+
+    /// <summary>
+    /// 运行中输入 = 插话：入注入队列，agent 下一次机会消费。
+    ///
+    /// 此刻<b>不进时间轴</b>：它在时间轴上的位置是"模型消费它的那一刻"，由执行者在那一刻
+    /// 发 UserMessageContent 画出来。发送时就画会把它排在正在流的回复前面，而历史里它在后面。
+    /// 等待期间在输入区挂一条待发提示，免得看着像没发出去
+    /// </summary>
+    /// <returns>认下了（入队成功、或排不进去并已明说）返回 true；要掉到正常发送返回 false</returns>
+    private async Task<bool> TryInterjectAsync(string text)
+    {
+        if (!IsGenerating) return false;
+
+        // 群成员会话正在跑群里那一轮:打字不该插话——插话的回应会被群轮按「这一轮正文」
+        // 收成群发言,私聊就泄进群里了。掉到正常发送路径:轮次运行器过闸时叫停那一轮,私聊完再接回(ADR 0063)
+        if (GroupMember?.IsRunningGroupTurn(_driver.IsRunning) == true)
+        {
+            _messages.ShowNotification(
+                Loc.Text(LangKey.GroupMemberPreemptTip), severity: MessageSeverity.Information);
+            return false;
+        }
+
+        // 插话与正常发送共用同一套组装:附件盘上的图要进消息,不能只发 text
+        List<ConversationAttachment>? attachments = Tray.TakePending();
+        ChatMessage? interjection = CurrentSession == null
+            ? null
+            : BuildOutgoingMessage(text, attachments);
+        if (await Interjections.TryInjectAsync(interjection, text, attachments)) return true;
+
+        // 排不进去(执行者还在装配、或这个执行者不支持注入):字和附件已还回去,明说一声
+        _messages.ShowNotification(
+            Loc.Text(LangKey.AgentInterjectUnavailable), severity: MessageSeverity.Warning);
+        return true;
+    }
+
+    /// <summary>最后一段：真的发一条用户消息——过闸、以角色身份直写、或画乐观气泡交给运行循环</summary>
+    private async Task SendAsMessageAsync(string text)
+    {
         // 同一档案的另一个实例改过或正跑着这个会话(ADR 0064):不画气泡,字还给输入框并明说。
         // 画了气泡再被拒,空闲时的对帐会按历史重放把它连同错误一起抹掉,看上去就是点了没反应
         if (RefuseBlockedTurn(text)) return;
@@ -290,15 +308,35 @@ public partial class ConversationViewModel
         ChatMessage userMessage = BuildOutgoingMessage(invocation?.InjectedText ?? text, attachments);
         if (invocation != null) NamedSkillAnnotations.Mark(userMessage, invocation, text);
 
-        // 乐观显示的气泡此刻就接上来源:轮首流里会再来一次同一个实例(UserMessageContent),
-        // 转录器按引用认出它才不会画第二遍;副本落盘时由 WireStreamed 换成历史里那一条
-        // 乐观气泡：用户消息创建时就带了标识，所以身份是正式的，落盘后不需要回填
+        // 乐观气泡此刻就接上来源:轮首流里会再来一次同一个实例(UserMessageContent),
+        // 转录器按引用认出它才不会画第二遍;身份由消息标识给出,落盘后不必回填
         TextConversationItem optimistic = _itemActions.Wire(
             ConversationItemFactory.CreateUser(text, userMessage, attachments), userMessage);
         optimistic.SetIdentity(ConversationItemIdentity.ForMessage(userMessage, EConversationItemKind.Text));
         ItemSink.Add(optimistic);
         ScrollToEnd = true;
         await _turns.RunAsync(userMessage, text);
+    }
+
+    /// <summary>跑着的时候命令没处安放：把字还给输入框并明说，静默吞掉就是"点了没反应"</summary>
+    private void RefuseCommandWhileRunning(string text, LangKey reason)
+    {
+        InputText = text;
+        _messages.ShowNotification(Loc.Text(reason), severity: MessageSeverity.Warning);
+    }
+
+    /// <summary>
+    /// 同会话正在整理交接文档时拒绝再敲一次（防两份文档、两张卡，也防并发写历史搞乱供给起点）。
+    /// 用全局事实而非本地 Busy——同会话可能被另一窗口/外驱压缩，本地 driver 看不到
+    /// </summary>
+    /// <returns>正在整理（已明说）返回 true</returns>
+    private bool RefuseWhileCompacting(ChatSession session)
+    {
+        if (!TurnDriver.IsCompacting(session.SessionId)) return false;
+
+        _messages.ShowNotification(
+            Loc.Text(LangKey.CompactAlreadyInProgress), severity: MessageSeverity.Information);
+        return true;
     }
 
     /// <summary>当前会话此刻不能在本实例里开跑时，把字还给输入框并明说</summary>
@@ -367,18 +405,9 @@ public partial class ConversationViewModel
     /// </summary>
     private void OnStopSending()
     {
-        // 这一整条线分六段打点（置 UIHARU_STARTUP_PROBE=1 才出）：点击那一帧的几段在本方法里，
-        // 取消回调在后台那段自己报，轮末对账在 Signals 那边报，最后总账是 click-to-idle。
-        // 要定位「卡在哪」就看这六个数，别再靠猜
-        long stopBegin = StartupPhaseProbe.Begin();
-
         // 这两个必须在 UI 线程上先读：它们是视图状态，交出去之后就读到别人的了
         bool externallyDriven = IsExternallyDriven;
         string? sessionId = CurrentMeta?.SessionId;
-        // 点击这一刻记下来：轮末转空闲时（可能在别的线程上）用它报「点了到界面真的松手」多久
-        _stopClickTicks = sessionId == null ? 0 : StartupPhaseProbe.Begin();
-        _stopClickSessionId = sessionId;
-        long cancelBegin = StartupPhaseProbe.Begin();
 
         _ = Task.Run(() =>
         {
@@ -393,37 +422,17 @@ public partial class ConversationViewModel
             {
                 Log.Warning($"Cancel turn off the UI thread failed: {e.Message}");
             }
-            finally
-            {
-                StartupPhaseProbe.End("conversation/stop:cancel", cancelBegin);
-            }
 
             // 令牌先停、再收卡：反过来的话那张「已拒」的回应可能让这一轮抢在取消落地前
             // 又发一次请求。卡在界面集合上，回 UI 线程收
-            Dispatcher.UIThread.Post(() =>
-            {
-                long approvalsBegin = StartupPhaseProbe.Begin();
-                _transcript.CancelPendingApprovals();
-                StartupPhaseProbe.End("conversation/stop:approvals", approvalsBegin);
-            });
+            Dispatcher.UIThread.Post(_transcript.CancelPendingApprovals);
         });
 
         // 群壳的「在跑」是调度器那一圈,停它才停得下当前发言人与后面还没轮到的人
-        long groupBegin = StartupPhaseProbe.Begin();
         Group?.Stop();
-        StartupPhaseProbe.End("conversation/stop:group", groupBegin);
 
-        long interjectionsBegin = StartupPhaseProbe.Begin();
         _ = Interjections.CancelAllAsync(); //停止后待发的插话不该还挂在输入区,也从队列撤掉
-        StartupPhaseProbe.End("conversation/stop:interjections", interjectionsBegin);
-
-        StartupPhaseProbe.End("conversation/stop:ui", stopBegin);
     }
-
-    // 点击停止那一刻的时间戳与所属会话：轮末转空闲时（可能在后台线程上）用它报总账。
-    // 0 表示探针没开或没有会话，End 会忽略
-    private long _stopClickTicks;
-    private string? _stopClickSessionId;
 
     partial void OnInputTextChanged(string value)
     {

@@ -37,18 +37,6 @@
 
 ## 卡顿时先看这里（探针）
 
-`UIHARU_STARTUP_PROBE=1` 起，点击停止到界面松手这一条线会在日志里留下六个数
-（`Log.Debug`，阈值 5ms，低于它的段不报）：
-
-| 打点名 | 量的是什么 | 线程 |
-|---|---|---|
-| `conversation/stop:ui` | 点击这一帧整段（读状态 + 派发 + 群停 + 撤插话） | UI |
-| `conversation/stop:group` | 群调度器停当前发言人与后排 | UI |
-| `conversation/stop:interjections` | 撤掉待发插话 | UI |
-| `conversation/stop:cancel` | `Cancel()` 同步跑完所有回调（HTTP 断流、MCP 收尾…） | 线程池 |
-| `conversation/stop:approvals` | 收掉待决审批卡 | UI（Post 回来） |
-| `conversation/stop:click-to-idle` | 点击到会话真的转空闲（含轮末收尾） | 跨线程 |
-| `conversation/reconcile:<reason>` | 轮末/空闲那一次尾部对账 | UI |
-
-哪一个数字大，就去看那一段；`click-to-idle` 大而 `cancel` 小，说明钱花在轮末收尾上，
-而不是取消本身。
+`UIHARU_STARTUP_PROBE=1` 起，`conversation/reconcile:<reason>` 会报轮末/空闲那一次尾部对账
+在 UI 线程上花了多久（`Log.Debug`，阈值 5ms，低于它的不报）。几个会话并几个子代理同时收尾时
+这条线最密，界面卡不卡先看它。掉帧本身用 `UIHARU_UI_STALL_PROBE=1`（日志里的 `[ui-stall]`）量。

@@ -97,18 +97,7 @@ public partial class ConversationViewModel
         // 本会话转空闲了：唤醒轮之类别处驱动的轮次到此应该已经把内容留在了历史里，
         // 还对不上就是实时通道漏了，对一次尾部（方法内部只在没人跑时动手）
         bool busy = SessionManager.Instance.Running.IsBusy(sessionId);
-        if (!busy)
-        {
-            // 若这是刚被「停止」的那一轮：报「点了到真的转空闲」有多久。探针没开时为 0，End 忽略
-            if (sessionId == _stopClickSessionId)
-            {
-                StartupPhaseProbe.End("conversation/stop:click-to-idle", _stopClickTicks);
-                _stopClickSessionId = null;
-                _stopClickTicks = 0;
-            }
-
-            ReconcileHistoryTail("session idle");
-        }
+        if (!busy) ReconcileHistoryTail("session idle");
         Dispatcher.UIThread.Post(() =>
         {
             // 别处开跑了(唤醒轮、子会话被续跑):实时流要往条目末尾追加,停在旧消息那段就接不上。
