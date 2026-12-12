@@ -9,6 +9,7 @@ using UiharuMind.Core.AI.Execution.Files;
 using UiharuMind.Features.Audio;
 using UiharuMind.Features.Conversation;
 using UiharuMind.Features.Conversation.Items;
+using UiharuMind.Features.Conversation.Session;
 
 namespace UiharuMind.App.Tests.Headless;
 

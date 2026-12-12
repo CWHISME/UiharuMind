@@ -15,6 +15,7 @@ using UiharuMind.App.Tests.Headless;
 using UiharuMind.Core.AI.Character;
 using UiharuMind.Core.AI.Chat;
 using UiharuMind.Features.Conversation;
+using UiharuMind.Features.Conversation.Composer;
 
 namespace UiharuMind.App.Tests.Conversation;
 

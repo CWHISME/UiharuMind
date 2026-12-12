@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using UiharuMind.App.Tests.TestDoubles;
 using UiharuMind.Core.AI.Execution.Mcp;
 using UiharuMind.Features.Conversation;
+using UiharuMind.Features.Conversation.Session;
 
 namespace UiharuMind.App.Tests.Conversation;
 

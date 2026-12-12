@@ -18,6 +18,7 @@ using UiharuMind.Core.AI.Execution.Tools.Scheduler;
 using UiharuMind.Generated;
 using UiharuMind.Shared.Services;
 using UiharuMind.Features.Conversation.Pages;
+using UiharuMind.Features.Conversation.Composer;
 
 namespace UiharuMind.Features.Conversation.SessionList;
 

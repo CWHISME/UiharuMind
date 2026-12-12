@@ -9,6 +9,8 @@ using UiharuMind.Features.Conversation;
 using UiharuMind.Features.Conversation.Items;
 using UiharuMind.Shared.Services;
 using UiharuMind.App.Tests.TestDoubles;
+using UiharuMind.Features.Conversation.Stream;
+using UiharuMind.Features.Conversation.Turn;
 
 namespace UiharuMind.App.Tests.Conversation;
 

@@ -8,6 +8,7 @@ using UiharuMind.Features.Conversation.Items;
 using UiharuMind.Generated;
 using UiharuMind.Shared.Services;
 using UiharuMind.Shared.Utils;
+using UiharuMind.Features.Conversation.Stream;
 
 namespace UiharuMind.App.Tests.Conversation;
 

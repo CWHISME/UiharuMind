@@ -18,6 +18,7 @@ using UiharuMind.Core.AI.Chat;
 using UiharuMind.Core.AI.Execution.Tools;
 using UiharuMind.Generated;
 using UiharuMind.Shared.Services;
+using UiharuMind.Features.Conversation.Turn;
 
 namespace UiharuMind.Features.Conversation.SidePanels;
 

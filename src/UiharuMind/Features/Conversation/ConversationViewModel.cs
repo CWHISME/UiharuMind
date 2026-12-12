@@ -60,6 +60,8 @@ using UiharuMind.Features.Conversation.Group;
 using UiharuMind.Features.Conversation.Items;
 using UiharuMind.Features.Conversation.SidePanels;
 using UiharuMind.Features.Conversation.Single;
+using UiharuMind.Features.Conversation.Session;
+using UiharuMind.Features.Conversation.Turn;
 
 namespace UiharuMind.Features.Conversation;
 

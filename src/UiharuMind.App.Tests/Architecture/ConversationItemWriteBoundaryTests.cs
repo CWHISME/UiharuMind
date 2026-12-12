@@ -29,8 +29,8 @@ public class ConversationItemWriteBoundaryTests
     /// </summary>
     private static readonly Dictionary<string, string> Exemptions = new(StringComparer.Ordinal)
     {
-        ["Features/Conversation/ConversationItemSink.cs"] = "sink 自己的实现",
-        ["Features/Conversation/HandoffWritingPlaceholder.cs"] = "纯 UI 占位卡，不对应历史消息",
+        ["Features/Conversation/Stream/ConversationItemSink.cs"] = "sink 自己的实现",
+        ["Features/Conversation/Items/HandoffWritingPlaceholder.cs"] = "纯 UI 占位卡，不对应历史消息",
         ["Features/Conversation/QuickChat/QuickChatResultWindow.axaml.cs"] = "快捷窗口自己的条目集合，不是会话流",
         ["Features/Conversation/DevAutomation/SessionInjectCommand.cs"] = "开发脚本注入，与用户路径无关",
     };

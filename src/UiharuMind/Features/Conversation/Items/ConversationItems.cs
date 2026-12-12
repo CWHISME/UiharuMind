@@ -37,6 +37,7 @@ using UiharuMind.Shared.Controls;
 using UiharuMind.Shared.Services;
 using UiharuMind.Shared.Utils.Tools;
 using UiharuMind.Shared.Windows;
+using UiharuMind.Features.Conversation.Turn;
 
 namespace UiharuMind.Features.Conversation.Items;
 

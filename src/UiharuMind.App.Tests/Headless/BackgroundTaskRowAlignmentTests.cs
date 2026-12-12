@@ -5,6 +5,7 @@ using Avalonia.VisualTree;
 using UiharuMind.App.Tests.TestDoubles;
 using UiharuMind.Features.Conversation;
 using UiharuMind.Shared.Converters;
+using UiharuMind.Features.Conversation.Composer;
 
 namespace UiharuMind.App.Tests.Headless;
 

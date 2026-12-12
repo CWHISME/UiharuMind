@@ -7,6 +7,7 @@ using UiharuMind.Core.AI.Execution;
 using UiharuMind.Features.Conversation;
 using UiharuMind.Features.Conversation.Group;
 using UiharuMind.Features.Conversation.Items;
+using UiharuMind.Features.Conversation.Stream;
 
 namespace UiharuMind.App.Tests.Conversation;
 

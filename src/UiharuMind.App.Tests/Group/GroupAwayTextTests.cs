@@ -6,6 +6,7 @@ using UiharuMind.Features.Conversation.Group;
 using UiharuMind.Generated;
 using UiharuMind.Shared.Services;
 using Xunit;
+using UiharuMind.Features.Conversation.Turn;
 
 namespace UiharuMind.App.Tests.Group;
 

@@ -10,6 +10,7 @@ using UiharuMind.Core.AI.Chat.Group;
 using UiharuMind.Core.AI.Execution.Assembly;
 using UiharuMind.Core.AI.Execution.ToolCall;
 using UiharuMind.Features.Conversation.Items;
+using UiharuMind.Features.Conversation.Turn;
 
 namespace UiharuMind.Features.Conversation.Group;
 

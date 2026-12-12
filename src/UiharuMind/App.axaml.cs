@@ -50,6 +50,7 @@ using UiharuMind.Features.Settings;
 using UiharuMind.Shared.Utils;
 
 using UiharuMind.Shared.WindowManagement;
+using UiharuMind.Features.Conversation.Turn;
 namespace UiharuMind;
 
 public partial class App : Application, ILogger, IDisposable

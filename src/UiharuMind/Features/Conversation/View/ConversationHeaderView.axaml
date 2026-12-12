@@ -1,0 +1,102 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:conv="clr-namespace:UiharuMind.Features.Conversation"
+             xmlns:panels="clr-namespace:UiharuMind.Features.Conversation.SidePanels"
+             xmlns:usage="clr-namespace:UiharuMind.Features.Models.Usage"
+             xmlns:loc="clr-namespace:UiharuMind.Shared.Markup"
+             mc:Ignorable="d" d:DesignWidth="760" d:DesignHeight="640"
+             x:Class="UiharuMind.Features.Conversation.View.ConversationHeaderView"
+             x:DataType="conv:ConversationViewModel">
+
+    <Border Grid.Row="0" Padding="14,10"
+            BorderBrush="{DynamicResource SemiGrey2}" BorderThickness="0,0,0,1">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+            <StackPanel MinWidth="0" VerticalAlignment="Center">
+                <TextBlock Text="{Binding Title}" FontSize="16"
+                           TextTrimming="CharacterEllipsis" MaxLines="1"
+                           IsVisible="{Binding Title, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Foreground="{DynamicResource SemiGrey7}" />
+                <!-- 元信息行:模型占剩余宽度(长名字自己截断),编号钉在右端,
+                     两者都短时中间留白,不会互相挤 -->
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <!-- 模型跟随会话。这里从前是一行只读文本,换模型要去右栏面板——
+                         于是子会话窗口(它只嵌 ConversationView,没有右栏)根本换不了。
+                         现在「显示当前模型」与「换模型」是同一个控件:点开是同一份
+                         SessionModelPanel,右栏那两份已撤掉,一个值不再有两处能改 -->
+                    <!-- HorizontalAlignment=Left 不能省:text-row 此前只用在 Auto 宽度的槽里
+                         (会话编号那个),放进 * 列才暴露出内容是居中的,模型名会缩进一块 -->
+                    <!-- 模型名与读数并排:内层网格让读数紧贴模型名右边(不是被 * 列推到行尾)。
+                         模型名按内容宽、最长 320px 截断,读数占剩下的余量 -->
+                    <Grid Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                    <Button Grid.Column="0" Classes="text-row" Padding="0" MaxWidth="320"
+                            HorizontalAlignment="Left" HorizontalContentAlignment="Left"
+                            IsVisible="{Binding SessionModelLabel, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                        <TextBlock Classes="muted"
+                                   Text="{Binding SessionModelLabel}"
+                                   TextTrimming="CharacterEllipsis" MaxLines="1" />
+                        <Button.Flyout>
+                            <Flyout Placement="BottomEdgeAlignedLeft" Content="{Binding SessionModel}">
+                                <!-- ContentTemplate 包一层：直接写 DataContext 绑定时，内容在绑定求值前会继承
+                                     父级 ConversationViewModel，编译绑定强转会抛 InvalidCastException；
+                                     Content 为 null 时模板不实例化，中间态不存在 -->
+                                <Flyout.ContentTemplate>
+                                    <DataTemplate DataType="panels:SessionModelViewData">
+                                        <Border Width="320" Padding="0" ClipToBounds="True">
+                                            <panels:SessionModelPanel />
+                                        </Border>
+                                    </DataTemplate>
+                                </Flyout.ContentTemplate>
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
+                    <!-- 供应商额度读数：紧贴<b>本会话</b>用的模型名——它报的就是这家供应商的额度,
+                         放在会话头才名实相符(顶栏那个模型下拉是全局选择,与本会话未必是一家)。
+                         没数据不占位;取数与轮询归公共调度器(ADR 0094) -->
+                    <usage:ProviderStatusIndicator Grid.Column="1" HorizontalAlignment="Left"
+                                                   VerticalAlignment="Center"
+                                                   Data="{Binding ProviderStatus}" />
+                    </Grid>
+
+                    <!-- 会话编号:ContinueSubAgent、日志与 Agent/Workspaces 房间目录认的都是它。
+                         显示短写省地方,点一下复制的是全串(悬停可见) -->
+                    <Button Grid.Column="1" Classes="text-row"
+                            Command="{Binding CopySessionIdCommand}"
+                            ToolTip.Tip="{Binding SessionIdFull}"
+                            IsVisible="{Binding SessionIdShort, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                        <TextBlock Classes="muted mono" FontSize="11"
+                                   Text="{Binding SessionIdShort}" />
+                    </Button>
+                </Grid>
+                <!-- 「交回主代理」的结果。那是一次性动作,没有别的反馈渠道 -->
+                <TextBlock Classes="muted" FontSize="11"
+                           Text="{Binding HandoffNotice}"
+                           TextTrimming="CharacterEllipsis" MaxLines="1"
+                           IsVisible="{Binding HandoffNotice, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                <ThemedIconButton IconName="search"
+                                  Command="{Binding Search.OpenCommand}"
+                                  ToolTips="{loc:Loc ConversationSearchOpenTip}" />
+                <!-- 子会话专属:把结论交回派它出来的那个会话。会话级动作,
+                     与「重新生成」同一形态放在头部——输入区那一行已经满了 -->
+                <ThemedIconButton IconName="import"
+                                  Command="{Binding HandBackToParentCommand}"
+                                  IsVisible="{Binding IsSubSession}"
+                                  ToolTips="{loc:Loc SubAgentHandBackTip}" />
+                <!-- 从这里建群：单聊拉别的角色另开一个群（方案 v6 §6.6b 规则 5）；群聊则另开一个参数照抄的群（见 GroupFromGroup） -->
+                <ThemedIconButton IconName="users-round"
+                                  Command="{Binding CreateGroupFromHereCommand}"
+                                  IsVisible="{Binding CanCreateGroupFromHere}"
+                                  ToolTips="{Binding CreateGroupFromHereToolTip}" />
+                <ThemedIconButton IconName="repeat"
+                                  Command="{Binding RegenerateLastCommand}"
+                                  IsVisible="{Binding CanRegenerate}"
+                                  ToolTips="{loc:Loc RegenerateBtn}" />
+                <ContentPresenter
+                    Content="{Binding HeaderExtra, RelativeSource={RelativeSource AncestorType=conv:ConversationView}}" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

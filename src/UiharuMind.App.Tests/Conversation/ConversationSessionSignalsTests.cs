@@ -14,6 +14,9 @@ using UiharuMind.Core.AI.Character;
 using UiharuMind.Core.AI.Chat;
 using UiharuMind.Features.Conversation;
 using UiharuMind.Features.Conversation.Items;
+using UiharuMind.Features.Conversation.Turn;
+using UiharuMind.Features.Conversation.Stream;
+using UiharuMind.Features.Conversation.Session;
 
 namespace UiharuMind.App.Tests.Conversation;
 

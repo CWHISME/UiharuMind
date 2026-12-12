@@ -10,6 +10,7 @@
 using UiharuMind.Core.AI.Chat;
 using UiharuMind.Core.AI.Execution.Tools;
 using UiharuMind.Features.Conversation;
+using UiharuMind.Features.Conversation.Composer;
 
 namespace UiharuMind.App.Tests.Conversation;
 

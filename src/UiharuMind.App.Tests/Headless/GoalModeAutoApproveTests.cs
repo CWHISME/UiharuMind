@@ -17,6 +17,7 @@ using UiharuMind.Features.Conversation.Items;
 using UiharuMind.Features.Conversation.Single;
 using UiharuMind.Generated;
 using UiharuMind.Shared.Services;
+using UiharuMind.Features.Conversation.Stream;
 
 namespace UiharuMind.App.Tests.Headless;
 

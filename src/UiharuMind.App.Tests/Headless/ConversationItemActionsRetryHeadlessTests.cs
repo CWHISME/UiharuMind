@@ -4,6 +4,7 @@ using UiharuMind.Core.AI.Chat;
 using UiharuMind.Features.Conversation;
 using UiharuMind.Features.Conversation.Items;
 using UiharuMind.App.Tests.TestDoubles;
+using UiharuMind.Features.Conversation.Stream;
 
 namespace UiharuMind.App.Tests.Headless;
 

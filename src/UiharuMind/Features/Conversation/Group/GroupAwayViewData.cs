@@ -12,6 +12,7 @@ using UiharuMind.Core.AI.Execution.History;
 using UiharuMind.Features.Conversation.SidePanels;
 using UiharuMind.Generated;
 using UiharuMind.Shared.Services;
+using UiharuMind.Features.Conversation.Turn;
 
 namespace UiharuMind.Features.Conversation.Group;
 

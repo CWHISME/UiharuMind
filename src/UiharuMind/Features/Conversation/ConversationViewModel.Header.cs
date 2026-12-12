@@ -38,6 +38,7 @@ using UiharuMind.Features.Conversation.Stream;
 using UiharuMind.Features.Models.Usage;
 using UiharuMind.Generated;
 using UiharuMind.Shared.Services;
+using UiharuMind.Features.Conversation.Session;
 
 namespace UiharuMind.Features.Conversation;
 

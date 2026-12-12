@@ -11,6 +11,7 @@ using UiharuMind.Core.AI.Chat;
 using UiharuMind.Core.AI.Chat.Single.GoalMode;
 using UiharuMind.Generated;
 using UiharuMind.Shared.Services;
+using UiharuMind.Features.Conversation.Turn;
 
 namespace UiharuMind.Features.Conversation.Single;
 

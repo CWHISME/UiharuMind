@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
@@ -13,6 +13,7 @@ using UiharuMind.Core.AI.Execution;
 using UiharuMind.Core.AI.Execution.History;
 using UiharuMind.Generated;
 using UiharuMind.Shared.Services;
+using UiharuMind.Features.Conversation.Session;
 
 namespace UiharuMind.Features.Conversation.SidePanels;
 

@@ -17,6 +17,7 @@ using UiharuMind.Core.AI.Execution.Tools.BackgroundTasks;
 using UiharuMind.Generated;
 using UiharuMind.Shared.Services;
 using UiharuMind.Shared.Utils;
+using UiharuMind.Features.Conversation.Turn;
 
 namespace UiharuMind.Features.Conversation.Group;
 

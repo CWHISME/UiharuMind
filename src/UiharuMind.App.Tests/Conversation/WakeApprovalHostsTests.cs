@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.AI;
 using UiharuMind.Core.AI.Execution;
 using UiharuMind.Features.Conversation;
+using UiharuMind.Features.Conversation.Turn;
 
 namespace UiharuMind.App.Tests.Conversation;
 

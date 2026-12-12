@@ -4,6 +4,7 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:conv="clr-namespace:UiharuMind.Features.Conversation"
+             xmlns:composer="clr-namespace:UiharuMind.Features.Conversation.Composer"
              xmlns:pages="clr-namespace:UiharuMind.Features.Conversation.Pages"
              xmlns:panels="clr-namespace:UiharuMind.Features.Conversation.SidePanels"
              xmlns:sessions="clr-namespace:UiharuMind.Features.Conversation.SessionList"
@@ -173,7 +174,7 @@
                                            Text="{loc:Loc AgentTodoEmpty}" />
                                 <ItemsControl ItemsSource="{Binding Conversation.Todos}">
                                     <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="conv:TodoDisplayItem">
+                                        <DataTemplate x:DataType="composer:TodoDisplayItem">
                                             <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,3">
                                                 <TextBlock Text="{Binding StatusGlyph}" FontSize="12"
                                                            Foreground="{DynamicResource SemiBlue5}" />

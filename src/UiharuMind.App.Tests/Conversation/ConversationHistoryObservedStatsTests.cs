@@ -6,6 +6,7 @@ using UiharuMind.Features.Conversation;
 using UiharuMind.Features.Conversation.Items;
 using UiharuMind.Generated;
 using UiharuMind.Shared.Services;
+using UiharuMind.Features.Conversation.Stream;
 
 namespace UiharuMind.App.Tests.Conversation;
 
