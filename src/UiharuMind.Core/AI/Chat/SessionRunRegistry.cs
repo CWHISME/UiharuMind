@@ -7,6 +7,8 @@
  * https://github.com/CWHISME/UiharuMind
  ****************************************************************************/
 
+using UiharuMind.Core.Core.SimpleLog;
+
 namespace UiharuMind.Core.AI.Chat;
 
 /// <summary>会话运行态</summary>
@@ -40,8 +42,19 @@ public sealed class SessionRunRegistry
     private readonly Dictionary<string, int> _approvals = new(); //会话 → 卡在审批上的轮次数
 
     /// <summary>
-    /// 某个会话的运行态变了。<b>可能来自后台线程</b>（无头执行不在 UI 线程上），
-    /// 界面订阅方自行 marshal
+    /// 某个会话的运行态变了。可能来自后台线程（无头执行不在 UI 线程上）。
+    ///
+    /// <para>
+    /// <b>回调在改状态的那个线程上同步跑</b>——而这多半是某一轮的收尾（<see cref="BeginRun"/>
+    /// 作用域的 <c>Dispose</c>、审批的收放），用户那一轮甚至可能落在 UI 线程的续体上。
+    /// 所以订阅方在这里只许做两件事：判归属，然后 <c>Post</c> 出去。读盘、扫历史、等锁
+    /// 都别做，那等于把它们压进那一轮的 finally，点一下停止、跑完一轮都可能先卡一下。
+    /// </para>
+    /// <para>
+    /// 顺序是「改状态的先后次序」，且<b>同步</b>：目标模式靠「收场广播早于自己那一轮清 IsRunning」
+    /// 决定由谁排下一次唤醒（见 <c>GoalModeController.OnTurnEnded</c> 的 <c>settled</c>）。
+    /// 这个事件不能改成排队延迟发送，那会把这个先后颠倒过来。
+    /// </para>
     /// </summary>
     public event Action<string>? StateChanged;
 
@@ -54,7 +67,28 @@ public sealed class SessionRunRegistry
     public void NotifyStateChanged(string? sessionId)
     {
         if (string.IsNullOrEmpty(sessionId)) return;
-        StateChanged?.Invoke(sessionId);
+        RaiseStateChanged(sessionId);
+    }
+
+    /// <summary>
+    /// 逐个回调、各自 <c>try</c>。多播委托一次 <c>Invoke</c> 里，头一个订阅方抛异常，
+    /// 后面的人就再也收不到——而这条广播是界面追上真实状态的唯一信号，丢一条就有一处停在旧值上；
+    /// 更糟的是它会顺着 <c>Dispose</c> 抛进那一轮的收尾，把取消与结算搅乱。
+    /// </summary>
+    private void RaiseStateChanged(string sessionId)
+    {
+        if (StateChanged?.GetInvocationList() is not { } handlers) return;
+        foreach (Delegate handler in handlers)
+        {
+            try
+            {
+                ((Action<string>)handler)(sessionId);
+            }
+            catch (Exception e)
+            {
+                Log.Error($"Run state listener failed: session={sessionId}: {e}");
+            }
+        }
     }
 
     /// <summary>
@@ -134,7 +168,7 @@ public sealed class SessionRunRegistry
             _runs[sessionId] = 1;
         }
 
-        StateChanged?.Invoke(sessionId);
+        RaiseStateChanged(sessionId);
         return new Scope(this, sessionId, _runs, alreadyCounted: true);
     }
 
@@ -153,7 +187,7 @@ public sealed class SessionRunRegistry
             counters[sessionId] = counters.GetValueOrDefault(sessionId) + 1;
         }
 
-        StateChanged?.Invoke(sessionId);
+        RaiseStateChanged(sessionId);
     }
 
     private void Decrease(string sessionId, Dictionary<string, int> counters)
@@ -165,7 +199,7 @@ public sealed class SessionRunRegistry
             else counters.Remove(sessionId);
         }
 
-        StateChanged?.Invoke(sessionId);
+        RaiseStateChanged(sessionId);
     }
 
     /// <summary>计数作用域。重复 Dispose 只减一次(using 嵌 return 时容易发生)</summary>

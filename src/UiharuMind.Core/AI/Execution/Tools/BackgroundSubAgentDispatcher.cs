@@ -1,4 +1,4 @@
-﻿/****************************************************************************
+/****************************************************************************
  * Copyright (c) 2024 CWHISME
  *
  * UiharuMind v0.0.1
@@ -337,8 +337,13 @@ public static class BackgroundSubAgentDispatcher
     internal static void RefreshHandoffQueued(string parentId)
     {
         if (string.IsNullOrEmpty(parentId)) return;
+        // 先看有没有排着的：这条挂在「会话转空闲」上，每轮都会走一遍，
+        // 没排队时不该为了读历史把父会话从盘上 Load 回来（Load 可能真读盘）
+        IReadOnlyList<string> queued = QueuedSnapshot(parentId).ToArray();
+        if (queued.Count == 0) return;
+
         ChatSession? parent = SessionManager.Instance.Load(parentId);
-        foreach (string subSessionId in QueuedSnapshot(parentId))
+        foreach (string subSessionId in queued)
         {
             if (parent != null && ReportStillUnread(parent.History, subSessionId)) continue;
             ClearHandoffQueued(parentId, subSessionId);

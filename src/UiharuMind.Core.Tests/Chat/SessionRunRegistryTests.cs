@@ -107,4 +107,21 @@ public class SessionRunRegistryTests
 
         Assert.Equal(["a", "a"], notified);
     }
+
+    /// <summary>
+    /// 一个订阅方抛异常不该挡住后面的：多播委托一次 <c>Invoke</c> 里，头一个抛出，余下就再也收不到，
+    /// 而这条广播是界面追上真实状态的唯一信号；更糟的是它会顺着 <c>Dispose</c> 抛进那一轮的收尾
+    /// </summary>
+    [Fact]
+    public void StateChanged_OneThrowingListenerDoesNotStarveTheRest()
+    {
+        SessionRunRegistry registry = new();
+        List<string> notified = new();
+        registry.StateChanged += _ => throw new InvalidOperationException("boom");
+        registry.StateChanged += notified.Add;
+
+        registry.BeginRun("a").Dispose(); //抛不出去才算通过
+
+        Assert.Equal(["a", "a"], notified);
+    }
 }
