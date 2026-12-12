@@ -7,7 +7,8 @@ namespace UiharuMind.Core.Tests.Execution;
 /// <summary>
 /// 记忆压缩末尾的回查段。和委派清单同一条取舍：<b>不由模型写</b>，从历史现算——
 /// 原话是约束的第一手来源，"别动 X"这种话正是摘要最容易丢的。
-/// 用户本人与派活方（主代理）插话都算，并且有界：条数封顶 30，逐条原文不截断。
+/// 用户本人与派活方（主代理）插话都算，并且有界：条数封顶（<see cref="HistoryHandoff.RecallUserMessages"/>），
+/// 逐条原文不截断。这里断言的是「从末尾连续往前带、不跳条」，不钉具体条数。
 /// </summary>
 public class HistoryHandoffRecallTests
 {
@@ -63,8 +64,9 @@ public class HistoryHandoffRecallTests
 
         List<string> quotes = QuoteLines(HistoryHandoff.BuildRecall(history, null));
 
-        Assert.Equal(30, quotes.Count);
-        Assert.StartsWith("- #11:", quotes[0]); //连续地往前带,不跳条
+        int kept = HistoryHandoff.RecallUserMessages; //条数是可调口径，期望从代码里推，别钉死数字
+        Assert.Equal(kept, quotes.Count);
+        Assert.StartsWith($"- #{41 - kept}:", quotes[0]); //连续地往前带,不跳条
         Assert.StartsWith("- #40:", quotes[^1]); //最新的在最后
     }
 
@@ -77,9 +79,10 @@ public class HistoryHandoffRecallTests
 
         List<string> quotes = QuoteLines(HistoryHandoff.BuildRecall(history, null));
 
-        Assert.Equal(30, quotes.Count);
+        int kept = HistoryHandoff.RecallUserMessages;
+        Assert.Equal(kept, quotes.Count);
         Assert.All(quotes, line => Assert.Contains(new string('字', 1000), line)); //原文不截断
-        Assert.StartsWith("- #11:", quotes[0]);
+        Assert.StartsWith($"- #{41 - kept}:", quotes[0]);
         Assert.StartsWith("- #40:", quotes[^1]);
     }
 

@@ -72,7 +72,8 @@ public static class HistoryHandoff
     private const double NoteBudgetRatio = 0.1; //记忆压缩自己占输入预算的比例
     private const int MinNoteTokens = 400;
     private const int MaxNoteTokens = 30000;
-    private const int RecallUserMessages = 10; //回忆段最多带几条原话(含派活方插话);逐条原文不截断
+    /// <summary>回忆段最多带几条原话（含派活方插话）；逐条原文不截断，只封条数</summary>
+    public const int RecallUserMessages = 10;
 
     // 这些 user 消息不是任务指令原话:群里别人的发言、知识库片段、目标模式的系统注入。
     // 派活方(主代理)插话算原话——对子会话来说那就是任务与约束的第一手来源,正文自带【主代理】前缀,来源分得清。
