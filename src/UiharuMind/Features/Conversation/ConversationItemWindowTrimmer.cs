@@ -225,6 +225,10 @@ public sealed class ConversationItemWindowTrimmer
     /// 这是一轮内部唯一安全的切点：一条助手消息可以摊成思考段 + 正文 + 若干工具卡，
     /// 它们共享同一个来源消息，从中间切开会让窗口起点指向一条<b>已经渲染出一半</b>的消息，
     /// 「加载更早」把它整条取回来时就会重复。按来源消息换人处切，切出来的两段各自完整。
+    ///
+    /// 「是不是同一条」按<b>稳定标识</b>比，与上面的锚点定位同一口径：历史被冷卸载换过实例后，
+    /// 同一条消息的两批条目各握着不同实例，按引用比会把它们判成两条不同的消息，切点因此落进
+    /// 一条消息的中间——那正是这条规则要避开的。
     /// </summary>
     /// <param name="from">理想切点</param>
     /// <returns>锚点条目下标；没有可用锚点时为 -1</returns>
@@ -233,7 +237,8 @@ public sealed class ConversationItemWindowTrimmer
         for (int i = Math.Min(from, _sink.Count - 1); i > 0; i--)
         {
             if (_sink.Items[i].SourceMessage is not { } source) continue;
-            if (!ReferenceEquals(_sink.Items[i - 1].SourceMessage, source)) return i;
+            if (_sink.Items[i - 1].SourceMessage is not { } previous) return i;
+            if (ChatMessageIdentity.Ensure(previous) != ChatMessageIdentity.Ensure(source)) return i;
         }
 
         return -1;

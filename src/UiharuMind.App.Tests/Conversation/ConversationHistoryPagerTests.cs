@@ -74,7 +74,7 @@ public class ConversationHistoryPagerTests
     /// <summary>
     /// 对账重放不能把整段历史一次性实体化。窗口起点被推到历史开头、历史又涨到几千条时，
     /// 旧实现从起点画到末尾——非虚拟化列表当场几千条目，UI 冻结、内存暴涨。
-    /// 现在只画一个窗口，起点仍保住（用户翻到哪就从哪重画），画完按预算收口。
+    /// 现在只画末尾一个窗口：起点还在末尾一窗之内就保住，否则收到末尾一窗。
     /// </summary>
     [Fact]
     public void ReplayBounded_WithAncientWindowStart_DrawsOnlyOneWindow()
@@ -85,8 +85,30 @@ public class ConversationHistoryPagerTests
 
         fixture.Pager.ReplayBounded(fixture.History);
 
-        Assert.Equal(1, fixture.Pager.Window.Start); //起点没被重置到首屏；全量画再裁会把它推到末尾
-        Assert.Same(fixture.History[1], fixture.Items[0].SourceMessage); //从保住的那一段开始画
+        Assert.Equal(HistoryWindow.DefaultSize, fixture.Items.Count); //整段历史只画了一窗
+        Assert.Equal(3990, fixture.Pager.Window.Start); //起点收到末尾一窗之内，不再停在 1
+        Assert.Same(fixture.History[^1], fixture.Items[^1].SourceMessage);
+    }
+
+    /// <summary>
+    /// 有界重放<b>必须画到历史末尾</b>：窗口的语义一直是 [起点, 末尾)，条目就是这一段。
+    /// 只按旧起点画一窗、不碰末尾，就等于把「最新那几条」从界面上摘掉；而窗口起点和条目数
+    /// 都没留痕，下一拍对账算出同一个缺，再画同一段老内容——界面永远停在那里，
+    /// 只有搜索跳到最新才救得回来（实机：会话正常跑，最新消息怎么都不显示）。
+    /// </summary>
+    [Fact]
+    public void ReplayBounded_WithAncientStart_StillDrawsTheTail()
+    {
+        Fixture fixture = new(4000, maxItems: 25);
+        fixture.Pager.Replay(fixture.History, liveTail: false);
+        fixture.Pager.Window.SetStart(1000); //用户往前翻过很多窗之后留下的起点
+
+        fixture.Pager.ReplayBounded(fixture.History);
+
+        Assert.Same(fixture.History[^1], fixture.Items[^1].SourceMessage);
+        Assert.Equal(HistoryWindow.DefaultSize, fixture.Items.Count);
+        Assert.Equal(3990, fixture.Pager.Window.Start); //起点收到末尾一窗之内，与条目对齐
+        Assert.False(fixture.Pager.HasLaterMessages);
     }
 
     /// <summary>

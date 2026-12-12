@@ -36,8 +36,8 @@ public interface IConversationReconcileHost
     ChatSession? CurrentSession { get; }
 
     /// <summary>
-    /// 重放当前窗口。起点由开窗那边保住、条数受它的上限约束，重放后立即收口——
-    /// 对账只判「该不该重画」，画多少归开窗那边管。
+    /// 重放当前窗口：只画<b>末尾一窗</b>、画完立即收口——对账只判「该不该重画」，画多少归开窗那边管。
+    /// <b>必须画到历史末尾</b>：窗口就是「[起点, 末尾)」，丢掉末尾等于让界面永远停在半途。
     /// </summary>
     /// <param name="history">当前完整历史</param>
     void ReplayBounded(IReadOnlyList<ChatMessage> history);

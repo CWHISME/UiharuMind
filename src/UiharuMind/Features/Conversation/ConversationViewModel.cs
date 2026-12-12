@@ -1644,13 +1644,22 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
 
     private void OnStopSending()
     {
+        // 这条路整段跑在 UI 线程上，而 CancellationTokenSource.Cancel 会在<b>调用线程</b>上同步跑完
+        // 所有已注册回调（HTTP 断流、MCP 子进程收尾、本地推理中止都在里面）。唤醒轮比普通轮次
+        // 多好几层嵌套的令牌，卡与假死只会在这一格里咬人，所以四段各自打点：
+        // 置 UIHARU_STARTUP_PROBE=1 复现一次，日志里就有名字指着该改的那一段
+        long stopBegin = StartupPhaseProbe.Begin();
         _turns.Cancel(); //还卡在装配阶段时也要停得下来
+        StartupPhaseProbe.End("conversation/stop:turns", stopBegin);
         // 外驱时要停的是别处那一轮——自己的 driver 根本没在跑。
         // 停止按钮既然显示出来了就必须真能停,否则是个骗人的按钮
         if (IsExternallyDriven) TurnDriver.CancelSession(CurrentMeta?.SessionId);
+        StartupPhaseProbe.End("conversation/stop:driver", stopBegin);
         // 群壳的「在跑」是调度器那一圈,停它才停得下当前发言人与后面还没轮到的人
         Group?.Stop();
+        StartupPhaseProbe.End("conversation/stop:group", stopBegin);
         _transcript.CancelPendingApprovals();
+        StartupPhaseProbe.End("conversation/stop:approvals", stopBegin);
         _ = Interjections.CancelAllAsync(); //停止后待发的插话不该还挂在输入区,也从队列撤掉
     }
 

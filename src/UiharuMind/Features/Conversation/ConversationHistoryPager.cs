@@ -55,7 +55,7 @@ public sealed partial class ConversationHistoryPager : ObservableObject
     private readonly ConversationItemWindowTrimmer _trimmer;
     private bool _historyUnreadable; //上一次取历史是否读不到;警告沿边打,见 TakeHistory
 
-    /// <summary>渲染窗口。对账重放要原位保住用户已翻出的那一段，所以与它共用</summary>
+    /// <summary>渲染窗口。重放、续窗、裁剪与对账共用这一份：起点、脱离状态、首屏欠账只有它能改</summary>
     internal HistoryWindow Window { get; } = new();
 
     /// <summary>
@@ -105,17 +105,29 @@ public sealed partial class ConversationHistoryPager : ObservableObject
     }
 
     /// <summary>
-    /// 对账判定分歧后的重放：保住用户翻出的起点，但只画一个窗口，画完立即按预算收口。
+    /// 对账判定分歧后的重放：只画<b>末尾一窗</b>，画完立即按预算收口。
     ///
     /// <para>
-    /// 与 <see cref="Replay"/> 共用窗口口径，差别只在起点不重置。分歧时起点可能停在很旧的条码上
-    /// （历史被冷卸载换过实例），若无上界就会把整段历史一次性实体化。对账发生在轮末，
-    /// 后面没有消息边界会替我们裁，所以收口必须在这里做。
+    /// 窗口的语义一直是「[起点, 历史末尾) 这一段就是界面上的条目」（见 <see cref="Window"/>），
+    /// 裁剪挪起点、续窗退起点，都在这条链上。所以重放<b>必须画到末尾</b>：只按旧起点画一窗、
+    /// 把末尾丢掉，界面就停在历史半途，而起点与条目数都没留痕——下一拍对账算出同一个缺、
+    /// 再画同一段老内容，永远回不到最新（实机：会话正常跑，最新消息怎么都不显示，
+    /// 只有搜索跳到最新才救得回来）。
+    /// </para>
+    /// <para>
+    /// 上界仍然要：分歧时起点可能停在很旧的条码上（历史被冷卸载换过实例），
+    /// 从那里画到末尾就是整段历史一次性实体化。所以起点超出末尾一窗时收到末尾一窗内——
+    /// 用户翻出的位置因此让位，但「界面必须跟着末尾」是这里更硬的一条。
+    /// 对账发生在轮末，后面没有消息边界会替我们裁，收口也得在这里做。
     /// </para>
     /// </summary>
     /// <param name="history">当前完整历史</param>
     public void ReplayBounded(IReadOnlyList<ChatMessage> history)
     {
+        // 脱离末尾时窗口终点在中间，这里的「画到末尾」会把用户停的那一段整个换掉。
+        // 调用方本来就都先挡了这一下，但这条约束属于窗口，跟着窗口放才不会多一个调用点就破
+        if (Window.IsDetached) return;
+
         int count = history.Count;
         if (count == 0)
         {
@@ -126,12 +138,12 @@ public sealed partial class ConversationHistoryPager : ObservableObject
             return;
         }
 
-        int from = Window.Start >= count ? Math.Max(0, count - Window.Size) : Math.Max(0, Window.Start);
-        int to = Math.Min(count, from + Window.Size);
+        // 起点只允许落在「末尾一窗」之内：起点本来就靠近末尾就原样保住，否则收到末尾一窗
+        int from = Math.Max(0, Math.Max(Window.Start, count - Window.Size));
 
         _sink.DiscardAll();
         Window.SetStart(from);
-        _renderer.Append(history, from, to, liveTail: false);
+        _renderer.Append(history, from, count, liveTail: false);
         SyncFlags();
         TrimToBudget();
     }
@@ -254,9 +266,6 @@ public sealed partial class ConversationHistoryPager : ObservableObject
 
         return null;
     }
-
-    /// <summary>窗口被别处改过（对账重放挪了起点）：把状态位重新投影出来</summary>
-    public void NotifyWindowChanged() => SyncFlags();
 
     // 窗口变了之后把状态位投影出来
     private void SyncFlags()

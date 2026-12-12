@@ -337,6 +337,7 @@ public class HistoryCatchUpTests
 
         Assert.True(host.UsedBoundedReplay, "轮末该转有界重放，不该全量 append");
         Assert.True(items.Count <= HistoryWindow.DefaultSize, $"重放只画一个窗口，实际 {items.Count} 条");
+        Assert.Same(session.History[^1], items[^1].SourceMessage); //画的是末尾那一窗，最新一条必须在
         Assert.All(items, item => Assert.NotSame(pending, item)); //临时条目被定格重放销掉
     }
 
@@ -402,7 +403,7 @@ public class HistoryCatchUpTests
         /// <summary>缺得太多时应当转有界重放，而不是全量 append</summary>
         public bool UsedBoundedReplay { get; private set; }
 
-        /// <summary>替身的有界重放：与真实 Pager 同口径——一个窗口、画完不清空历史来源</summary>
+        /// <summary>替身的有界重放：与真实 Pager 同口径——只画末尾一窗、清屏但不换会话状态</summary>
         public void ReplayBounded(IReadOnlyList<ChatMessage> history)
         {
             UsedBoundedReplay = true;
@@ -412,11 +413,10 @@ public class HistoryCatchUpTests
                 Window.Clear();
                 return;
             }
-            int from = Window.Start >= history.Count
-                ? Math.Max(0, history.Count - Window.Size)
-                : Math.Max(0, Window.Start);
-            int to = Math.Min(history.Count, from + Window.Size);
-            foreach (ConversationItemBase item in renderer.Build(history, from, to))
+            // 起点只在末尾一窗之内才保得住，否则收到末尾——丢掉末尾就是「界面停在历史半途」
+            int from = Math.Max(0, Math.Max(Window.Start, history.Count - Window.Size));
+            Window.SetStart(from);
+            foreach (ConversationItemBase item in renderer.Build(history, from, history.Count))
             {
                 _ = _sink.Add(item);
             }
