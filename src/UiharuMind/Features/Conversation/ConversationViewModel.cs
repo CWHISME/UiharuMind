@@ -1643,15 +1643,47 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
         ScrollToEnd = true;
     }
 
+    /// <summary>
+    /// 停止按钮：<b>取消本身不在 UI 线程上跑</b>。
+    ///
+    /// <see cref="CancellationTokenSource.Cancel"/> 会在<b>调用线程</b>上同步跑完所有已注册回调
+    /// （BCL 语义）：HTTP 断流、MCP 子进程收尾、本地推理中止都在里面。唤醒轮（目标模式、
+    /// 子代理报告唤起的那些）比普通轮次多几层嵌套令牌，压在 UI 线程上就是「点一下停止卡一下」，
+    /// 卡得久一点就是假死。收尾不要求在点击这一帧完成，所以整段交出去；
+    /// 按钮与跑表的复位仍由驱动状态回调驱动，口径不变。
+    /// </summary>
     private void OnStopSending()
     {
-        _turns.Cancel(); //还卡在装配阶段时也要停得下来
-        // 外驱时要停的是别处那一轮——自己的 driver 根本没在跑。
-        // 停止按钮既然显示出来了就必须真能停,否则是个骗人的按钮
-        if (IsExternallyDriven) TurnDriver.CancelSession(CurrentMeta?.SessionId);
+        // 这两个必须在 UI 线程上先读：它们是视图状态，交出去之后就读到别人的了
+        bool externallyDriven = IsExternallyDriven;
+        string? sessionId = CurrentMeta?.SessionId;
+        long cancelBegin = StartupPhaseProbe.Begin();
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                _turns.Cancel(); //还卡在装配阶段时也要停得下来
+                // 外驱时要停的是别处那一轮——自己的 driver 根本没在跑。
+                // 停止按钮既然显示出来了就必须真能停,否则是个骗人的按钮
+                if (externallyDriven) TurnDriver.CancelSession(sessionId);
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"Cancel turn off the UI thread failed: {e.Message}");
+            }
+            finally
+            {
+                StartupPhaseProbe.End("conversation/stop:cancel", cancelBegin);
+            }
+
+            // 令牌先停、再收卡：反过来的话那张「已拒」的回应可能让这一轮抢在取消落地前
+            // 又发一次请求。卡在界面集合上，回 UI 线程收
+            Dispatcher.UIThread.Post(_transcript.CancelPendingApprovals);
+        });
+
         // 群壳的「在跑」是调度器那一圈,停它才停得下当前发言人与后面还没轮到的人
         Group?.Stop();
-        _transcript.CancelPendingApprovals();
         _ = Interjections.CancelAllAsync(); //停止后待发的插话不该还挂在输入区,也从队列撤掉
     }
 
