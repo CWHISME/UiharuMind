@@ -10,7 +10,7 @@
 | `View/` | 会话区的三段视图（头部 / 消息流 / composer）与视图侧机器（视口、跟底、滚轮续窗、搜索跳转的滚动） | `ConversationStreamView.axaml.cs` |
 | `Stream/` | 条目怎么产生、留多少、怎么跟历史对账 | `Stream/README.md`（含七条不变量） |
 | `Composer/` | 输入区那一排控件的数据：附件盘、补全、插话队列、状态行、工具行文案 | `AttachmentTrayViewData.cs` |
-| `Items/` | 条目类型与它们的卡片视图，以及条目上的编辑/删除/分叉/重试与流式配对 | `ConversationItems.cs` |
+| `Items/` | 条目类型与它们的卡片视图，以及条目上的编辑/删除/分叉/重试与流式配对 | `ThinkingItem.cs` / `ToolCallItem.cs` / `DiffLineView.cs` / `AgentContentFormatter.cs` / `HandoffItems.cs` |
 | `Turn/` | 一轮怎么跑、会话信号、旁观别人的轮、唤醒与审批认领 | `ConversationTurnRunner.cs` |
 | `Session/` | 会话装配、信号订阅、朗读、工作区 MCP 确认 | `ConversationSessionBinder.cs` |
 | `Group/` | 群壳、群成员、离席、建群 | `GroupShellViewData.cs` |

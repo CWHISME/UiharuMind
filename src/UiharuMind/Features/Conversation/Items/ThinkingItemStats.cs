@@ -20,8 +20,7 @@ namespace UiharuMind.Features.Conversation.Items;
 /// <summary>
 /// 思考条目的统计侧：速度、节流、回放冻结、写回历史。
 ///
-/// 单独一个文件：<see cref="ConversationItems"/> 已 800+ 行，统计逻辑自成一切片，
-/// 与截断/订阅/审批各不相干，不再往那里面堆。
+/// 单独一个文件：统计自成一切片，与截断、订阅、审批各不相干。
 /// </summary>
 public partial class ThinkingItem
 {
