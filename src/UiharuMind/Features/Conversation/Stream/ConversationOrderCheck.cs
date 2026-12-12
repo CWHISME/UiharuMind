@@ -11,7 +11,7 @@ using System.Collections.Generic;
 using Microsoft.Extensions.AI;
 using UiharuMind.Features.Conversation.Items;
 
-namespace UiharuMind.Features.Conversation;
+namespace UiharuMind.Features.Conversation.Stream;
 
 /// <summary>
 /// 界面条目与历史的<b>对账</b>：它们的先后顺序还对得上吗、尾部有没有漏画。
@@ -26,6 +26,10 @@ namespace UiharuMind.Features.Conversation;
 /// <para>
 /// 现在改成<b>逐条问「这条消息画出来了没有」</b>：漏画就是漏画，画过就是画过，
 /// 不再有「缺几条」这个中间量，也就不存在减法算错。
+/// </para>
+/// <para>
+/// <b>入口</b>：<see cref="FindDivergence"/> 顺序对不对 · <see cref="FindMissingTailStart"/> 尾部漏没漏 ·
+/// <see cref="ProducesOwnItems"/>「这条消息该不该有自己的条目」（前两者的共同判据）
 /// </para>
 /// </summary>
 public static class ConversationOrderCheck

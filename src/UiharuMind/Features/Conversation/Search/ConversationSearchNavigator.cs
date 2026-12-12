@@ -12,6 +12,7 @@ using System.Collections.Generic;
 using Microsoft.Extensions.AI;
 using UiharuMind.Core.AI.Chat.Search;
 using UiharuMind.Features.Conversation.Items;
+using UiharuMind.Features.Conversation.Stream;
 
 namespace UiharuMind.Features.Conversation.Search;
 

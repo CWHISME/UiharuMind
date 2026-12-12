@@ -12,7 +12,7 @@ using System.Collections.Generic;
 using Microsoft.Extensions.AI;
 using UiharuMind.Features.Conversation.Items;
 
-namespace UiharuMind.Features.Conversation;
+namespace UiharuMind.Features.Conversation.Stream;
 
 /// <summary>
 /// 开窗的「脱离末尾」那一半：搜索跳到旧消息时截断重载、往后续、回到最新，
@@ -20,6 +20,13 @@ namespace UiharuMind.Features.Conversation;
 ///
 /// 规矩只有一条：<b>动历史的人都经过这里</b>。脱离期间末尾没画，追加就先回到最新；
 /// 删改就按下标修正窗口——窗口记的是下标，不修正的话往前往后续都会跳过同样多条
+///
+/// <para>
+/// <b>入口</b>：<see cref="JumpTo"/> 截断重载 · <see cref="LoadEarlierToward"/> 有轮在跑时往前续 ·
+/// <see cref="LoadLater"/> 往下续 · <see cref="ReturnToLatest"/> 回到最新 ·
+/// <see cref="AppendPersisted"/> 落盘追加 · <see cref="NoteRemoved"/> 删除修正。
+/// 跟着末尾那一半见 <c>ConversationHistoryPager.cs</c>
+/// </para>
 /// </summary>
 public sealed partial class ConversationHistoryPager
 {

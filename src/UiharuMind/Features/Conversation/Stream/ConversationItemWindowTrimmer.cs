@@ -13,7 +13,7 @@ using Microsoft.Extensions.AI;
 using UiharuMind.Core.AI.Chat;
 using UiharuMind.Features.Conversation.Items;
 
-namespace UiharuMind.Features.Conversation;
+namespace UiharuMind.Features.Conversation.Stream;
 
 /// <summary>
 /// 运行期渲染窗口裁剪：把长会话在<b>直播过程中</b>涨上来的条目按上限裁回去。
@@ -45,6 +45,10 @@ namespace UiharuMind.Features.Conversation;
 ///
 /// 与 <see cref="ConversationItemActions"/> 是同一层的兄弟：都只吃 <c>Items</c> 加一两个
 /// 窄依赖，由 <see cref="ConversationViewModel"/> 组合进来，彼此不知道对方存在。
+///
+/// <para>
+/// <b>入口</b>：<see cref="TrimIfNeeded"/> 运行期上限 · <see cref="TrimToBackgroundBudget"/> 切走之后
+/// </para>
 /// </summary>
 public sealed class ConversationItemWindowTrimmer
 {

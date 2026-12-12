@@ -18,7 +18,7 @@ using UiharuMind.Core.Core.Diagnostics;
 using UiharuMind.Core.Core.SimpleLog;
 using UiharuMind.Features.Conversation.Items;
 
-namespace UiharuMind.Features.Conversation;
+namespace UiharuMind.Features.Conversation.Stream;
 
 /// <summary>
 /// 会话流的历史开窗：首屏回放、往前续窗、补齐首窗，以及运行期与切走之后的裁剪。
@@ -26,6 +26,14 @@ namespace UiharuMind.Features.Conversation;
 /// 会话流没有虚拟化，「界面上留多少条目」就是排版与内存的成本，这件事只在这里管。
 /// 对外只给意图（回放、往前翻、按预算收），窗口怎么开、上限是多少都不外露。
 /// 搜索跳到旧消息之后「脱离末尾」的那一组动作在 <c>ConversationHistoryPager.Detach.cs</c>。
+///
+/// <para>
+/// <b>入口</b>（本文件）：<see cref="Replay"/> 切会话/回到最新 · <see cref="ReplayBounded"/> 对账重放 ·
+/// <see cref="LoadEarlier"/> / <see cref="FillFirstWindow"/> 往前 · <see cref="TrimToBudget"/> /
+/// <see cref="ScheduleBackgroundTrim"/> 收口 · <see cref="Reset"/> 换会话清场。
+/// 另一半个入口（<see cref="JumpTo"/> / <see cref="LoadLater"/> / <see cref="ReturnToLatest"/> /
+/// <see cref="AppendPersisted"/> / <see cref="NoteRemoved"/>）在 .Detach.cs。
+/// </para>
 ///
 /// 三个状态位都是窗口的投影，只在 <see cref="SyncFlags"/> 一处刷新，不各自赋值
 /// </summary>

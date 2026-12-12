@@ -5,6 +5,7 @@ using UiharuMind.Core.AI.Chat;
 using UiharuMind.Core.AI.Execution.History;
 using UiharuMind.Features.Conversation;
 using UiharuMind.Features.Conversation.Items;
+using UiharuMind.Features.Conversation.Stream;
 
 namespace UiharuMind.App.Tests.Conversation;
 

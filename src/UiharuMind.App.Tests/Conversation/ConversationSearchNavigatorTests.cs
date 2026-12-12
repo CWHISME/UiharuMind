@@ -15,6 +15,7 @@ using UiharuMind.Core.AI.Chat;
 using UiharuMind.Core.AI.Chat.Search;
 using UiharuMind.Features.Conversation;
 using UiharuMind.Features.Conversation.Items;
+using UiharuMind.Features.Conversation.Stream;
 using UiharuMind.Features.Conversation.Search;
 
 namespace UiharuMind.App.Tests.Conversation;

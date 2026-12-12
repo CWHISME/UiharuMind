@@ -16,7 +16,7 @@ using UiharuMind.Core.AI.Chat;
 using UiharuMind.Core.Core.SimpleLog;
 using UiharuMind.Features.Conversation.Items;
 
-namespace UiharuMind.Features.Conversation;
+namespace UiharuMind.Features.Conversation.Stream;
 
 /// <summary>
 /// 历史对账的宿主机位：对账器只吃这几个窄依赖，不反向持有视图模型
@@ -89,6 +89,11 @@ public interface IConversationReconcileHost
 ///
 /// 幂等：对得上时直接返回；增量追加不 Clear 窗口、不重解已渲染的位图，
 /// 用户翻出来的更早消息原位不动。
+///
+/// <para>
+/// <b>入口</b>：<see cref="Reconcile"/> 轮末/空闲对一次（顺序分歧 → 有界重放，尾部漏画 → 增量追加）；
+/// <see cref="CatchUpTail"/> 轮内按直播口径补一次。两个都只许在 UI 线程上调
+/// </para>
 /// </summary>
 public sealed class ConversationHistoryReconciler
 {
