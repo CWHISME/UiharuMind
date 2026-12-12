@@ -115,6 +115,7 @@ public partial class SessionManager : Singleton<SessionManager>, IInitialize
 
     public void OnInitialize()
     {
+        bool rebuild;
         lock (_locker)
         {
             _metas.Clear();
@@ -124,24 +125,26 @@ public partial class SessionManager : Singleton<SessionManager>, IInitialize
             _stale.Clear();
 
             _indexStamp = FileStamp.Of(GetIndexPath());
+            // 索引缺失或损坏时读不到东西:本体文件才是权威,出去扫目录重建
             List<ChatSessionMeta>? index =
                 SaveUtility.Load<List<ChatSessionMeta>>(GetIndexPath(), SessionJsonOptions.Default);
-            if (index == null)
+            rebuild = index == null;
+            if (index != null)
             {
-                // 索引缺失或损坏:本体文件才是权威,扫目录重建
-                RebuildIndex();
-                return;
-            }
-
-            foreach (ChatSessionMeta meta in index)
-            {
-                if (!string.IsNullOrEmpty(meta.SessionId))
+                foreach (ChatSessionMeta meta in index)
                 {
-                    FreezeForm(meta);
-                    _metas[meta.SessionId] = meta;
+                    if (!string.IsNullOrEmpty(meta.SessionId))
+                    {
+                        FreezeForm(meta);
+                        _metas[meta.SessionId] = meta;
+                    }
                 }
             }
         }
+
+        // 重建要写索引，而那一步会先拿跨进程文件锁：不能攥着 _locker 进去，
+        // 否则与「先拿文件锁、再取 _locker」的写路径撞成死锁
+        if (rebuild) RebuildIndex();
     }
 
     /// <summary>
@@ -639,6 +642,8 @@ public partial class SessionManager : Singleton<SessionManager>, IInitialize
         lock (_locker) _loaded[session.SessionId] = session;
         TrackHistory(session); //这一刻起它就是落盘会话,冷下来之后照样让位
         Save(session);
+        // 新建是结构变化:别的实例/下次启动都要在索引里见到它,不能等合并窗口
+        FlushIndexIfDirty();
         OnSessionAdded?.Invoke(session);
     }
 
@@ -681,8 +686,10 @@ public partial class SessionManager : Singleton<SessionManager>, IInitialize
             draftChanged = _metas.TryGetValue(session.SessionId, out ChatSessionMeta? prev)
                 && prev.HasComposerDraft != meta.HasComposerDraft;
             _metas[session.SessionId] = meta;
-            SaveIndex();
         }
+        // 索引只置脏，盘上那份由一次合并的冲刷去写（见 MarkIndexDirty）：会话头文件才是权威，
+        // 索引丢了能从目录重建，所以它不必跟着每一次落盘就走一趟磁盘
+        MarkIndexDirty();
 
         if (!touchUpdatedAt && draftChanged) OnSessionDraftChanged?.Invoke(session, meta);
         if (touchUpdatedAt) OnSessionMetaUpdated?.Invoke(session);
@@ -847,11 +854,14 @@ public partial class SessionManager : Singleton<SessionManager>, IInitialize
         SaveUtility.Delete(GetAgentStatePath(sessionId));
         AgentOutputLayout.DeleteAll(sessionId); //agent 画的图与导出的数据,按 id 后缀通配
 
+        bool indexChanged;
         lock (_locker)
         {
             ForgetLoaded(sessionId);
-            if (_metas.Remove(sessionId)) SaveIndex();
+            indexChanged = _metas.Remove(sessionId);
         }
+        // 删除同样是结构变化:别的实例正盯着盘上那份,立刻写,不等合并窗口
+        if (indexChanged) SaveIndex();
 
         if (session != null) OnSessionRemoved?.Invoke(session);
     }
@@ -943,22 +953,21 @@ public partial class SessionManager : Singleton<SessionManager>, IInitialize
         lock (_locker)
         {
             _metas.Clear();
-            if (!Directory.Exists(AppPaths.Data.Sessions))
+            if (Directory.Exists(AppPaths.Data.Sessions))
             {
-                SaveIndex();
-                return;
-            }
+                foreach (string file in Directory.GetFiles(AppPaths.Data.Sessions, "*" + MetaSuffix))
+                {
+                    ChatSession? session = LoadHeader(file, Path.GetFileName(file)[..^MetaSuffix.Length]);
+                    if (session == null) continue;
+                    _metas[session.SessionId] = session.ToMeta();
+                }
 
-            foreach (string file in Directory.GetFiles(AppPaths.Data.Sessions, "*" + MetaSuffix))
-            {
-                ChatSession? session = LoadHeader(file, Path.GetFileName(file)[..^MetaSuffix.Length]);
-                if (session == null) continue;
-                _metas[session.SessionId] = session.ToMeta();
+                Log.Debug($"Session index rebuilt: {_metas.Count} sessions.");
             }
-
-            Log.Debug($"Session index rebuilt: {_metas.Count} sessions.");
-            SaveIndex();
         }
+
+        // 写盘在锁外：那一步会先拿跨进程文件锁，攥着 _locker 进去会与写路径撞成死锁
+        SaveIndex();
     }
 
     //================= 框架附加状态(可丢弃) =================

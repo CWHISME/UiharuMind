@@ -20,6 +20,9 @@ public sealed class SessionCrossInstanceTests : IDisposable
     public void Dispose()
     {
         foreach (string id in _created) _other.Delete(id);
+        // 别把合并窗口里那次冲刷漏到别的用例头上：整个测试进程共用一份 Sessions 目录
+        _mine.FlushIndexIfDirty();
+        _other.FlushIndexIfDirty();
     }
 
     [Fact]
@@ -33,6 +36,36 @@ public sealed class SessionCrossInstanceTests : IDisposable
         Assert.Contains(index, x => x.SessionId == theirs.SessionId);
         Assert.Contains(index, x => x.SessionId == ours.SessionId);
     }
+
+    /// <summary>
+    /// 会话头落盘只把索引置脏，盘上那份留给一次合并的冲刷。
+    ///
+    /// 这不是省事：以前每次服务调用落一次会话头就跟着写一次索引，而写索引要拿跨进程文件锁、
+    /// 读一遍盘上那份、再整份写回去，且整段压在 UI 线程读会话本体要用的那把锁上——
+    /// 几个会话并几个子代理同时交回报告时，界面就是在等磁盘（见 <c>SessionManager.MarkIndexDirty</c>）
+    /// </summary>
+    [Fact]
+    public void MetaSave_LeavesTheIndexForOneCoalescedFlush()
+    {
+        ChatSession mine = Create(_mine, "coalesced");
+        string path = Path.Combine(AppPaths.Data.Sessions, "index.json");
+
+        mine.Title = "改过的标题";
+        _mine.SaveMeta(mine); //注意走这个实例:session.SaveMeta() 是单例那一份
+
+        // 内存里先到，盘上那份还是旧的（合并窗口 800ms）
+        Assert.Equal("改过的标题", _mine.GetMeta(mine.SessionId)!.Title);
+        Assert.Equal("coalesced", TitleOnDisk(path, mine.SessionId));
+
+        _mine.FlushIndexIfDirty();
+
+        Assert.Equal("改过的标题", TitleOnDisk(path, mine.SessionId));
+    }
+
+    // 只看这一条会话在盘上的标题：整个测试进程共用一份索引，别的实例顺手写一次不该影响判断
+    private static string? TitleOnDisk(string path, string sessionId) =>
+        SaveUtility.Load<List<ChatSessionMeta>>(path, SessionJsonOptions.Default)?
+            .FirstOrDefault(x => x.SessionId == sessionId)?.Title;
 
     [Fact]
     public void StaleCopy_IsNotWrittenOverTheOtherInstancesMessages()

@@ -22,6 +22,13 @@ public partial class SessionManager
 {
     private const string IndexLockFileName = "index.lock";
     private static readonly TimeSpan IndexLockTimeout = TimeSpan.FromSeconds(2);
+    // 合并窗口：连着几次落盘合成一次索引写。一轮对话里每次服务调用都会落一次会话头，
+    // 跟着写一次索引的话，几个会话并几个子代理同时收尾时能一口气排上来十来个写者
+    private const int IndexFlushDelayMs = 800;
+
+    private int _indexDirty; //1 = _metas 有未落盘的变更（跨线程读写）
+    private Timer? _indexFlushTimer;
+    private readonly object _indexWriteGate = new(); //进程内串住索引写:跨进程那把锁只拦别的实例
 
     private readonly ConcurrentDictionary<string, FileStamp> _metaStamps = new(); //本实例最后见到的会话头指纹,只用来认出监视到的是不是自己那一下
     private readonly ConcurrentDictionary<string, FileStamp> _historyStamps = new(); //本实例最后见到的历史文件指纹(读入或自己写完时),判旧看它
@@ -323,22 +330,107 @@ public partial class SessionManager
         }
 
         foreach (ChatSession session in released) DisposeRunner(session);
-        if (changed) OnSessionsChangedExternally?.Invoke();
+        if (changed)
+        {
+            // 别人删掉的会话要从索引里消失，否则下次启动会读回一条没有会话头的幽灵条目
+            MarkIndexDirty();
+            OnSessionsChangedExternally?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// 索引脏了：只置位并排一次合并冲刷，<b>不在这里写盘</b>。
+    ///
+    /// 索引是冗余件（每个会话头里都有同一份元数据，损坏了能从目录重建），所以它只要求
+    /// 「最终一致」。而它的每一次写都要拿跨进程文件锁、读一遍盘上的那份、再整份写回去——
+    /// 这些以前是跟着每次会话头落盘走的，于是子代理交回报告那一阵，十来个写者排着队，
+    /// 而它们每一个都攥着 UI 线程读会话本体要用的那把锁（<c>GetLoaded</c>）。
+    /// </summary>
+    private void MarkIndexDirty()
+    {
+        Interlocked.Exchange(ref _indexDirty, 1);
+        Timer timer = LazyInitializer.EnsureInitialized(ref _indexFlushTimer,
+            () => new Timer(_ => FlushIndexSafely(), null, Timeout.Infinite, Timeout.Infinite));
+        // 重排即可：连着的多次置位合成最后那一次
+        timer.Change(IndexFlushDelayMs, Timeout.Infinite);
+    }
+
+    /// <summary>
+    /// 索引脏了就立刻写一次。给两类场合用：正常退出（<c>App.Dispose</c>），
+    /// 以及「结构变了、别处马上要去盘上读它」（新建/删除会话）——那些不能等合并窗口
+    /// </summary>
+    public void FlushIndexIfDirty()
+    {
+        if (Interlocked.Exchange(ref _indexDirty, 0) == 0) return;
+        try
+        {
+            SaveIndex();
+        }
+        catch
+        {
+            // 没写成就还是脏的，重新排一次：只记日志会让这次变更一直等到下次置位或退出
+            MarkIndexDirty();
+            throw;
+        }
+    }
+
+    // 定时器回调里抛出去的异常会带走进程：写失败只记日志，下一次置位还会再冲一次
+    private void FlushIndexSafely()
+    {
+        try
+        {
+            FlushIndexIfDirty();
+        }
+        catch (Exception e)
+        {
+            Log.Error($"Flush session index failed: {e.Message}");
+        }
     }
 
     /// <summary>
     /// 写索引。盘上那份不是自己上次写的，就先把别人的增删并进来再写。
-    /// 调用方须持有 <c>_locker</c>
+    ///
+    /// <b>调用方不必持锁</b>，而且读盘、序列化、写文件都在 <c>_locker</c> 之外：
+    /// 那把锁是 UI 线程读会话本体（<c>GetLoaded</c>）要用的，拿它盖住一次读盘 + 整份写，
+    /// 就是让界面去等磁盘。
+    ///
+    /// 唯一的例外是合并那一步（<see cref="MergeIndexIntoMemory"/>）：它要查「会话头还在不在」，
+    /// 那是磁盘查询，但必须与内存表的增删放在同一把锁里——否则探完之后刚加进来的会话
+    /// 会被当成幽灵删掉（实机：刚建的会话从索引里消失，`CountSessionsOf` 当场归零）。
+    /// 它只在别的实例写过索引时才跑，不是热路径。
+    ///
+    /// 进程内另用 <c>_indexWriteGate</c> 串住：跨进程文件锁只拦别的实例，而定时器、新建、删除
+    /// 这几条路现在都不再借 <c>_locker</c> 互斥，两个线程同时进来会各自整份覆盖，先写的那份白写
     /// </summary>
     private void SaveIndex()
+    {
+        lock (_indexWriteGate)
+        {
+            WriteIndex();
+        }
+    }
+
+    private void WriteIndex()
     {
         string path = GetIndexPath();
         using IDisposable? fileLock =
             ExclusiveFileLock.Acquire(Path.Combine(AppPaths.Data.Sessions, IndexLockFileName), IndexLockTimeout);
         if (fileLock == null) Log.Warning("Session index lock timed out; writing without it.");
 
-        if (FileStamp.Of(path) != _indexStamp) MergeIndexFromDisk(path);
-        IReadOnlyList<ChatSessionMeta> metas = _metas.Values.ToList();
+        bool changedElsewhere;
+        lock (_locker) changedElsewhere = FileStamp.Of(path) != _indexStamp;
+        // 读盘在锁外：别的实例刚写过的话，这里要把整份索引读回来解析
+        List<ChatSessionMeta>? disk = changedElsewhere
+            ? SaveUtility.Load<List<ChatSessionMeta>>(path, SessionJsonOptions.Default)
+            : null;
+
+        List<ChatSessionMeta> metas;
+        lock (_locker)
+        {
+            if (disk != null) MergeIndexIntoMemory(disk);
+            metas = _metas.Values.ToList();
+        }
+
         JsonTypeInfo<ChatSessionMeta> metaInfo = SessionJsonOptions.Index.GetTypeInfo<ChatSessionMeta>();
         bool saved = SaveUtility.SaveUtf8(path, writer =>
         {
@@ -346,16 +438,19 @@ public partial class SessionManager
             foreach (ChatSessionMeta meta in metas) JsonSerializer.Serialize(writer, meta, metaInfo);
             writer.WriteEndArray();
         }, SessionJsonOptions.Index);
-        // 写失败时指纹保持旧值：下次指纹不一致会先 merge 再重写，静默自愈；别把失败当成已落盘
-        if (saved) _indexStamp = FileStamp.Of(path);
+
+        lock (_locker)
+        {
+            // 写失败时指纹保持旧值：下次指纹不一致会先 merge 再重写，静默自愈；别把失败当成已落盘
+            if (saved) _indexStamp = FileStamp.Of(path);
+        }
     }
 
-    // 盘上有、自己没有:会话头还在就是别人新建的;自己有、盘上没有:会话头没了就是别人删的
-    private void MergeIndexFromDisk(string path)
+    // 盘上有、自己没有:会话头还在就是别人新建的;自己有、盘上没有:会话头没了就是别人删的。
+    // 会话头是否存在的查询必须在这里做（而不是锁外先探好）：它要与 _metas 的增删原子，
+    // 否则探完之后刚加进来的会话会被下面那轮清理当成幽灵删掉。调用方须持有 _locker
+    private void MergeIndexIntoMemory(List<ChatSessionMeta> disk)
     {
-        List<ChatSessionMeta>? disk = SaveUtility.Load<List<ChatSessionMeta>>(path, SessionJsonOptions.Default);
-        if (disk == null) return;
-
         HashSet<string> onDisk = new();
         foreach (ChatSessionMeta meta in disk)
         {

@@ -479,6 +479,9 @@ public partial class App : Application, ILogger, IDisposable
         // 放在服务释放之前——它们都要写文件；也在轮次收尾之后，写完的才是最终那份
         UiharuMind.Core.AI.Chat.SessionManager.Instance.FlushDrafts();
         DummyWindow?.MainViewModel?.FlushPendingDrafts();
+        // 索引是合并写的（见 MarkIndexDirty）：退出前把窗口里那一份冲掉，
+        // 否则最后这几次改动要等下一次启动才落盘
+        UiharuMind.Core.AI.Chat.SessionManager.Instance.FlushIndexIfDirty();
         (Services as IDisposable)?.Dispose();
         ProcessHelper.CancelAllProcesses();
         //用量账本最后刷一次：Append 是投递进后台通道的，不刷就丢掉退出前那几条。
