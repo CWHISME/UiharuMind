@@ -69,6 +69,14 @@ namespace UiharuMind.Features.Conversation;
 /// 差异只剩"暴露哪些操作面板"(workspace / 权限档 / todo 侧栏 vs 角色卡 / 参数 / 翻译插件)，
 /// 由角色的 IsAgent 控制显隐，因此不需要为此分出子类；
 /// 原先的 ConversationViewModelBase 只有一个实现，已并入本类。
+///
+/// <para>
+/// <b>入口索引</b>（本文件按此顺序分区，搜 `//=====` 可达）：
+/// 加载与回放 → 发送与运行循环 → agent/会话装配 → 切换清场；
+/// 会话流的窗口与对账本身在 <c>Stream/</c>（见其 README），本类只组合与转调。
+/// 最常被搜到的几个：<see cref="LoadSessionAsync"/> / <see cref="OnSessionHistoryAppended"/> /
+/// <see cref="OnMessageBoundaryReached"/> / <see cref="OnStopSending"/> / <see cref="ClearStreamState"/>
+/// </para>
 /// </summary>
 public partial class ConversationViewModel : ViewModelBase, IConversationItemActionHost, IConversationReconcileHost,
     IAttachmentTrayHost, IConversationTurnHost, IDisposable
