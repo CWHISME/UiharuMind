@@ -79,6 +79,21 @@ public sealed class SessionRunRegistry
     public event Action<string>? StateChanged;
 
     /// <summary>
+    /// 一轮<b>收场</b>了：这个会话从「有轮在跑」回到空闲，带最后放开的那一轮的归属。
+    ///
+    /// <para>
+    /// 与 <see cref="StateChanged"/> 的分工：那一个说的是「有什么变了」（审批挂起/放开、
+    /// 多轮并存时加减一次都算），界面靠它刷在跑状态；这一个只在<b>真正收场那一刻</b>发一次，
+    /// 且答案是确定的——唤醒循环不必再靠「我这轮还没收尾」去猜该由谁排下一次唤醒（ADR 0115）。
+    /// </para>
+    /// <para>
+    /// 只认「在跑」那条计数归零：审批作用域放开不算收场（那一轮还在跑）。
+    /// 与 <see cref="StateChanged"/> 同在改状态的那个线程上同步发，订阅方仍只许判归属 + Post。
+    /// </para>
+    /// </summary>
+    public event Action<string, ETurnOwner>? TurnSettled;
+
+    /// <summary>
     /// 不改变任何登记状态，只广播一次状态变化。
     /// 压缩这类<b>具名忙碌态</b>不进登记处（它不是轮次，见 <c>TurnDriver.WriteHandoffAsync</c>），
     /// 但会话列表等取用方要跟着它刷新——借这条通道发出通知
@@ -211,16 +226,37 @@ public sealed class SessionRunRegistry
         RaiseStateChanged(sessionId);
     }
 
-    private void Decrease(string sessionId, Dictionary<string, int> counters)
+    private void Decrease(string sessionId, Dictionary<string, int> counters, ETurnOwner owner)
     {
+        bool settled;
         lock (_locker)
         {
             int count = counters.GetValueOrDefault(sessionId) - 1;
             if (count > 0) counters[sessionId] = count;
             else counters.Remove(sessionId);
+            // 只有「在跑」那条计数归零才算收场：审批放开时那一轮还在跑
+            settled = count <= 0 && ReferenceEquals(counters, _runs);
         }
 
         RaiseStateChanged(sessionId);
+        if (settled) RaiseTurnSettled(sessionId, owner);
+    }
+
+    /// <summary>逐个回调、各自 try，理由同 <see cref="RaiseStateChanged"/></summary>
+    private void RaiseTurnSettled(string sessionId, ETurnOwner owner)
+    {
+        if (TurnSettled?.GetInvocationList() is not { } handlers) return;
+        foreach (Delegate handler in handlers)
+        {
+            try
+            {
+                ((Action<string, ETurnOwner>)handler)(sessionId, owner);
+            }
+            catch (Exception e)
+            {
+                Log.Error($"Turn settled listener failed: session={sessionId}: {e}");
+            }
+        }
     }
 
     /// <summary>计数作用域。重复 Dispose 只减一次(using 嵌 return 时容易发生)</summary>
@@ -254,7 +290,7 @@ public sealed class SessionRunRegistry
         {
             if (_released || string.IsNullOrEmpty(_sessionId)) return;
             _released = true;
-            _owner.Decrease(_sessionId, _counters);
+            _owner.Decrease(_sessionId, _counters, Owner);
         }
     }
 }

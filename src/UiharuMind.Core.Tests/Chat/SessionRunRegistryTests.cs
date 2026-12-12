@@ -124,4 +124,57 @@ public class SessionRunRegistryTests
 
         Assert.Equal(["a", "a"], notified);
     }
+
+    /// <summary>
+    /// 收场事件在计数归零那一刻发一次，带着最后放开那一轮的归属（ADR 0115）：
+    /// 唤醒循环靠它认「我自己那一轮跑完了」，不再靠「广播早于我的尾巴」去猜
+    /// </summary>
+    [Fact]
+    public void TurnSettled_FiresOnceWithTheOwnerThatReleasedLast()
+    {
+        SessionRunRegistry registry = new();
+        List<ETurnOwner> settled = [];
+        registry.TurnSettled += (_, owner) => settled.Add(owner);
+
+        IDisposable user = registry.BeginRun("a");
+        IDisposable goal = registry.BeginRun("a", ETurnOwner.GoalMode);
+
+        user.Dispose();
+        Assert.Empty(settled); //另一轮还在跑：没到收场
+
+        goal.Dispose();
+        Assert.Equal([ETurnOwner.GoalMode], settled);
+    }
+
+    /// <summary>
+    /// 审批放开不算收场：那一轮还在跑。算进去的话唤醒轮会在自己跑到一半时被叫醒重排
+    /// </summary>
+    [Fact]
+    public void TurnSettled_IgnoresARelasedApprovalWait()
+    {
+        SessionRunRegistry registry = new();
+        List<ETurnOwner> settled = [];
+        registry.TurnSettled += (_, owner) => settled.Add(owner);
+
+        using (registry.BeginRun("a", ETurnOwner.GoalMode))
+        {
+            registry.BeginApprovalWait("a").Dispose();
+        }
+
+        Assert.Equal([ETurnOwner.GoalMode], settled); //只有收场那一次
+    }
+
+    /// <summary>空标识不开跑也没得收场：别把「新建会话还没有标识」当成收场发出去</summary>
+    [Fact]
+    public void TurnSettled_NotRaisedForEmptySessionId()
+    {
+        SessionRunRegistry registry = new();
+        List<string> settled = [];
+        registry.TurnSettled += (id, _) => settled.Add(id);
+
+        registry.BeginRun(null).Dispose();
+        registry.BeginRun(string.Empty).Dispose();
+
+        Assert.Empty(settled);
+    }
 }
