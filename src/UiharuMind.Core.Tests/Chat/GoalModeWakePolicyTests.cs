@@ -79,9 +79,22 @@ public class GoalModeWakePolicyTests
     {
         GoalModeScheduleRule interval = new(EGoalScheduleKind.Interval, Interval: TimeSpan.FromMinutes(30));
         GoalModeScheduledWake scheduled = Assert.IsType<GoalModeScheduledWake>(
-            GoalModeWakePolicy.NextWake([interval], Now, Now, idleStreak: 1));
+            GoalModeWakePolicy.NextWake([interval], Now, Now, idleStreak: 2));
         Assert.Equal(Now + TimeSpan.FromMinutes(30), scheduled.ScheduledAt);
         Assert.Equal(Now + TimeSpan.FromMinutes(30) + GoalModeWakePolicy.DefaultBackoffStart, scheduled.At);
+    }
+
+    /// <summary>
+    /// 首轮没产物不罚：第一轮跑完就排「规则那一段」，用户配的 30 分钟就是 30 分钟。
+    /// 罚在第二档起——连续两轮没进展才真的算空转
+    /// </summary>
+    [Fact]
+    public void FirstNoProgress_AddsNoBackoff()
+    {
+        GoalModeScheduleRule interval = new(EGoalScheduleKind.Interval, Interval: TimeSpan.FromMinutes(30));
+        GoalModeScheduledWake scheduled = Assert.IsType<GoalModeScheduledWake>(
+            GoalModeWakePolicy.NextWake([interval], Now, Now, idleStreak: 1));
+        Assert.Equal(Now + TimeSpan.FromMinutes(30), scheduled.At);
     }
 
     [Fact]
@@ -147,7 +160,7 @@ public class GoalModeWakePolicyTests
     {
         GoalModeScheduleRule immediate = new(EGoalScheduleKind.Immediate);
         Assert.Equal(Now + GoalModeWakePolicy.BackoffOf(2),
-            GoalModeWakePolicy.NextWake([immediate], Now, Now, idleStreak: 3)?.At);
+            GoalModeWakePolicy.NextWake([immediate], Now, Now, idleStreak: 4)?.At);
     }
 
     /// <summary>锚点由规则种类决定：每天 / 一次性是墙钟，间隔 / 立即是「停下」</summary>

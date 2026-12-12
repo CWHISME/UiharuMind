@@ -167,8 +167,8 @@ public class GoalModeControllerTests
         {
             _controller.Start(session, new GoalModeSettings("目标", [Interval30]));
             await Until(() => _wakeCalls.Count == 1); //首轮跑完
-            await Until(() => _delays.Count == 1); //排上 Interval 30 分钟（首轮没新产物：再退避一段）
-            Assert.Equal(TimeSpan.FromMinutes(30) + GoalModeWakePolicy.DefaultBackoffStart, _delays[0].Delay);
+            await Until(() => _delays.Count == 1); //排上 Interval 30 分钟（首轮没产物不罚退避）
+            Assert.Equal(TimeSpan.FromMinutes(30), _delays[0].Delay);
 
             _stamp = "1"; //第一轮落了新产物
             _delays[0].Due.SetResult(); //到点
@@ -189,14 +189,20 @@ public class GoalModeControllerTests
         {
             _controller.Start(session, new GoalModeSettings("目标", [Interval30]));
             await Until(() => _delays.Count == 1);
-            //没进展（指纹没变）：调度时刻 30 分钟后，再退避一段（第一次无进展 = BackoffOf(0)）
-            Assert.Equal(TimeSpan.FromMinutes(30) + GoalModeWakePolicy.DefaultBackoffStart, _delays[0].Delay);
+            //首轮没产物不罚：就是配的 30 分钟
+            Assert.Equal(TimeSpan.FromMinutes(30), _delays[0].Delay);
 
-            _stamp = "1"; //这一轮落了新产物
+            // 第二轮还是没产物：这才是空转的第一档退避
             _delays[0].Due.SetResult();
             await Until(() => _wakeCalls.Count == 2);
             await Until(() => _delays.Count == 2);
-            Assert.Equal(TimeSpan.FromMinutes(30), _delays[1].Delay); //有进展：退避归零
+            Assert.Equal(TimeSpan.FromMinutes(30) + GoalModeWakePolicy.DefaultBackoffStart, _delays[1].Delay);
+
+            _stamp = "1"; //这一轮落了新产物
+            _delays[1].Due.SetResult();
+            await Until(() => _wakeCalls.Count == 3);
+            await Until(() => _delays.Count == 3);
+            Assert.Equal(TimeSpan.FromMinutes(30), _delays[2].Delay); //有进展：退避归零
         }
         finally
         {
@@ -543,8 +549,8 @@ public class GoalModeControllerTests
             Assert.True(_controller.Update(session.SessionId, new GoalModeSettings(null,
                     [new GoalModeScheduleRule(EGoalScheduleKind.Immediate)], false)));
             await Until(() => _delays.Count == 2);
-            //首轮没进展：停即醒再退避一段
-            Assert.Equal(GoalModeWakePolicy.DefaultBackoffStart, _delays[1].Delay);
+            //首轮没进展不罚：停即醒就是立刻
+            Assert.Equal(TimeSpan.Zero, _delays[1].Delay);
             Assert.Equal(EGoalScheduleKind.Immediate, _controller.StatusOf(session.SessionId)!.Rules.Single().Kind);
         }
         finally
@@ -823,7 +829,7 @@ public class GoalModeControllerTests
             _controller.Start(session, new GoalModeSettings("目标",
                 [new GoalModeScheduleRule(EGoalScheduleKind.Daily, DailyTime: new TimeOnly(9, 30))]));
             await Until(() => _delays.Count == 1);
-            Assert.Equal(TimeSpan.FromMinutes(31), _delays[0].Delay); //触发 09:30 + 没进展的退避 60s
+            Assert.Equal(TimeSpan.FromMinutes(30), _delays[0].Delay); //触发 09:30，首轮没产物不罚退避
 
             using (SessionManager.Instance.Running.BeginRun(session.SessionId))
             {
@@ -1018,7 +1024,7 @@ public class GoalModeControllerTests
         }
     }
 
-    /// <summary>默认空闲规则：没有后台活时，停下 30 秒后唤醒（首轮没进展，退避另叠）</summary>
+    /// <summary>默认空闲规则：没有后台活时，停下 30 秒后唤醒（首轮没产物不罚退避）</summary>
     [Fact]
     public async Task IdleRule_NoPendingWork_WakesThirtySecondsAfterStop()
     {
@@ -1027,8 +1033,7 @@ public class GoalModeControllerTests
         {
             _controller.Start(session, new GoalModeSettings("目标", [GoalModeScheduleRule.Default]));
             await Until(() => _delays.Count == 1);
-            Assert.Equal(GoalModeWakePolicy.DefaultIdleDelay + GoalModeWakePolicy.DefaultBackoffStart,
-                _delays[0].Delay);
+            Assert.Equal(GoalModeWakePolicy.DefaultIdleDelay, _delays[0].Delay);
 
             _delays[0].Due.SetResult();
             await Until(() => _wakeCalls.Count == 2);
@@ -1064,9 +1069,8 @@ public class GoalModeControllerTests
             SetPendingWork(session.SessionId, false);
             _pendingWorkChanged!(session.SessionId); //清空：从这一刻重新起算
             await Until(() => _delays.Count == 2);
-            // 30 秒从清空起算；没进展那一级的退避仍按原口径叠加
-            Assert.Equal(GoalModeWakePolicy.DefaultIdleDelay + GoalModeWakePolicy.DefaultBackoffStart,
-                _delays[1].Delay);
+            // 30 秒从清空起算；首轮没产物不罚退避
+            Assert.Equal(GoalModeWakePolicy.DefaultIdleDelay, _delays[1].Delay);
 
             _delays[1].Due.SetResult();
             await Until(() => _wakeCalls.Count == 2);

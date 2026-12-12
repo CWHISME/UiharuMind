@@ -2,7 +2,8 @@ namespace UiharuMind.Core.AI.Chat.Single.GoalMode;
 
 /// <summary>
 /// 目标模式的唤醒调度（与 <see cref="Group.Away.GroupAwayWakePolicy"/> 同一路：纯函数，好单测）。
-/// 规则各自算「下次触发时刻」取最近；没进展时在调度时刻上再退避一段——只放缓、不结束
+/// 规则各自算「下次触发时刻」取最近；<b>连续两轮以上</b>没进展时在调度时刻上再退避一段——
+/// 只放缓、不结束。首轮无产物不罚：那是常态（kickoff 多在读文件、规划），不是空转
 /// （目标模式无保险丝，出路只有模型自判结束或用户手动结束）。
 /// 空闲规则（<see cref="EGoalScheduleKind.Idle"/>）只算时刻，到点有没有未了结的后台活由控制器判
 /// </summary>
@@ -68,7 +69,9 @@ public static class GoalModeWakePolicy
     /// <param name="rules">调度规则</param>
     /// <param name="now">当前时刻</param>
     /// <param name="lastStop">最近一次停下的时刻</param>
-    /// <param name="idleStreak">连续没进展的轮数（0 退避；1 退避 BackoffOf(0)，依此类推）</param>
+    /// <param name="idleStreak">
+    /// 连续没进展的轮数（0～1 不退避：第一轮回合本身就要等规则那一段；2 退避 BackoffOf(0)，依此类推）
+    /// </param>
     /// <param name="idleReadyAt">
     /// 空闲规则上次被后台活挡下后、活清空的时刻；只给空闲规则重新起算 30 秒，别的规则仍锚在 <paramref name="lastStop"/>
     /// </param>
@@ -98,7 +101,8 @@ public static class GoalModeWakePolicy
         }
 
         if (scheduled is not { } at) return null;
-        TimeSpan backoff = idleStreak <= 0 ? TimeSpan.Zero : BackoffOf(idleStreak - 1);
+        // 首轮无产物不算空转：规则自己那一段已经是等待了，第一档退避留到第二轮连续无进展
+        TimeSpan backoff = idleStreak <= 1 ? TimeSpan.Zero : BackoffOf(idleStreak - 2);
         return new GoalModeScheduledWake(at + backoff, at, kind);
     }
 
