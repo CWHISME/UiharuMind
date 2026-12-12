@@ -13,8 +13,11 @@
 | 裁剪策略：上限、锚点、待决审批边界 | `ConversationItemWindowTrimmer.cs` |
 | 对账的判定与执行 | `ConversationHistoryReconciler.cs` |
 | 对账的判据（顺序 / 尾部漏画） | `ConversationOrderCheck.cs` |
-| 历史 → 条目 | `../ConversationHistoryRenderer.cs` |
+| 历史 → 条目（装配） | `../ConversationHistoryRenderer.Build.cs` |
+| 落盘那一段怎么补画（三档） | `../ConversationHistoryRenderer.Persisted.cs` |
+| 历史 → 集合的入口（回放/续窗/替换） | `../ConversationHistoryRenderer.cs` |
 | 条目集合的唯一写入口与判重 | `../ConversationItemSink.cs` |
+| 流式条目 ↔ 历史配对 | `../ConversationItemActions.Pairing.cs` |
 | 条目身份 | `../Items/ConversationItemIdentity.cs`、`Core/AI/Chat/ChatMessageIdentity.cs` |
 | 历史来源（执行者优先，回落会话本体） | `../ConversationWindowHistory.cs` |
 
