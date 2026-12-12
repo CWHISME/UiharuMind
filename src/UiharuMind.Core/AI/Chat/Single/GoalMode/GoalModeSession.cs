@@ -23,11 +23,10 @@ internal sealed class GoalModeSession : WakeLoopSession<EGoalModeEndReason>
         AutoApproveApprovals = autoApproveApprovals;
         HistoryStart = session.History.Count;
         LastStop = startedAt;
-        // 登记时按登记处此刻的状态起算：开始目标模式时这个会话已经跑着（用户在跑自己那一轮）的话，
-        // 那一轮的收场广播才不会被当成「没变化的广播」滤掉，欠下的那次唤醒也就补得上。
-        // ⚠️ 这里读 SessionManager 单例：初始化链是 GoalModeController ctor → SessionManager.Instance 在前，
-        // 不构成回环；但别在 SessionManager.OnInitialize 里引 GoalModeController.Instance，那才成环
-        LastRunState = SessionManager.Instance.Running.StateOf(session.SessionId);
+        // 不再记「上次看到的运行态」：收场事件带着归属（ADR 0115），不必靠边沿去猜这一轮是谁的。
+        // ⚠️ 这里读 SessionManager 单例是安全的：初始化链是 GoalModeController ctor →
+        // SessionManager.Instance 在前，不构成回环；但别在 SessionManager.OnInitialize 里引
+        // GoalModeController.Instance，那才成环
     }
 
     /// <summary>会话</summary>
@@ -50,9 +49,6 @@ internal sealed class GoalModeSession : WakeLoopSession<EGoalModeEndReason>
 
     /// <summary>最近一次停下的时刻（Interval / Immediate 规则从它起算）</summary>
     public DateTimeOffset LastStop { get; set; }
-
-    /// <summary>上次在运行登记处看到的状态（StateChanged 里滤掉「没变化的广播」用）</summary>
-    public ESessionRunState LastRunState { get; set; } = ESessionRunState.Idle;
 
     /// <summary>
     /// 排着的那次唤醒原本的触发时刻（不含退避）；没在等为 null。

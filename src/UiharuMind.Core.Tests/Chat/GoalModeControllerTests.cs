@@ -83,6 +83,64 @@ public class GoalModeControllerTests
         }
     }
 
+    /// <summary>
+    /// 收场事件<b>晚到</b>：尾巴（<c>RunTurnAsync</c> 的 await 返回处）已经排过下一次唤醒，
+    /// 收场才到。判据必须是「这一轮是谁发起的」，不能是「我的尾巴收了没有」——
+    /// 从前那版依赖「广播早于尾巴」，晚到就再排一次，退避级数与欠账全乱。
+    /// 这条测试是 ADR 0115 的护栏。
+    /// </summary>
+    [Fact]
+    public async Task LateSettle_DoesNotScheduleASecondWake()
+    {
+        ChatSession session = NewSession();
+        try
+        {
+            GoalModeController controller = new(Delay, () => _now, _ => _stamp,
+                (id, cause, owner, token, onStarted) =>
+                {
+                    _ = token; //这一轮不等令牌：测试只关心收场晚到
+                    _wakeCalls.Add((id, cause));
+                    // 这一轮先占着，故意延迟放出：收场事件因此晚于尾巴
+                    IDisposable scope = SessionManager.Instance.Running.BeginRun(id, owner);
+                    onStarted?.Invoke();
+                    _ = Task.Run(async () =>
+                    {
+                        await System.Threading.Tasks.Task.Delay(50);
+                        scope.Dispose();
+                    });
+                    return Task.CompletedTask;
+                }, primary: true);
+
+            // 控制器在构造里先订阅，这里后订阅：同一次广播里它先跑、我们后跑，
+            // 所以「我们收到」就意味着「它已经处理完这次晚到的收场」
+            using ManualResetEventSlim settled = new();
+            void OnSettled(string id, ETurnOwner _)
+            {
+                if (id == session.SessionId) settled.Set();
+            }
+
+            SessionManager.Instance.Running.TurnSettled += OnSettled;
+            try
+            {
+                controller.Start(session, new GoalModeSettings("目标", [Interval30]));
+                await Until(() => _wakeCalls.Count == 1);
+                await Until(() => _delays.Count == 1); //尾巴排的那一次
+                Assert.True(settled.Wait(TimeSpan.FromSeconds(5)), "收场事件一直没来");
+                Assert.Single(_delays); //晚到的那次没有排出第二次
+
+                controller.End(session.SessionId);
+            }
+            finally
+            {
+                SessionManager.Instance.Running.TurnSettled -= OnSettled;
+            }
+        }
+        finally
+        {
+            SessionManager.Instance.Delete(session.SessionId);
+        }
+    }
+
     [Fact]
     public async Task Start_WhileActive_ReturnsFalse()
     {

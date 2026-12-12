@@ -74,7 +74,7 @@ public sealed class GoalModeController
             return;
         }
 
-        SessionManager.Instance.Running.StateChanged += OnStateChanged;
+        SessionManager.Instance.Running.TurnSettled += OnTurnSettled;
         _subscribePendingWorkChanged(OnPendingWorkChanged);
         Restore();
     }
@@ -231,13 +231,17 @@ public sealed class GoalModeController
     private static IReadOnlyList<GoalModeScheduleRule> EffectiveRules(IReadOnlyList<GoalModeScheduleRule>? rules) =>
         rules is { Count: > 0 } ? rules : [GoalModeScheduleRule.Default];
 
-    // 一轮收场（从非空闲回到空闲）：不论是唤醒轮还是用户自己发的那一轮，都从这里接着排下一次唤醒。
-    // 体内包一层：这条链跑在运行登记处的同步广播栈里（用户轮的 finally 里），抛出去会改掉那一轮的收尾
-    private void OnStateChanged(string sessionId)
+    // 一轮收场：不论是唤醒轮还是用户自己发的那一轮，都从这里接着排下一次唤醒。
+    // 事件带着「这一轮是谁发起的」（ADR 0115），所以「该不该由我排」是确定的，不看先后。
+    // 体内包一层：这条链跑在运行登记处的同步广播栈里（轮次的 finally 里），抛出去会改掉那一轮的收尾
+    private void OnTurnSettled(string sessionId, ETurnOwner owner)
     {
         try
         {
-            OnRunStateChanged(sessionId);
+            GoalModeSession? session;
+            lock (_sync) session = _sessions.GetValueOrDefault(sessionId);
+            if (session != null) OnTurnEnded(session, owner);
+
             // 子会话跑完也会走这里：反查派活者，让它在等的后台活能收到清空通知。
             // 没有目标模式的父会话查不到、直接返回；只在本会话那一轮收场时才重判。
             if (SessionManager.Instance.GetMeta(sessionId)?.ParentSessionId is { } parentId)
@@ -247,28 +251,13 @@ public sealed class GoalModeController
         }
         catch (Exception e)
         {
-            Log.Error($"Goal mode state change failed: session={sessionId}: {e}");
+            Log.Error($"Goal mode turn settle failed: session={sessionId}: {e}");
         }
     }
 
-    private void OnRunStateChanged(string sessionId)
-    {
-        GoalModeSession? session;
-        bool ended = false;
-        lock (_sync)
-        {
-            session = _sessions.GetValueOrDefault(sessionId);
-            if (session == null) return;
-            ESessionRunState state = SessionManager.Instance.Running.StateOf(sessionId);
-            // NotifyStateChanged 这类不改变状态的广播滤掉
-            if (state == ESessionRunState.Idle && session.LastRunState != ESessionRunState.Idle) ended = true;
-            session.LastRunState = state;
-        }
-
-        if (ended) OnTurnEnded(session!);
-    }
-
-    private void OnTurnEnded(GoalModeSession session)
+    /// <param name="session">收场的会话</param>
+    /// <param name="owner">这一轮是谁发起的</param>
+    private void OnTurnEnded(GoalModeSession session, ETurnOwner owner)
     {
         ChatSession chat = session.Session;
         // 模型自判结束：这一轮里调了 goal.end，认出即收场
@@ -291,9 +280,10 @@ public sealed class GoalModeController
             // 新一轮停下就是新的起算点：上一次「等后台交回」的旗与锚点作废，由这次排程接手
             session.IdleAwaiting = false;
             session.IdleReadyAt = null;
-            // 本循环自己那一轮还没收尾（收场广播早于它的尾巴）：排程交给尾巴——
-            // 那儿 IsRunning 已清，谁排谁收也只剩一个排程者（账也留到那儿结）
-            settled = !session.IsRunning;
+            // 本循环自己那一轮收场：排程交给它的尾巴（`RunTurnAsync` 里 await 返回处），
+            // 那儿离「这一轮真跑完了」最近，账也留到那儿结。归属是确定的，不看谁先谁后（ADR 0115）；
+            // 另加一道 IsRunning：用户那一轮收场时本循环自己那轮可能还跑着，那种也让尾巴排
+            settled = owner != ETurnOwner.GoalMode && !session.IsRunning;
             owed = settled && ShouldCashOwed(session, now);
             // 不补就把账结清（不结的话，间隔类的那次会在下一次收场又被误当墙钟债）；
             // 要补则留着——由 Wake 认领时清，认领落空才还得回来（见 RunTurnAsync）
