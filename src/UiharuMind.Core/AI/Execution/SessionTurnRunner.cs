@@ -25,11 +25,12 @@ public static class SessionTurnRunner
     /// <param name="unansweredResultText">审批未决收口的结果正文；null 用默认「无人回应」口径</param>
     /// <param name="notify">生命周期通知（想收 Failed/Refused 等信号的调用方传）；不关心为 null</param>
     /// <param name="cancellationToken">外层的取消令牌，与本轮自己的取消源串起来</param>
+    /// <param name="owner">这一轮是谁发起的（ADR 0115）；默认用户，唤醒轮与群成员各自交代</param>
     /// <returns>跑完了且没有被取消（失败/被拒/被取消都算 false）</returns>
     public static async Task<bool> RunHeadlessAsync(ChatSession session, ChatMessage? input,
         ApprovalResolver? resolver, bool attended, Func<Task>? onReplyFinishing = null,
         string? unansweredResultText = null, Action<TurnNotice>? notify = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, ETurnOwner owner = ETurnOwner.User)
     {
         bool failed = false;
         // 整轮同一实例：Attach 与 Run 共用租约里的那一个，轮次中途的释放只延迟、不换实例
@@ -46,7 +47,7 @@ public static class SessionTurnRunner
         lease.Runner.ReplyFinishing = onReplyFinishing == null ? null : _ => onReplyFinishing();
         try
         {
-            await driver.RunAsync(session, lease.Runner, input, resolver, cancellationToken, attended)
+            await driver.RunAsync(session, lease.Runner, input, resolver, cancellationToken, attended, owner)
                 .ConfigureAwait(false);
         }
         finally

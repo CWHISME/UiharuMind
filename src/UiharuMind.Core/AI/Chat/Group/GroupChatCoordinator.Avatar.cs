@@ -123,7 +123,7 @@ public sealed partial class GroupChatCoordinator
         }
 
         // 界面据此显示群在忙、给出停止按钮；用户这时发言照常开一波
-        using IDisposable running = SessionManager.Instance.Running.BeginRun(group.SessionId);
+        using IDisposable running = SessionManager.Instance.Running.BeginRun(group.SessionId, ETurnOwner.Group);
         int start = avatar.History.Count;
         try
         {

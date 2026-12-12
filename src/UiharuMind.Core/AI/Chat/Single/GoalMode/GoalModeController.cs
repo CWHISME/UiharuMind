@@ -30,7 +30,7 @@ public sealed class GoalModeController
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly Func<DateTimeOffset> _now;
     private readonly Func<ChatSession, string> _artifactStamp;
-    private readonly Func<string, string, CancellationToken, Action?, Task> _wakeTurn;
+    private readonly Func<string, string, ETurnOwner, CancellationToken, Action?, Task> _wakeTurn;
     private readonly Action<Action<string>> _subscribePendingWorkChanged;
     private readonly object _sync = new();
     private readonly Dictionary<string, GoalModeSession> _sessions = new(); //会话 → 进行中的目标模式
@@ -51,12 +51,15 @@ public sealed class GoalModeController
     /// <param name="delay">等一段时间；null 走 <see cref="Task.Delay(TimeSpan, CancellationToken)"/></param>
     /// <param name="now">当前时刻；null 取本地时间</param>
     /// <param name="artifactStamp">会话产物指纹（变了即有新产物）；null 按件数+最近改动算</param>
-    /// <param name="wakeTurn">让会话再跑一轮（抢到会话后才执行 onStarted 里的注入）；null 走 <see cref="SessionWakeTurn.RunAsync"/></param>
+    /// <param name="wakeTurn">
+    /// 让会话再跑一轮（抢到会话后才执行 onStarted 里的注入）；null 走 <see cref="SessionWakeTurn.RunAsync"/>。
+    /// 第二个参数是归属：目标模式的轮必须以 <see cref="ETurnOwner.GoalMode"/> 登记，收场事件才认得出它
+    /// </param>
     /// <param name="subscribePendingWorkChanged">挂「后台活增减」的通知；null 挂 <see cref="PendingWork.Changed"/></param>
     /// <param name="primary">是否主实例；null 取 <see cref="AppInstance.IsPrimary"/></param>
     public GoalModeController(Func<TimeSpan, CancellationToken, Task>? delay = null,
         Func<DateTimeOffset>? now = null, Func<ChatSession, string>? artifactStamp = null,
-        Func<string, string, CancellationToken, Action?, Task>? wakeTurn = null,
+        Func<string, string, ETurnOwner, CancellationToken, Action?, Task>? wakeTurn = null,
         Action<Action<string>>? subscribePendingWorkChanged = null, bool? primary = null)
     {
         _delay = delay ?? Task.Delay;
@@ -532,7 +535,7 @@ public sealed class GoalModeController
         bool started = false;
         try
         {
-            await _wakeTurn(sessionId, "goal-mode", token, () =>
+            await _wakeTurn(sessionId, "goal-mode", ETurnOwner.GoalMode, token, () =>
             {
                 // 抢到了才落本轮注入：抢不到（会话被用户那一轮占着）就一句都不写——
                 // 这是「撞忙不注入」的最后一截，写在控制器里盖不住下游那一步。

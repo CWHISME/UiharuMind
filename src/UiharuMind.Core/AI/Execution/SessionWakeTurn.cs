@@ -102,6 +102,11 @@ public static class SessionWakeTurn
     /// </summary>
     /// <param name="sessionId">会话标识</param>
     /// <param name="cause">起因，只进日志</param>
+    /// <param name="owner">
+    /// 这一轮算谁发起的（ADR 0115）：目标模式传 <see cref="ETurnOwner.GoalMode"/>，
+    /// 子代理送达与后台任务传 <see cref="ETurnOwner.Delivery"/>。它随运行态登记一起落库，
+    /// 会话转空闲时由收场事件带出去——调用方靠它认「我自己那一轮跑完了」
+    /// </param>
     /// <param name="cancellationToken">发起方撤回时取消（如目标模式结束），这一轮随之停下</param>
     /// <param name="onStarted">
     /// 真抢到这个会话、也没被自激封顶抑制之后，开跑之前调（抢不到 / 被封顶就一次也不调）。
@@ -109,8 +114,8 @@ public static class SessionWakeTurn
     /// 「查忙 → 占位」的原子性只在这一层，「先写后叫」中间的空隙足以让用户那一轮拿到会话，
     /// 于是那条注入就落进了别人正在跑的那一轮
     /// </param>
-    public static async Task RunAsync(string sessionId, string cause, CancellationToken cancellationToken = default,
-        Action? onStarted = null)
+    public static async Task RunAsync(string sessionId, string cause, ETurnOwner owner = ETurnOwner.Delivery,
+        CancellationToken cancellationToken = default, Action? onStarted = null)
     {
         try
         {
@@ -119,7 +124,7 @@ public static class SessionWakeTurn
 
             // 原子地占住这个会话:「查一下忙不忙,不忙就开跑」写成两步的话,查与开之间
             // 用户正好发一条,两轮就重叠了——它们共用会话本体、执行者与转录器
-            using IDisposable? claim = SessionManager.Instance.Running.TryBeginRun(sessionId);
+            using IDisposable? claim = SessionManager.Instance.Running.TryBeginRun(sessionId, owner);
             if (claim == null)
             {
                 Log.Debug($"Wake turn skipped: session={sessionId} busy; result already in history. cause={cause}");
@@ -163,7 +168,7 @@ public static class SessionWakeTurn
             // 有宿主时审批卡在会话窗口里,按普通「无人回应」口径收口
             await SessionTurnRunner.RunHeadlessAsync(session, null, resolver, attended,
                 unansweredResultText: host == null ? ToolCallCancellation.WakeUnansweredResultText : null,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken: cancellationToken, owner: owner).ConfigureAwait(false);
         }
         catch (Exception e)
         {

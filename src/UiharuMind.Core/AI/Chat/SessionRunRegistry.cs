@@ -11,6 +11,26 @@ using UiharuMind.Core.Core.SimpleLog;
 
 namespace UiharuMind.Core.AI.Chat;
 
+/// <summary>
+/// 这一轮是谁发起的（ADR 0115）。开跑时随 <see cref="SessionRunRegistry.BeginRun"/> 登记，
+/// 会话转空闲时由 <c>TurnSettled</c> 带出去：唤醒循环据此认「我自己那一轮跑完了」，
+/// 不必再靠「收场广播早于我的尾巴」这种时序约定去猜
+/// </summary>
+public enum ETurnOwner
+{
+    /// <summary>用户说的话（界面上那一条）</summary>
+    User,
+
+    /// <summary>目标模式排在到点时刻上的唤醒轮</summary>
+    GoalMode,
+
+    /// <summary>别处送来的活：子代理自己那一轮、后台任务的收尾轮</summary>
+    Delivery,
+
+    /// <summary>群调度器排的一波（含化身替用户说的）</summary>
+    Group,
+}
+
 /// <summary>会话运行态</summary>
 public enum ESessionRunState
 {
@@ -147,7 +167,8 @@ public sealed class SessionRunRegistry
     /// </summary>
     /// <param name="sessionId">会话标识</param>
     /// <returns>结束标记用的作用域</returns>
-    public IDisposable BeginRun(string? sessionId) => new Scope(this, sessionId, _runs);
+    public IDisposable BeginRun(string? sessionId, ETurnOwner owner = ETurnOwner.User) =>
+        new Scope(this, sessionId, _runs, owner);
 
     /// <summary>
     /// 只有这个会话此刻<b>完全空闲</b>时才标记一轮开始；已经有轮次（或卡在审批上）就返回 null。
@@ -158,7 +179,7 @@ public sealed class SessionRunRegistry
     /// </summary>
     /// <param name="sessionId">会话标识</param>
     /// <returns>抢到了返回结束标记用的作用域；已经有轮次在跑返回 null</returns>
-    public IDisposable? TryBeginRun(string? sessionId)
+    public IDisposable? TryBeginRun(string? sessionId, ETurnOwner owner = ETurnOwner.User)
     {
         if (string.IsNullOrEmpty(sessionId)) return null;
         lock (_locker)
@@ -169,7 +190,7 @@ public sealed class SessionRunRegistry
         }
 
         RaiseStateChanged(sessionId);
-        return new Scope(this, sessionId, _runs, alreadyCounted: true);
+        return new Scope(this, sessionId, _runs, owner, alreadyCounted: true);
     }
 
     /// <summary>
@@ -210,6 +231,9 @@ public sealed class SessionRunRegistry
         private readonly Dictionary<string, int> _counters;
         private bool _released;
 
+        /// <summary>这一轮是谁发起的（ADR 0115）：收场时带出去，唤醒循环靠它认自己那一轮</summary>
+        public ETurnOwner Owner { get; }
+
         /// <param name="owner">登记处</param>
         /// <param name="sessionId">会话标识</param>
         /// <param name="counters">计数表</param>
@@ -217,11 +241,12 @@ public sealed class SessionRunRegistry
         /// 调用方已经在自己那把锁里加过一次了（<see cref="TryBeginRun"/>），这里只负责减回去
         /// </param>
         public Scope(SessionRunRegistry owner, string? sessionId, Dictionary<string, int> counters,
-            bool alreadyCounted = false)
+            ETurnOwner ownerKind = ETurnOwner.User, bool alreadyCounted = false)
         {
             _owner = owner;
             _sessionId = sessionId;
             _counters = counters;
+            Owner = ownerKind;
             if (!alreadyCounted && !string.IsNullOrEmpty(sessionId)) owner.Increase(sessionId, counters);
         }
 

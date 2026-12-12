@@ -183,9 +183,13 @@ public sealed partial class TurnDriver : IDisposable
     /// 第一次要审批就当场封口结束（实机踩到）。反过来，定时任务的无头轮次给的是
     /// 「一律拒绝」那份 resolver，它非空但背后没有人，所以也不能按 resolver 推。
     /// </param>
+    /// <param name="owner">
+    /// 这一轮是谁发起的（ADR 0115）。登记到运行态登记处，会话转空闲时随收场事件发出去——
+    /// 唤醒循环靠它认「我自己那一轮跑完了」，不再靠时序猜
+    /// </param>
     public async Task RunAsync(ChatSession session, ICharacterRunner runner, ChatMessage? userMessage,
         ApprovalResolver? resolver = null, CancellationToken externalCancellation = default,
-        bool? attended = null)
+        bool? attended = null, ETurnOwner owner = ETurnOwner.User)
     {
         // 输入消息按定义就是我们的:重新生成会把跑过一轮的原消息重新当输入送进来,
         // 而它此刻带着框架就地盖的 _attribution,不摘掉的话持久化会把它当注入消息滤掉
@@ -263,7 +267,7 @@ public sealed partial class TurnDriver : IDisposable
 
             // 登记运行态,直到本轮彻底结束:切走这个会话之后它仍在跑,界面靠这个标记
             // 在列表与导航栏上把它显示出来,删除与清空历史也据此拦下
-            runScope = SessionManager.Instance.Running.BeginRun(session.SessionId);
+            runScope = SessionManager.Instance.Running.BeginRun(session.SessionId, owner);
 
             // 本轮的内容流从这里分岔:自己的落点之外,打开着这个会话的窗口也挂在上面。
             // 子代理那一轮的落点只攒报告(见 Tools.SubAgentTurnSink),

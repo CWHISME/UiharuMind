@@ -378,7 +378,7 @@ public sealed partial class GroupChatCoordinator : IGroupTurnHost
         int end;
         // 把群壳登记成在跑：界面据此进外驱模式（停止按钮、打字即插话），列表也看得见它在跑。
         // 先摘掉这一波再报空闲，否则界面看到空闲时再点「继续」会被当成重复调用
-        using (SessionManager.Instance.Running.BeginRun(group.SessionId))
+        using (SessionManager.Instance.Running.BeginRun(group.SessionId, ETurnOwner.Group))
         {
             try
             {

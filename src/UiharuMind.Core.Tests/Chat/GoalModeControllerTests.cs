@@ -17,6 +17,7 @@ public class GoalModeControllerTests
     private const string TestSubAgentId = "test-pending-sub";
     private readonly List<(TimeSpan Delay, TaskCompletionSource Due)> _delays = [];
     private readonly List<(string SessionId, string Cause)> _wakeCalls = [];
+    private readonly List<ETurnOwner> _ownerKinds = []; //每轮唤醒轮登记的归属（ADR 0115）
     private readonly List<GoalModeReceipt> _receipts = [];
     private readonly List<CancellationToken> _wakeTokens = [];
     private TaskCompletionSource? _holdTurn; //非空时唤醒轮卡住，直到放行或被取消
@@ -572,7 +573,7 @@ public class GoalModeControllerTests
                 delay: DelayOnce,
                 now: () => _now,
                 artifactStamp: _ => _stamp,
-                wakeTurn: (_, _, _, _) =>
+                wakeTurn: (_, _, _, _, _) =>
                 {
                     sawConstructorReturned.Add(constructorReturned);
                     return Task.CompletedTask;
@@ -916,7 +917,7 @@ public class GoalModeControllerTests
         ChatSession session = NewSession();
         bool canStart = false; //下游这一轮能不能占上
         GoalModeController controller = new(Delay, () => _now, _ => _stamp,
-            (id, cause, _, onStarted) =>
+            (id, cause, owner, _, onStarted) =>
             {
                 _wakeCalls.Add((id, cause));
                 if (canStart) onStarted?.Invoke();
@@ -1091,12 +1092,14 @@ public class GoalModeControllerTests
     // 模拟跑一轮：登记运行态、补一条模型回复（可选带 goal.end 调用）、结束——
     // StateChanged 广播让控制器接「一轮收场」再排下次唤醒。注入与真实 SessionWakeTurn 同口径：
     // 抢到会话之后才执行 onStarted
-    private async Task WakeTurn(string sessionId, string cause, CancellationToken token, Action? onStarted)
+    private async Task WakeTurn(string sessionId, string cause, ETurnOwner owner, CancellationToken token,
+        Action? onStarted)
     {
         _wakeCalls.Add((sessionId, cause));
+        _ownerKinds.Add(owner);
         _wakeTokens.Add(token);
         ChatSession? session = SessionManager.Instance.Load(sessionId);
-        using (SessionManager.Instance.Running.BeginRun(sessionId))
+        using (SessionManager.Instance.Running.BeginRun(sessionId, ETurnOwner.GoalMode))
         {
             onStarted?.Invoke();
             if (_holdTurn is { } hold)

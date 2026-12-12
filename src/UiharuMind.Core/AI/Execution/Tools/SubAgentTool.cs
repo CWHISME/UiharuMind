@@ -1,4 +1,4 @@
-﻿/****************************************************************************
+/****************************************************************************
  * Copyright (c) 2024 CWHISME
  *
  * UiharuMind v0.0.1
@@ -811,7 +811,7 @@ public static class SubAgentTool
             // 它取消的是 driver 内部那个链接源——所以「有没有被停」只能问 driver,
             // 问我们手里这个令牌永远得到"没有"(见 TurnDriver.WasCancelled)
             await driver.RunAsync(session, runner, new ChatMessage(ChatRole.User, message),
-                resolver, timeoutSource.Token).ConfigureAwait(false);
+                resolver, timeoutSource.Token, owner: ETurnOwner.Delivery).ConfigureAwait(false);
             // 墙钟超时由 timeoutSource 触发（CancelAfter），TurnDriver 内部把取消的 OCE 吞掉后
             // 正常返回（见 TurnDriver.RunAsync 的 catch），不会走到下面那个 catch——
             // 不在这里补判，超时就会被记成「done」，报告也不带超时说明（实机 1800s 整被掐）。
@@ -834,7 +834,7 @@ public static class SubAgentTool
                 await retryDriver.RunAsync(session, runner,
                         new ChatMessage(ChatRole.User,
                             SubAgentPrompts.BuildContinueAfterLoopPrompt(message)),
-                        resolver, timeoutSource.Token)
+                        resolver, timeoutSource.Token, owner: ETurnOwner.Delivery)
                     .ConfigureAwait(false);
                 (timedOut, stopped) = ResolveOutcome(retryDriver.WasCancelled,
                     timeoutSource.IsCancellationRequested, parentToken.IsCancellationRequested);
@@ -863,7 +863,7 @@ public static class SubAgentTool
                 //总结那一轮也可能被停,别把半截总结当成完整报告
                 await summaryDriver.RunAsync(session, runner,
                         new ChatMessage(ChatRole.User, SubAgentPrompts.SummaryPrompt),
-                        resolver, timeoutSource.Token)
+                        resolver, timeoutSource.Token, owner: ETurnOwner.Delivery)
                     .ConfigureAwait(false);
                 stopped |= ResolveOutcome(summaryDriver.WasCancelled,
                     timeoutSource.IsCancellationRequested, parentToken.IsCancellationRequested).Stopped;
