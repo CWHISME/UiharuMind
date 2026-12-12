@@ -31,7 +31,6 @@ public sealed class GoalModeController
     private readonly Func<DateTimeOffset> _now;
     private readonly Func<ChatSession, string> _artifactStamp;
     private readonly Func<string, string, CancellationToken, Action?, Task> _wakeTurn;
-    private readonly Func<string?, bool> _hasPendingWork;
     private readonly Action<Action<string>> _subscribePendingWorkChanged;
     private readonly object _sync = new();
     private readonly Dictionary<string, GoalModeSession> _sessions = new(); //会话 → 进行中的目标模式
@@ -53,20 +52,17 @@ public sealed class GoalModeController
     /// <param name="now">当前时刻；null 取本地时间</param>
     /// <param name="artifactStamp">会话产物指纹（变了即有新产物）；null 按件数+最近改动算</param>
     /// <param name="wakeTurn">让会话再跑一轮（抢到会话后才执行 onStarted 里的注入）；null 走 <see cref="SessionWakeTurn.RunAsync"/></param>
-    /// <param name="hasPendingWork">会话还有未了结的后台活吗；null 取 <see cref="PendingWork.Has"/></param>
     /// <param name="subscribePendingWorkChanged">挂「后台活增减」的通知；null 挂 <see cref="PendingWork.Changed"/></param>
     /// <param name="primary">是否主实例；null 取 <see cref="AppInstance.IsPrimary"/></param>
     public GoalModeController(Func<TimeSpan, CancellationToken, Task>? delay = null,
         Func<DateTimeOffset>? now = null, Func<ChatSession, string>? artifactStamp = null,
         Func<string, string, CancellationToken, Action?, Task>? wakeTurn = null,
-        Func<string?, bool>? hasPendingWork = null,
         Action<Action<string>>? subscribePendingWorkChanged = null, bool? primary = null)
     {
         _delay = delay ?? Task.Delay;
         _now = now ?? (() => DateTimeOffset.Now);
         _artifactStamp = artifactStamp ?? (session => WakeLoop.StampOf(GroupArtifacts.CollectForSession(session)));
         _wakeTurn = wakeTurn ?? SessionWakeTurn.RunAsync;
-        _hasPendingWork = hasPendingWork ?? PendingWork.Has;
         _subscribePendingWorkChanged = subscribePendingWorkChanged ?? (handler => PendingWork.Changed += handler);
         IsOwner = primary ?? AppInstance.IsPrimary;
         if (!IsOwner)
@@ -239,6 +235,12 @@ public sealed class GoalModeController
         try
         {
             OnRunStateChanged(sessionId);
+            // 子会话跑完也会走这里：反查派活者，让它在等的后台活能收到清空通知。
+            // 没有目标模式的父会话查不到、直接返回；只在本会话那一轮收场时才重判。
+            if (SessionManager.Instance.GetMeta(sessionId)?.ParentSessionId is { } parentId)
+            {
+                OnPendingWorkChanged(parentId);
+            }
         }
         catch (Exception e)
         {
@@ -369,62 +371,56 @@ public sealed class GoalModeController
         RaiseStatusChanged(session.Session.SessionId);
         if (wake is { } next)
         {
-            DelayThenWakeAsync(session, next.At - _now(), token, next.Kind)
+            DelayThenWakeAsync(session, next.At - _now(), token)
                 .LogOnFault("wake the goal mode session later");
         }
     }
 
-    private async Task DelayThenWakeAsync(GoalModeSession session, TimeSpan delay, CancellationToken token,
-        EGoalScheduleKind kind)
+    private async Task DelayThenWakeAsync(GoalModeSession session, TimeSpan delay, CancellationToken token)
     {
         if (!await WakeLoop.WaitAsync(_delay, delay, token).ConfigureAwait(false)) return;
 
-        // 空闲规则到点还有后台活：子代理 / 后台任务交回时自己会唤醒，这里不叫。
-        // 查活、撤等待、挂旗同一临界区：清空通知不会卡在中间漏掉；没挡下时不碰延迟，
-        // 下面那道共享的到点闸照常认领。等待期间越过 Daily / OneShot 的时刻照样记欠账，
-        // 否则墙钟规则会被空闲规则吞掉（原本撞忙是有补唤醒的）
-        if (kind == EGoalScheduleKind.Idle)
-        {
-            bool blocked;
-            lock (_sync)
-            {
-                blocked = _hasPendingWork(session.Session.SessionId);
-                if (blocked)
-                {
-                    if (session.ClaimDue(token, busy: false) == EWakeDue.Cancelled) return;
-                    OweForDue(session, session.ScheduledWakeAt ?? _now());
-                    session.IdleAwaiting = true;
-                    session.ScheduledWakeAt = null;
-                }
-            }
-
-            if (blocked)
-            {
-                RaiseStatusChanged(session.Session.SessionId); //等后台交回，此刻没有下次唤醒时刻
-                return;
-            }
-        }
-
         EWakeDue due;
-        ClaimedTurn? turn;
+        ClaimedTurn? turn = null;
+        bool backgroundBusy;
         DateTimeOffset now = _now();
         lock (_sync)
         {
-            // 到点后先问共享的那道闸：那次等待还有效吗、会话此刻闲不闲（忙 = 用户在跑自己那一轮）。
-            // 「自己那一轮」不进 busy：本循环跑着时延迟必然已摘（claim 就在那个临界区里），再判一次只是冗余
-            due = session.ClaimDue(token, SessionManager.Instance.Running.IsBusy(session.Session.SessionId) && !session.IsRunning);
-            turn = due == EWakeDue.Go ? TryClaimTurn(session) : null;
-            if (due == EWakeDue.Go && turn == null) due = EWakeDue.Busy; // 认领与占用之间恰好开了一轮
-            // 撞上忙：这一次不算发生。忙碌窗口从这条唤醒原本的触发时刻算起（不是到点那一刻，
-            // 退避会把两者拉开），要不要补见 ShouldCashOwed。
-            // 取舍：退避让「到点」晚于触发时刻时，若那一小段里会话其实是闲的，仍会算成一笔欠账——
-            // 宁补不丢（那个墙钟时刻确实还没兑现）；要精确得让运行登记处额外记「忙开始时刻」，不值得
-            if (due == EWakeDue.Busy) OweForDue(session, session.ScheduledWakeAt ?? now);
+            string sessionId = session.Session.SessionId;
+            // 两种挡下情形都归到同一道闸的 busy：后台活没交回 / 用户在跑自己那一轮。
+            // 只在 Busy 出口分开处理——后台活那支挂旗，等清空通知从那一刻重新起算；
+            // 用户轮那支由轮末 OnTurnEnded 补唤醒。「自己那一轮」不算忙：跑着时延迟早已摘掉
+            backgroundBusy = HasBlockingWork(sessionId);
+            bool turnBusy = SessionManager.Instance.Running.IsBusy(sessionId) && !session.IsRunning;
+            due = session.ClaimDue(token, backgroundBusy || turnBusy);
+            if (due == EWakeDue.Cancelled) return; //等待被重排或循环已结束：过期的到点，什么都不做
+
+            if (due == EWakeDue.Go)
+            {
+                turn = TryClaimTurn(session);
+                if (turn == null) due = EWakeDue.Busy; //认领与占用之间恰好开了一轮
+            }
+
+            if (due == EWakeDue.Busy)
+            {
+                // 这一次不算发生。忙碌窗口从原本的触发时刻算起（不是到点那一刻，退避会拉开）。
+                // 墙钟锚定的规则记一笔欠账，宁补不丢；要不要补由 ShouldCashOwed 定
+                OweForDue(session, session.ScheduledWakeAt ?? now);
+                if (backgroundBusy)
+                {
+                    session.IdleAwaiting = true;
+                    session.ScheduledWakeAt = null; //等后台交回，此刻没有下次唤醒时刻
+                }
+            }
         }
 
         if (turn is { } claimed) RunClaimedTurn(session, claimed);
-        else if (due == EWakeDue.Busy) RaiseStatusChanged(session.Session.SessionId);
+        else RaiseStatusChanged(session.Session.SessionId);
     }
+
+    // 挡下唤醒的后台活：未交回的子代理 / 后台任务，或名下有子会话正在跑。到点侧与清空通知侧共用
+    private static bool HasBlockingWork(string sessionId) =>
+        PendingWork.Has(sessionId) || SessionManager.Instance.HasRunningSubSessions(sessionId);
 
     // 后台活增减（⚠️ 可能在后台线程触发）。只认「清空」那一下：还有别的活没交回就继续等下一次通知。
     // 与到点那侧同一套竞态兜底：先看活、再在锁里摘旗；重复通知只会重排同一条延迟
@@ -435,7 +431,7 @@ public sealed class GoalModeController
         {
             lock (_sync) session = _sessions.GetValueOrDefault(sessionId);
             if (session == null || !session.IdleAwaiting) return;
-            if (_hasPendingWork(sessionId)) return; //还有别的活没交回：继续等下一次通知
+            if (HasBlockingWork(sessionId)) return; //还有别的活没交回：继续等下一次通知
             RearmIdleAfterPendingWorkCleared(session);
         }
         catch (Exception e)
