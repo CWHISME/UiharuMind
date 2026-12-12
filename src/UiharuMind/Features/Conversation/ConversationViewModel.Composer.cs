@@ -48,7 +48,8 @@ namespace UiharuMind.Features.Conversation;
 /// 否则加载会话时的一次赋值就会顺手把刚读上来的设置又写回去。
 ///
 /// <para>
-/// <b>入口</b>：档位开关（ChangeSendMode / CycleMode / OnPermissionModeIndexChanged / ExtensionsApproved）· 显示用的状态键与提示（ModeKey / PermissionModeKey / ExtensionApprovalKey / SenderModeKey）
+/// <b>入口</b>：档位开关（ChangeSendMode / CycleMode / OnPermissionModeIndexChanged / ExtensionsApproved）·
+///   显示用的状态键与提示（ModeKey / PermissionModeKey / ExtensionApprovalKey / SenderModeKey）
 /// </para>
 /// </summary>
 public partial class ConversationViewModel
