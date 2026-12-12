@@ -78,7 +78,7 @@ namespace UiharuMind.Features.Conversation;
 /// <see cref="OnMessageBoundaryReached"/> / <see cref="OnStopSending"/> / <see cref="ClearStreamState"/>
 /// </para>
 /// </summary>
-public partial class ConversationViewModel : ViewModelBase, IConversationItemActionHost, IConversationReconcileHost,
+public partial class ConversationViewModel : ViewModelBase, IConversationItemActionHost, IConversationStreamHost,
     IAttachmentTrayHost, IConversationTurnHost, IDisposable
 {
     /// <summary>发送身份:以用户身份发送并生成回复,或以角色身份直接写入一条回复</summary>
@@ -455,8 +455,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
     private readonly HandoffWritingPlaceholder _handoffWriting; //整理交接文档时的占位卡
     private readonly SessionSignalHandlers _signalHandlers; //挂会话时接的几路回调,构造时建一份
     private readonly ConversationSessionSignals _sessionSignals; //挂在本会话上的信号（先摘再挂、按本体校验、弃用后不复活）
-    private readonly ConversationHistoryPager _pager; //历史开窗：首屏回放、续窗与裁剪
-    private readonly ConversationHistoryReconciler _reconciler; //落盘与界面对不上的兜底
+    private readonly ConversationStreamCoordinator _stream; //会话流的门面：开窗、裁剪、对账
 
     /// <summary>token 用量（输入框工具行的环形进度与它弹出的上下文面板）</summary>
     public ConversationUsageViewData Usage { get; }
@@ -756,19 +755,14 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
         _itemActions = new ConversationItemActions(Items, this, messages, ItemSink);
         _history = new ConversationHistoryRenderer(ItemSink, _itemActions, () => _currentCharacter,
             () => IsAutoCollapseThinking, () => GroupMember?.DeliveryRenderer, SessionPaths);
-        _pager = new ConversationHistoryPager(ItemSink, _history,
-            () => ConversationWindowHistory.Choose(CurrentRunner?.GetHistory(), CurrentSession),
-            () => IsDisplayed, () => IsStuckToBottomSource?.Invoke() ?? true,
-            () => CurrentSession?.LiveTurn.IsTurnRunning == true,
+        _stream = new ConversationStreamCoordinator(ItemSink, _history, this,
             conversationType == EConversationType.Chat
                 ? ConversationItemWindowTrimmer.ChatMaxItems
-                : ConversationItemWindowTrimmer.AgentMaxItems,
-            () => CurrentMeta?.SessionId); //只给日志用:空来源时得能报出是哪个会话
-        _pager.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName); //几个状态位原名转发给绑定
-        _pager.ReturnedToLatest += () => ReturnedToLatest?.Invoke();
-        SearchNavigator = new ConversationSearchNavigator(Items, _pager, () => CurrentSession?.History,
+                : ConversationItemWindowTrimmer.AgentMaxItems);
+        _stream.PropertyChanged += (_, e) => OnPropertyChanged(e.PropertyName); //状态位原名转发给绑定
+        _stream.ReturnedToLatest += () => ReturnedToLatest?.Invoke();
+        SearchNavigator = new ConversationSearchNavigator(Items, _stream.Pager, () => CurrentSession?.History,
             () => IsSessionIdle && !IsCompacting);
-        _reconciler = new ConversationHistoryReconciler(ItemSink, _pager.Window, this);
 
         var agentSetting = AgentSettingConfig.Current;
         // 工作目录选择器要在最早构造:它持有那份状态,后面几处都从它读。
@@ -889,7 +883,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
             // 它<b>不依赖本视图挂在哪个会话本体上</b>：历史追加与内容流观察都挂在会话实例上，
             // 那一份一旦不是正在被写的那一份，两条通道会同时哑掉，界面就只剩轮末对账可等
             // （实机：唤醒轮跑十几分钟，界面一动不动）。用量上报走的是全局事件，不会跟着一起哑
-            _reconciler.CatchUpTail("service call usage");
+            _stream.CatchUpTail("service call usage");
         });
     }
 
@@ -959,7 +953,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
             // 取活引用再按下标切片，尾巴一变就 ArgumentOutOfRange 或者少画几条
             ChatMessage[] history = session.History.Snapshot();
             if (fromIndex < 0 || fromIndex >= history.Length) return;
-            _pager.AppendPersisted(history, fromIndex, ownTurn, streaming);
+            _stream.AppendPersisted(history, fromIndex, ownTurn, streaming);
             // 只念正在看的会话：后台跑着的会话不该突然出声
             if (IsDisplayed) _readAloud?.ReadNew(history.Skip(fromIndex), _currentCharacter?.CharacterId);
             if (!ownTurn) Usage.Refresh(); //本轮的用量由 UsageObserved 逐块刷,这里重复一次只会抖
@@ -987,7 +981,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
             // 观察窗里没被认领的审批卡（复开的窗口、超时已拒的）到此不会再有人点，
             // 按拒绝收视觉。已认领已决出的不受影响（幂等）。
             _transcript.CancelPendingApprovals();
-            _reconciler.Reconcile("observed turn ended");
+            _stream.Reconcile("observed turn ended");
             // 群成员那一轮的进群标记是落盘之后才盖的，接来源那一刻可能还没有：轮末补读一遍
             if (IsGroupMemberSession)
             {
@@ -1052,7 +1046,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
     /// <param name="reason">触发来源，进日志，方便区分是哪条路兜住的</param>
     private void ReconcileHistoryTail(string reason)
     {
-        Dispatcher.UIThread.Post(() => _reconciler.Reconcile(reason));
+        Dispatcher.UIThread.Post(() => _stream.Reconcile(reason));
     }
 
     /// <summary>名下的后台委派多了或少了一个。<b>可能来自后台线程</b>，marshal 之后再通知绑定</summary>
@@ -1071,7 +1065,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
             // 全部交回了：该到的报告都已落盘，此刻还对不上就是实时通道漏了，对一次尾部。
             // pending 判据必须在这里重读：事件来自后台线程，在外面读到的是旧值，
             // 会把「还没交完」看成「交完了」提前对一次空账。
-            if (!PendingWork.Has(sessionId)) _reconciler.Reconcile("background work settled");
+            if (!PendingWork.Has(sessionId)) _stream.Reconcile("background work settled");
         });
     }
 
@@ -1723,8 +1717,8 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
         AdoptPersistedTimings();
         // 边界是轮内唯一「历史与界面都该自洽」的时刻：这次调用已落盘、流也收了段，
         // 流那一侧漏画的在这里补上。不补就只剩轮末对账——一轮十几分钟界面就冻十几分钟
-        _reconciler.CatchUpTail("message boundary", history);
-        _pager.TrimToBudget();
+        _stream.CatchUpTail("message boundary", history);
+        _stream.TrimToBudget();
     }
 
     /// <summary>
@@ -1757,7 +1751,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
                 // 裁剪必须排在回填之后:锚点就是回填出来的那些来源消息。
                 // 不在界面上的会话直接按首屏量级裁——它在后台可能还要跑很多轮,
                 // 每轮都只裁回运行期上限的话,切回去照样是一屏之外的条目在重新实体化
-                _pager.TrimToBudget();
+                _stream.TrimToBudget();
                 break;
 
             case ETurnNotice.Ended:
@@ -1962,7 +1956,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
             if (!value)
             {
                 ForgetSearchReveal();
-                _pager.ScheduleBackgroundTrim();
+                _stream.ScheduleBackgroundTrim();
                 return;
             }
 
@@ -2168,7 +2162,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
         long replayBegin = StartupPhaseProbe.Begin();
         // 有一轮正跑着的时候,历史末尾那次工具调用的结果多半正在路上(它是下一次服务调用的
         // 请求消息,随那次落盘,而实时流这就会把它送来)。按"历史里没有结果"收掉它就是谎报
-        _pager.Replay(messages, CurrentSession?.LiveTurn.IsTurnRunning == true);
+        _stream.Replay(messages, CurrentSession?.LiveTurn.IsTurnRunning == true);
 
         // 会话累计用量从本体恢复(响应 usage 不随消息持久化)
         if (CurrentSession is { } session)
@@ -2182,37 +2176,37 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
     }
 
     /// <summary>窗口之前还有没渲染的历史（顶部「加载更早」的可见性）</summary>
-    public bool HasEarlierMessages => _pager.HasEarlierMessages;
+    public bool HasEarlierMessages => _stream.HasEarlierMessages;
 
     /// <summary>本会话是否已经往前续过一窗（决定「已到会话开头」那一行显不显示）</summary>
-    public bool HasLoadedEarlier => _pager.HasLoadedEarlier;
+    public bool HasLoadedEarlier => _stream.HasLoadedEarlier;
 
     /// <summary>
     /// 向前扩展一窗历史。由视图层调用,滚动位置的保持由调用方负责
     /// </summary>
     /// <returns>真的前插了条目返回 true(调用方据此决定要不要补偿视口)</returns>
-    public bool LoadEarlierMessages() => _pager.LoadEarlier();
+    public bool LoadEarlierMessages() => _stream.LoadEarlier();
 
     /// <summary>
     /// 把首屏补齐到整窗,界面贴底可见之后由视图层在空闲时调用,见 <see cref="ConversationHistoryPager.FillFirstWindow"/>
     /// </summary>
     /// <returns>真的补了条目返回 true</returns>
-    public bool FillFirstWindow() => _pager.FillFirstWindow();
+    public bool FillFirstWindow() => _stream.FillFirstWindow();
 
     /// <summary>窗口之后还有没渲染的历史：搜索截断重载到旧消息附近之后为真（「回到最新」的可见性）</summary>
-    public bool HasLaterMessages => _pager.HasLaterMessages;
+    public bool HasLaterMessages => _stream.HasLaterMessages;
 
     /// <summary>从旧消息那段回到了最新（视图据此把视口贴回底部）</summary>
     public event Action? ReturnedToLatest;
 
     /// <summary>停在旧消息那段时往后续一批，由视图在滚到底时调用</summary>
     /// <returns>真的追加了条目返回 true</returns>
-    public bool LoadLaterMessages() => _pager.LoadLater();
+    public bool LoadLaterMessages() => _stream.LoadLater();
 
     [RelayCommand]
     private void ReturnToLatest() => ReturnToLatestIfDetached();
 
-    private bool ReturnToLatestIfDetached() => _pager.ReturnToLatest();
+    private bool ReturnToLatestIfDetached() => _stream.ReturnToLatest();
 
     /// <summary>
     /// 会话此刻没人在跑：自己没跑也没在装配、登记处空闲、也没有别处的实时流。
@@ -2247,7 +2241,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
     /// <inheritdoc />
     void IConversationItemActionHost.NoteHistoryRemoved(IReadOnlyCollection<int> removedIndices)
     {
-        _pager.NoteRemoved(removedIndices);
+        _stream.NoteRemoved(removedIndices);
         Search.NotifyHistoryChanged();
     }
 
@@ -2279,32 +2273,44 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
     /// <inheritdoc />
     void IConversationTurnHost.ShowError(string message) => ItemSink.Add(new ErrorItem { Message = message });
 
-    //================= IConversationReconcileHost =================
-    // 显式实现:对账要的只是这几个窄依赖,不该把整个视图模型暴露给对账器
+    //================= IConversationStreamHost =================
+    // 显式实现:会话流要的只是这几个窄依赖,不该把整个视图模型暴露给开窗、裁剪与对账
 
     /// <inheritdoc />
-    bool IConversationReconcileHost.IsSessionIdle => IsSessionIdle;
+    ChatSession? IConversationStreamHost.CurrentSession => CurrentSession;
 
     /// <inheritdoc />
-    bool IConversationReconcileHost.IsSessionLoading => IsSessionLoading;
+    bool IConversationStreamHost.IsSessionIdle => IsSessionIdle;
 
     /// <inheritdoc />
-    ChatSession? IConversationReconcileHost.CurrentSession => CurrentSession;
+    bool IConversationStreamHost.IsSessionLoading => IsSessionLoading;
 
     /// <inheritdoc />
-    void IConversationReconcileHost.ReplayBounded(IReadOnlyList<ChatMessage> history) =>
-        _pager.ReplayBounded(history);
+    bool IConversationStreamHost.IsDisplayed => IsDisplayed;
 
     /// <inheritdoc />
-    List<ConversationItemBase> IConversationReconcileHost.BuildItems(IReadOnlyList<ChatMessage> history,
+    bool IConversationStreamHost.IsStuckToBottom => IsStuckToBottomSource?.Invoke() ?? true;
+
+    /// <inheritdoc />
+    bool IConversationStreamHost.IsTurnRunning => CurrentSession?.LiveTurn.IsTurnRunning == true;
+
+    /// <inheritdoc />
+    string? IConversationStreamHost.SessionId => CurrentMeta?.SessionId;
+
+    /// <inheritdoc />
+    IReadOnlyList<ChatMessage> IConversationStreamHost.History =>
+        ConversationWindowHistory.Choose(CurrentRunner?.GetHistory(), CurrentSession);
+
+    /// <inheritdoc />
+    List<ConversationItemBase> IConversationStreamHost.BuildItems(IReadOnlyList<ChatMessage> history,
         int from, int to) => _history.Build(history, from, to);
 
     /// <inheritdoc />
-    List<ConversationItemBase> IConversationReconcileHost.BuildLiveTailItems(IReadOnlyList<ChatMessage> history,
+    List<ConversationItemBase> IConversationStreamHost.BuildLiveTailItems(IReadOnlyList<ChatMessage> history,
         int from, int to) => _history.Build(history, from, to, liveTail: true);
 
     /// <inheritdoc />
-    bool IConversationReconcileHost.SettleStreamedItems(IReadOnlyList<ChatMessage> history)
+    bool IConversationStreamHost.SettleStreamedItems(IReadOnlyList<ChatMessage> history)
     {
         bool settled = _itemActions.WireStreamed(history);
         // 来源配好才认得出消息;旁观别人那一轮的思考卡与工具卡此刻改读驱动方落盘的耗时
@@ -2314,7 +2320,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
     }
 
     /// <inheritdoc />
-    void IConversationReconcileHost.RefreshTokenUsage() => Usage.Refresh();
+    void IConversationStreamHost.RefreshTokenUsage() => Usage.Refresh();
 
     /// <summary>
     /// 当前会话本体。只查已加载缓存而不走 <c>Load</c>：这里是高频路径（绑定 getter、事件回调），
@@ -2415,7 +2421,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
 
         Todos.Clear();
         HasTodos = false;
-        _pager.Reset();
+        _stream.Reset();
         // 待发的插话归属于那个会话的注入队列，切走就不再显示
         Interjections.Items.Clear(); // sink-exempt: 插话队列是另一个数据集合，不是会话条目集合
         _transcript.Reset();

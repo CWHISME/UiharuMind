@@ -7,6 +7,7 @@
 
 | 概念 | 文件 |
 |---|---|
+| 视图侧的唯一入口（开窗 / 裁剪 / 对账都从这里进） | `ConversationStreamCoordinator.cs` |
 | 窗口的下标运算（唯一能改起点/终点的地方） | `Core/AI/Chat/HistoryWindow.cs` |
 | 开窗与裁剪的入口（跟着末尾） | `ConversationHistoryPager.cs` |
 | 开窗与裁剪的入口（脱离末尾） | `ConversationHistoryPager.Detach.cs` |
