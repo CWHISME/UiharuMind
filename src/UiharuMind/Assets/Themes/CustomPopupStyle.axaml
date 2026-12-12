@@ -21,4 +21,18 @@
     <Style Selector="u|MultiComboBox /template/ ScrollViewer">
         <Setter Property="ScrollViewer.IsScrollChainingEnabled" Value="False" />
     </Style>
+
+    <!--
+        浮层里的候选项列表（输入框的补全、权限档位选择）：去掉列表自身的底与内边距，
+        行距与圆角交给选项自己。放在全局而不是某个控件的 Styles 里，是因为它被输入区和
+        工具行两个控件用，而 Flyout 的内容不在那个控件的样式作用域内。
+    -->
+    <Style Selector="ListBox.option-list">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Padding" Value="0" />
+    </Style>
+    <Style Selector="ListBox.option-list ListBoxItem">
+        <Setter Property="Padding" Value="8,6" />
+        <Setter Property="CornerRadius" Value="6" />
+    </Style>
 </Styles>

@@ -1,0 +1,294 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:conv="clr-namespace:UiharuMind.Features.Conversation"
+             xmlns:panels="clr-namespace:UiharuMind.Features.Conversation.SidePanels"
+             xmlns:controls="clr-namespace:UiharuMind.Shared.Controls"
+             xmlns:audio="clr-namespace:UiharuMind.Features.Audio"
+             xmlns:loc="clr-namespace:UiharuMind.Shared.Markup"
+             mc:Ignorable="d" d:DesignWidth="760" d:DesignHeight="40"
+             x:Class="UiharuMind.Features.Conversation.View.ComposerToolRow"
+             x:DataType="conv:ConversationViewModel">
+
+    <UserControl.Styles>
+        <!-- 工具行图标态:Tag 驱动颜色区分当前状态。颜色设在按钮的 CurrentColor 上(由按钮转给图标),
+             不要指着 controls|ThemedSvgIcon 设:图标会把自己的颜色写成局部值,之后样式再变它也不跟 -->
+        <Style Selector="ThemedIconButton.mode-state[Tag=Plan]">
+            <Setter Property="CurrentColor" Value="DodgerBlue" />
+        </Style>
+        <Style Selector="ThemedIconButton.mode-state[Tag=Execute]">
+            <Setter Property="CurrentColor" Value="MediumSeaGreen" />
+        </Style>
+        <Style Selector="ThemedIconButton.permission-state[Tag=ReadOnly]">
+            <Setter Property="CurrentColor" Value="Gray" />
+        </Style>
+        <Style Selector="ThemedIconButton.permission-state[Tag=AutoEdit]">
+            <Setter Property="CurrentColor" Value="Orange" />
+        </Style>
+        <Style Selector="ThemedIconButton.permission-state[Tag=FullAuto]">
+            <Setter Property="CurrentColor" Value="OrangeRed" />
+        </Style>
+        <!-- 设置图标兼作「本会话扩展不询问」的状态灯：勾着时变红，窗口上常驻看得见 -->
+        <Style Selector="ThemedIconButton.extension-state[Tag=Silent]">
+            <Setter Property="CurrentColor" Value="OrangeRed" />
+        </Style>
+        <Style Selector="ThemedIconButton.sender-state[Tag=User]">
+            <Setter Property="CurrentColor" Value="LightGreen" />
+        </Style>
+        <Style Selector="ThemedIconButton.sender-state[Tag=Assistant]">
+            <Setter Property="CurrentColor" Value="DeepSkyBlue" />
+        </Style>
+        <Style Selector="ThemedIconButton.memory-status">
+            <Setter Property="CurrentColor" Value="Gray" />
+        </Style>
+        <Style Selector="ThemedIconButton.memory-status[Tag=Dirty]">
+            <Setter Property="CurrentColor" Value="DarkRed" />
+        </Style>
+        <Style Selector="ThemedIconButton.memory-status[Tag=Error]">
+            <Setter Property="CurrentColor" Value="Red" />
+        </Style>
+        <Style Selector="ThemedIconButton.memory-status[Tag=Ready]">
+            <Setter Property="CurrentColor" Value="LawnGreen" />
+        </Style>
+        <!-- 上下文环的三档配色。右侧栏那根进度条（ContextUsagePanel）是另抄的一份选择器，
+             两处要一起改：色值同源但控件不同，没做成一份共享样式 -->
+        <Style Selector="controls|ArcProgressRing">
+            <Setter Property="TrackBrush" Value="{DynamicResource SemiGrey3}" />
+        </Style>
+        <Style Selector="controls|ArcProgressRing[StateKey=Normal]">
+            <Setter Property="ArcBrush" Value="MediumSeaGreen" />
+        </Style>
+        <Style Selector="controls|ArcProgressRing[StateKey=Evicting]">
+            <Setter Property="ArcBrush" Value="Orange" />
+        </Style>
+        <Style Selector="controls|ArcProgressRing[StateKey=Truncating]">
+            <Setter Property="ArcBrush" Value="OrangeRed" />
+        </Style>
+    </UserControl.Styles>
+
+    <!-- 显式 Stretch：发送按钮要贴到右缘，靠的是这一行铺满，别让它随宿主的对齐设置缩回去 -->
+    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" HorizontalAlignment="Stretch">
+        <!-- 工具行:两类会话共用,按 IsAgentSession 切换差异项;ComposerTools 槽保留给宿主追加 -->
+        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+            <ThemedIconButton Classes="mode-state"
+                              IconName="route"
+                              Tag="{Binding ModeKey}"
+                              Command="{Binding CycleModeCommand}"
+                              ToolTips="{Binding ModeTooltip}"
+                              IsVisible="{Binding IsModeSwitchVisible}" />
+            <ThemedIconButton Classes="sender-state"
+                              IconName="{Binding SenderIconName}"
+                              Tag="{Binding SenderModeKey}"
+                              Command="{Binding ChangeSendModeCommand}"
+                              ToolTips="{Binding SenderTooltip}"
+                              IsVisible="{Binding IsSenderSwitchVisible}" />
+            <!-- 垂直分隔线 -->
+            <Rectangle Width="1" Height="16" Fill="Gray" Margin="4,0" VerticalAlignment="Center" IsVisible="{Binding IsSenderSwitchVisible}"/>
+
+            <!-- 群成员跟群走：弹出的档位列表只读（只在群视图设），提示里写明 -->
+            <ThemedIconButton Classes="permission-state"
+                              IconName="shield"
+                              Tag="{Binding PermissionModeKey}"
+                              ToolTips="{Binding PermissionTooltip}"
+                              IsVisible="{Binding IsAgentSession}">
+                <ThemedIconButton.Flyout>
+                    <Flyout Placement="Top">
+                        <Border Padding="6" CornerRadius="8"
+                                Background="{DynamicResource SemiGrey0}"
+                                BorderBrush="{DynamicResource SemiGrey2}"
+                                BorderThickness="1">
+                            <ListBox Classes="option-list"
+                                     IsEnabled="{Binding IsPermissionEditable}"
+                                     SelectedIndex="{Binding PermissionModeIndex}">
+                                <ListBoxItem>
+                                    <StackPanel>
+                                        <TextBlock Text="{loc:Loc AgentPermissionReadOnly}" />
+                                        <TextBlock Classes="muted"
+                                                   Text="{loc:Loc AgentPermissionReadOnlyDesc}" />
+                                    </StackPanel>
+                                </ListBoxItem>
+                                <ListBoxItem>
+                                    <StackPanel>
+                                        <TextBlock Text="{loc:Loc AgentPermissionAutoEdit}" />
+                                        <TextBlock Classes="muted"
+                                                   Text="{loc:Loc AgentPermissionAutoEditDesc}" />
+                                    </StackPanel>
+                                </ListBoxItem>
+                                <ListBoxItem>
+                                    <StackPanel>
+                                        <TextBlock Text="{loc:Loc AgentPermissionFullAuto}" />
+                                        <TextBlock Classes="muted"
+                                                   Text="{loc:Loc AgentPermissionFullAutoDesc}" />
+                                    </StackPanel>
+                                </ListBoxItem>
+                            </ListBox>
+                        </Border>
+                    </Flyout>
+                </ThemedIconButton.Flyout>
+            </ThemedIconButton>
+
+            <ThemedIconButton Classes="memory-status"
+                              IconName="database"
+                              ToolTips="{Binding MemoryPanel.MemoryTooltip}"
+                              Tag="{Binding MemoryPanel.MemoryStatusKey}"
+                              Command="{Binding MemoryPanel.MemoryEditorCommand}"
+                              IsVisible="{Binding MemoryPanel, Converter={x:Static ObjectConverters.IsNotNull}}" />
+            <!-- 群发言只有文字:附件在群流水里没处放,也投递不到成员那里 -->
+            <ThemedIconButton IconName="paperclip" Command="{Binding Tray.AddAttachmentCommand}"
+                              IsVisible="{Binding !IsGroupSession}" />
+            <!-- 新回复自动朗读：开关存在会话角色的角色卡上 -->
+            <Panel IsVisible="{Binding CanToggleAutoReadAloud}">
+                <ThemedIconButton IconName="volume-x" Command="{Binding ToggleAutoReadAloudCommand}"
+                                  ToolTips="{loc:Loc ConversationAutoReadAloudOff}"
+                                  IsVisible="{Binding !AutoReadAloud}" />
+                <ThemedIconButton IconName="volume-2"
+                                  Command="{Binding ToggleAutoReadAloudCommand}"
+                                  ToolTips="{loc:Loc ConversationAutoReadAloudOn}"
+                                  IsVisible="{Binding AutoReadAloud}" />
+            </Panel>
+            <!-- 语音输入：数据由后台代码在挂上界面时接（要取听写服务），无头测试里没有就一直藏着 -->
+            <!-- 用 ContentTemplate 包一层：直接在元素上标 x:DataType 时，面板在 DataContext 赋值前会继承
+                 父级 ConversationViewModel，编译绑定强转会抛 InvalidCastException；
+                 放模板里 DataType 固定，类型不匹配就不实例化、绑定不求值 -->
+            <ContentControl Name="DictationButton" IsVisible="False">
+                <ContentControl.ContentTemplate>
+                    <DataTemplate DataType="audio:ComposerDictationViewData">
+                        <Panel>
+                            <ThemedIconButton IconName="mic" Command="{Binding ToggleCommand}"
+                                              ToolTips="{Binding Tooltip}" IsVisible="{Binding IsIdle}" />
+                            <ThemedIconButton IconName="mic" CurrentColor="Red" Command="{Binding ToggleCommand}"
+                                              ToolTips="{Binding Tooltip}" IsVisible="{Binding IsRecording}" />
+                            <Panel Width="28" Height="28" Background="Transparent" ToolTip.Tip="{Binding Tooltip}"
+                                   IsVisible="{Binding IsTranscribing}">
+                                <SpinnerIcon HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Panel>
+                            <!-- 录音时的音量条：贴在图标底下 -->
+                            <ProgressBar Height="2" MinHeight="2" MinWidth="0" Width="18" Maximum="1" Value="{Binding Level}"
+                                         VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,1"
+                                         IsHitTestVisible="False" IsVisible="{Binding IsRecording}" />
+                        </Panel>
+                    </DataTemplate>
+                </ContentControl.ContentTemplate>
+            </ContentControl>
+            <ThemedIconButton IconName="settings"
+                              Classes="extension-state"
+                              Tag="{Binding ExtensionApprovalKey}"
+                              ToolTips="{Binding ExtensionApprovalTooltip}">
+                <ThemedIconButton.Flyout>
+                    <Flyout Placement="Top">
+                        <Border Padding="10"
+                                CornerRadius="8"
+                                Background="{DynamicResource SemiGrey0}"
+                                BorderBrush="{DynamicResource SemiGrey2}"
+                                BorderThickness="1">
+                            <StackPanel Spacing="10">
+                                <CheckBox Content="{loc:Loc ChatAutoCollapseThinking}"
+                                          IsChecked="{Binding IsAutoCollapseThinking}">
+                                    <ToolTip.Tip>
+                                        <TextBlock Text="{loc:Loc ChatAutoCollapseThinkingTips}" />
+                                    </ToolTip.Tip>
+                                </CheckBox>
+                                <CheckBox Content="{loc:Loc Plaintext}"
+                                          IsChecked="{Binding IsPlaintext}">
+                                    <ToolTip.Tip>
+                                        <TextBlock Text="{loc:Loc ChatPlaintextTooltip}" />
+                                    </ToolTip.Tip>
+                                </CheckBox>
+                                <!-- 按会话存:勾的是这一个会话,不是全局 -->
+                                <CheckBox Content="{loc:Loc ChatExtensionsApproved}"
+                                          IsChecked="{Binding ExtensionsApproved}"
+                                          IsVisible="{Binding CanApproveExtensions}">
+                                    <ToolTip.Tip>
+                                        <TextBlock Text="{loc:Loc ChatExtensionsApprovedTooltip}" />
+                                    </ToolTip.Tip>
+                                </CheckBox>
+                            </StackPanel>
+                        </Border>
+                    </Flyout>
+                </ThemedIconButton.Flyout>
+            </ThemedIconButton>
+            <!-- 宿主注入 -->
+            <ContentPresenter VerticalAlignment="Center"
+                              Content="{Binding ComposerTools, RelativeSource={RelativeSource AncestorType=conv:ConversationView}}" />
+        </StackPanel>
+
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                    VerticalAlignment="Center">
+            <!-- 上下文占用：环 + 点击弹出面板。
+                 原先是一段「54k/128k」文本、完整面板挂在 ToolTip 上——指针一离开就关，里面放不了滑杆；
+                 改成点击弹 Flyout 顺带绕开了 #15486 那类指针闪烁。悬停仍给一行摘要，点开才是完整面板与上限设置。
+                 Placement 固定 Left：环紧贴窗口右缘，按指针定位时面板会盖住光标自己 -->
+            <Button Classes="NoneStyle" Width="28" Height="28" Padding="0"
+                    VerticalAlignment="Center" Cursor="Hand"
+                    IsVisible="{Binding Usage.Context.HasRing}"
+                    ToolTip.Tip="{Binding Usage.Context.RingTip}"
+                    ToolTip.Placement="Left">
+                <Grid Width="28" Height="28">
+                    <controls:ArcProgressRing Percent="{Binding Usage.Context.UsagePercent}"
+                                             SecondaryPercent="{Binding Usage.Context.EffectivePercent}"
+                                             StateKey="{Binding Usage.Context.StateKey}" />
+                    <TextBlock Text="{Binding Usage.Context.PercentText}" FontSize="9"
+                               FontWeight="SemiBold" HorizontalAlignment="Center"
+                               VerticalAlignment="Center" IsHitTestVisible="False" />
+                </Grid>
+                <Button.Flyout>
+                    <Flyout Placement="Top" Opened="OnUsageFlyoutOpened">
+                        <Border Padding="12" Width="288" CornerRadius="8"
+                                Background="{DynamicResource SemiGrey0}"
+                                BorderBrush="{DynamicResource SemiGrey2}"
+                                BorderThickness="1">
+                            <StackPanel Spacing="10">
+                                <panels:ContextUsagePanel DataContext="{Binding Usage.Context}" />
+                                <Rectangle Height="1" Fill="{DynamicResource SemiGrey2}"
+                                           IsVisible="{Binding Budget.HasModel}" />
+                                <!-- 设置块单独一个控件：右侧栏那份面板是只读的，不该跟着变成可编辑 -->
+                                <panels:SessionContextBudgetView DataContext="{Binding Budget}" />
+                            </StackPanel>
+                        </Border>
+                    </Flyout>
+                </Button.Flyout>
+            </Button>
+            <!-- 「没卡死,在忙别的」：整理交接文档、等 MCP 连上都走这一处。
+                 文案由 BusyLabel 按 ETurnBusy 映射，再加一种不必再复制一块 StackPanel -->
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center"
+                        IsVisible="{Binding BusyLabel, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                <SpinnerIcon />
+                <TextBlock Classes="muted" VerticalAlignment="Center"
+                           Text="{Binding BusyLabel}" />
+            </StackPanel>
+            <StackPanel IsVisible="{Binding IsGenerating}" Orientation="Horizontal" Spacing="6"
+                        VerticalAlignment="Center">
+                <SpinnerIcon />
+                <!-- 本轮已跑时长：发送那一刻起计，每秒刷一次；停了整块随 IsGenerating 一起收起 -->
+                <TextBlock Classes="muted mono" VerticalAlignment="Center"
+                           Text="{Binding RunningElapsedText}"
+                           IsVisible="{Binding RunningElapsedText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <!-- 这里曾经有一句「别处正在运行」。删了:唤醒轮之后它变成了常态
+                     (主代理那一轮由后台驱动,而用户正看着的就是这个会话),
+                     于是一句本意为"它在别的窗口跑"的话变成了对着本窗口说的废话。
+                     IsExternallyDriven 仍然保留——停止按钮与「打字走插话还是走发送」靠它 -->
+            </StackPanel>
+            <!-- 停止按钮单独一块,绑 CanStop 而不是 IsGenerating:轮末的压缩不是轮次,
+                 IsGenerating 已经归零,但那几秒里它同样是一次模型请求、同样要停得下来。
+                 两块挨着,看上去仍是一整组 -->
+            <ThemedIconButton IconName="stop"
+                              CurrentColor="Red"
+                              IsVisible="{Binding CanStop}"
+                              Command="{Binding StopSendingCommand}"
+                              ToolTips="{loc:Loc StopGenerating}" />
+            <!-- 跑着的时候<b>不藏</b>发送按钮:那时它是「插话」。藏了的话中途想说一句
+                 就只剩快捷键一条路,而按钮上写的字已经说明了区别 -->
+            <!-- 群:不开口也让大家接着说。串行再说一圈,并行叫醒还有新话没听的人(文案跟着模式走) -->
+            <Button CornerRadius="10"
+                    IsVisible="{Binding IsGroupSession}"
+                    IsEnabled="{Binding !IsGenerating}"
+                    Command="{Binding ContinueGroupRoundCommand}"
+                    Content="{Binding Group.Members.Schedule.ContinueLabel}" />
+            <Button CornerRadius="10"
+                    IsEnabled="{Binding InputText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                    Command="{Binding SendMessageCommand}"
+                    Content="{Binding SendButtonText}" />
+        </StackPanel>
+    </Grid>
+</UserControl>

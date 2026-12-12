@@ -1,0 +1,181 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:conv="clr-namespace:UiharuMind.Features.Conversation"
+             xmlns:composer="clr-namespace:UiharuMind.Features.Conversation.Composer"
+             xmlns:group="clr-namespace:UiharuMind.Features.Conversation.Group"
+             xmlns:loc="clr-namespace:UiharuMind.Shared.Markup"
+             mc:Ignorable="d" d:DesignWidth="760" d:DesignHeight="200"
+             x:Class="UiharuMind.Features.Conversation.View.ComposerStatusStrips"
+             x:DataType="conv:ConversationViewModel">
+
+    <UserControl.Styles>
+        <!-- 子代理状态行:只有「等审批」那一档是报警(有时限、到期白跑),配色与其余两档分开 -->
+        <Style Selector="Button.text-row.alert TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource SemiOrange5}" />
+        </Style>
+    </UserControl.Styles>
+
+    <!-- 输入框上方那几摞「在跑的事」。它们互不相干(各属一份视图数据),排在一起只因位置固定:
+         通知会飘走、工具卡跑几十轮就滚没了,而审批到期会按拒绝收口、那次委派白跑 -->
+    <StackPanel>
+        <!-- 名下子代理的处境:等审批 / 在跑 / 跑完了压着等交回,各占一行。
+             **位置固定**是这三行共同的存在理由:通知会飘走、工具卡跑几十轮就滚没了,
+             而审批到期会按拒绝收口、那次委派白跑,报告压着时看着就像回执丢了。
+             点一行直达该档的第一个子会话;那一档空了整行消失 -->
+        <ItemsControl ItemsSource="{Binding SubAgentStatuses.Items}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="composer:SubAgentStatusViewData">
+                    <Button Classes="text-row" Classes.alert="{Binding IsAlert}"
+                            HorizontalAlignment="Stretch" Margin="2,0,2,4"
+                            Command="{Binding $parent[ItemsControl].((conv:ConversationViewModel)DataContext).SubAgentStatuses.OpenCommand}"
+                            CommandParameter="{Binding}">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <SpinnerIcon Width="12" Height="12"
+                                         VerticalAlignment="Center"
+                                         IsVisible="{Binding IsSpinning}" />
+                            <Border Classes="status-dot" Tag="{Binding DotTag}"
+                                    IsVisible="{Binding !IsSpinning}" />
+                            <TextBlock FontSize="11" VerticalAlignment="Center"
+                                       Text="{Binding Text}" />
+                            <TextBlock FontSize="11" VerticalAlignment="Center"
+                                       Text="{Binding Count}" />
+                        </StackPanel>
+                    </Button>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <!-- 在跑的后台任务:每个一行,带停止。模型那边没有停止工具,叫停归用户;停了结果照常送回 -->
+        <ItemsControl ItemsSource="{Binding BackgroundTasks.Items}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="composer:BackgroundTaskStatusViewData">
+                    <Grid ColumnDefinitions="Auto,*,Auto" Margin="2,0,2,4">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6"
+                                    VerticalAlignment="Center">
+                            <SpinnerIcon Width="12" Height="12" VerticalAlignment="Center" />
+                            <TextBlock FontSize="11" VerticalAlignment="Center"
+                                       Text="{loc:Loc BackgroundTaskRowLabel}" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" FontSize="11" Margin="6,0"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                   Text="{Binding Description}" ToolTip.Tip="{Binding Command}" />
+                        <Button Grid.Column="2" Classes="Small" CornerRadius="6"
+                                Command="{Binding $parent[ItemsControl].((conv:ConversationViewModel)DataContext).BackgroundTasks.StopCommand}"
+                                CommandParameter="{Binding}"
+                                Content="{loc:Loc BackgroundTaskStop}"
+                                ToolTip.Tip="{loc:Loc BackgroundTaskStopTip}" />
+                    </Grid>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <!-- 群成员在等审批:每条一行(谁 · 工具 · 参数摘要 + 按钮),摘要全文进提示,完整的卡(diff)点「查看」去他的会话看。
+             只有他那一轮停着等,其余成员照常说话;十分钟没人应按拒绝收口 -->
+        <ScrollViewer MaxHeight="120" HorizontalScrollBarVisibility="Disabled"
+                      IsVisible="{Binding Group.Approvals.Items.Count, FallbackValue=False}">
+            <ItemsControl ItemsSource="{Binding Group.Approvals.Items}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="group:GroupApprovalViewData">
+                        <Grid ColumnDefinitions="Auto,*,Auto" Margin="2,0,2,4">
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6"
+                                        VerticalAlignment="Center">
+                                <TextBlock Text="🔐" FontSize="11" VerticalAlignment="Center"
+                                           IsVisible="{Binding !Card.IsHandoff}" />
+                                <TextBlock Text="🙋" FontSize="11" VerticalAlignment="Center"
+                                           IsVisible="{Binding Card.IsHandoff}" />
+                                <TextBlock FontSize="11" VerticalAlignment="Center"
+                                           Text="{Binding MemberName}" />
+                                <TextBlock Classes="mono" FontSize="11" VerticalAlignment="Center"
+                                           IsVisible="{Binding !Card.IsHandoff}"
+                                           Text="{Binding Card.ToolName}" />
+                                <TextBlock FontSize="11" VerticalAlignment="Center"
+                                           IsVisible="{Binding Card.IsHandoff}"
+                                           Text="{Binding Card.HandoffTitle}" />
+                            </StackPanel>
+                            <!-- 「切到浏览器」没切成时，那句说明顶替摘要：这一行没地方再加 -->
+                            <Panel Grid.Column="1" Margin="6,0" VerticalAlignment="Center">
+                                <TextBlock Classes="muted" Classes.mono="{Binding !Card.IsDescribed}"
+                                           FontSize="11" TextTrimming="CharacterEllipsis"
+                                           IsVisible="{Binding !Card.HandoffStatus.Length}"
+                                           Text="{Binding Summary}" ToolTip.Tip="{Binding Card.ArgumentSummary}" />
+                                <TextBlock Classes="muted" FontSize="11" TextTrimming="CharacterEllipsis"
+                                           IsVisible="{Binding !!Card.HandoffStatus.Length}"
+                                           Text="{Binding Card.HandoffStatus}"
+                                           ToolTip.Tip="{Binding Card.HandoffStatus}" />
+                            </Panel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
+                                <Button Classes="Small" CornerRadius="6"
+                                        IsVisible="{Binding Card.IsHandoff}"
+                                        Command="{Binding Card.ShowHandoffTargetCommand}"
+                                        Content="{Binding Card.HandoffShowText}" />
+                                <Button Classes="Small" CornerRadius="6"
+                                        IsVisible="{Binding Card.IsHandoff}"
+                                        Command="{Binding Card.ResolveCommand}" CommandParameter="once"
+                                        Content="{loc:Loc BrowserHandoffDone}" />
+                                <Button Classes="Small" CornerRadius="6"
+                                        IsVisible="{Binding !Card.IsHandoff}"
+                                        Command="{Binding Card.ResolveCommand}" CommandParameter="once"
+                                        Content="{loc:Loc AgentApproveOnce}" />
+                                <Button Classes="Small" CornerRadius="6"
+                                        IsVisible="{Binding Card.CanApproveForSession}"
+                                        Command="{Binding Card.ResolveCommand}" CommandParameter="session"
+                                        Content="{Binding Card.SessionButtonText}"
+                                        ToolTip.Tip="{Binding Card.SessionApproveHint}" />
+                                <Button Classes="Small" CornerRadius="6"
+                                        IsVisible="{Binding Card.CanRememberCommandPattern}"
+                                        Command="{Binding Card.ResolveCommand}" CommandParameter="session-command"
+                                        Content="{loc:Loc AgentApproveSessionCommand}"
+                                        ToolTip.Tip="{Binding Card.SuggestedCommandPattern}" />
+                                <Button Classes="Small" CornerRadius="6" Foreground="IndianRed"
+                                        IsVisible="{Binding !Card.IsHandoff}"
+                                        Command="{Binding Card.ResolveCommand}" CommandParameter="deny"
+                                        Content="{loc:Loc AgentDeny}" />
+                                <Button Classes="Small" CornerRadius="6" Foreground="IndianRed"
+                                        IsVisible="{Binding Card.IsHandoff}"
+                                        Command="{Binding Card.ResolveCommand}" CommandParameter="deny"
+                                        Content="{loc:Loc BrowserHandoffCancel}" />
+                                <Button Classes="Small" CornerRadius="6"
+                                        Command="{Binding OpenCommand}"
+                                        Content="{loc:Loc GroupApprovalOpen}" />
+                            </StackPanel>
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+        <!-- 群里广播进来、他还没接收的:合成一行(条数 + 最新一条),全文进提示。逐条列会在插话多时把会话区挤没 -->
+        <!-- 用 Grid 而不用横向 StackPanel:后者按无限宽度量文本,窄窗口下 MaxWidth 兜不住、直接从右边界漫出去 -->
+        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6" Margin="2,0,2,2"
+              IsVisible="{Binding GroupMember.HasPending, FallbackValue=False}" ToolTip.Tip="{Binding GroupMember.PendingTip}">
+            <SpinnerIcon Width="12" Height="12" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" FontSize="11" VerticalAlignment="Center" MaxLines="1"
+                       TextTrimming="CharacterEllipsis" Text="{Binding GroupMember.PendingText}" />
+        </Grid>
+        <!-- 用户自己的待发插话逐条列(各带撤回),高度封顶约四行,再多就滚动,不挤会话区。
+             它们不进时间轴(位置要等模型消费那一刻才定),不列出来的话看着像没发出去 -->
+        <ScrollViewer MaxHeight="84" HorizontalScrollBarVisibility="Disabled"
+                      IsVisible="{Binding Interjections.Items.Count}">
+            <ItemsControl ItemsSource="{Binding Interjections.Items}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="composer:PendingInterjectionViewData">
+                        <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="6" Margin="2,0,2,2">
+                            <SpinnerIcon Width="12" Height="12" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="1" Classes="muted" FontSize="11" VerticalAlignment="Center"
+                                       Text="{loc:Loc AgentInterjectionPending}" />
+                            <TextBlock Grid.Column="2" FontSize="11" VerticalAlignment="Center"
+                                       MaxLines="1" TextTrimming="CharacterEllipsis"
+                                       Text="{Binding Text}" ToolTip.Tip="{Binding Text}" />
+                            <!-- 撤回这条插话:提示条与注入队列一起撤掉,见 InterjectionQueueViewData.Remove -->
+                            <ThemedIconButton Grid.Column="3" Classes="message-action"
+                                              IconName="trash-2"
+                                              VerticalAlignment="Center"
+                                              ToolTip.Tip="{loc:Loc InterjectionRemoveTip}"
+                                              Command="{Binding $parent[ItemsControl].((conv:ConversationViewModel)DataContext).Interjections.RemoveCommand}"
+                                              CommandParameter="{Binding Message}" />
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+    </StackPanel>
+</UserControl>

@@ -9,39 +9,33 @@
 
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Media.Imaging;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media.Imaging;
 using System;
 using System.Threading.Tasks;
-using Microsoft.Extensions.DependencyInjection;
-using UiharuMind;
-using UiharuMind.Core.Core;
-using UiharuMind.Features.Audio;
 using UiharuMind.Features.Conversation;
-using UiharuMind.Shared.Controls;
 using UiharuMind.Shared.Shell;
 using UiharuMind.Shared.Utils;
 
 namespace UiharuMind.Features.Conversation.View;
 
 /// <summary>
-/// 输入区：附件 chips、状态行、各处待发提示、补全候选、输入框与工具行。
+/// 输入区的骨架：状态条（<see cref="ComposerStatusStrips"/>）、附件 chips、两处宿主注入槽、
+/// 补全候选列表、输入框、工具行（<see cref="ComposerToolRow"/>）。
 ///
-/// 它只做界面这一层——值都挂在会话视图模型上，这里负责键盘与粘贴这些需要控件才知道的事：
-/// 补全的键位为什么不能在 KeyBindings 里改道、听写按钮为什么要等挂上视觉树才建，都记在方法上。
+/// 这里只留「输入框与它的邻居」这件事——值都挂在会话视图模型上，本文件负责键盘与粘贴这些
+/// 需要控件才知道的事：补全的键位为什么不能在 KeyBindings 里改道、粘贴图为什么当场转字节，
+/// 都记在方法上。听写与上下文面板的现算随工具行走（见 <see cref="ComposerToolRow"/>）。
 ///
 /// <para>
 /// <b>入口</b>：<see cref="OnComposerKeyDown"/> 补全键位
-///   · <see cref="AttachDictation"/> 听写挂接
 ///   · <see cref="OnPastingFromClipboard"/> 粘贴图
-///   · <see cref="OnUsageFlyoutOpened"/> 上下文面板现算
+///   · <see cref="OnCandidateAccepted"/> 采纳候选后交还焦点
 /// </para>
 /// </summary>
 public partial class ConversationComposerView : UserControl
 {
-    private TextBoxDictationTarget? _dictationTarget;
-    private ComposerDictationViewData? _dictation;
     private ConversationViewModel? _viewModel;
 
     public ConversationComposerView()
@@ -55,6 +49,8 @@ public partial class ConversationComposerView : UserControl
         SkillPicker.PointerReleased += OnSkillPickerPointerReleased;
         InputBox.PropertyChanged += OnInputBoxPropertyChanged; //@ 补全要知道光标在哪
         InputBox.PastingFromClipboard += OnPastingFromClipboard;
+        // 听写往这个输入框里填字,而它住在工具行里:构造期接上,那边挂上视觉树时才建得出按钮
+        ToolRow.InputBox = InputBox;
         DataContextChanged += OnDataContextChanged;
     }
 
@@ -63,51 +59,6 @@ public partial class ConversationComposerView : UserControl
         if (_viewModel != null) _viewModel.Palette.CandidateAccepted -= OnCandidateAccepted;
         _viewModel = DataContext as ConversationViewModel;
         if (_viewModel != null) _viewModel.Palette.CandidateAccepted += OnCandidateAccepted;
-    }
-
-    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
-    {
-        base.OnAttachedToVisualTree(e);
-        AttachDictation();
-    }
-
-    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
-    {
-        DetachDictation();
-        base.OnDetachedFromVisualTree(e);
-    }
-
-    // 输入框就是听写的去向：按钮与按住说话都往这里填。无头测试没有服务容器，按钮就不出现
-    private void AttachDictation()
-    {
-        if (_dictation != null || App.Services?.GetService<IDictationService>() is not { } service) return;
-        _dictationTarget = new TextBoxDictationTarget(InputBox, service);
-        _dictation = new ComposerDictationViewData(service, _dictationTarget, () => SettingConfig.Current);
-        DictationButton.Content = _dictation;
-        DictationButton.IsVisible = true;
-    }
-
-    private void DetachDictation()
-    {
-        _dictation?.Dispose();
-        _dictationTarget?.Dispose();
-        _dictation = null;
-        _dictationTarget = null;
-        DictationButton.Content = null;
-        DictationButton.IsVisible = false;
-    }
-
-    /// <summary>
-    /// 上下文面板打开：草稿估算与上限区间都在这一刻现算。
-    ///
-    /// 草稿只在打开时数一次（跟着打字实时数就是整段全文重算）；下限则要按此刻的占用算——
-    /// 面板可能开了很久，占用早不是打开那一刻的数了
-    /// </summary>
-    private void OnUsageFlyoutOpened(object? sender, EventArgs e)
-    {
-        if (DataContext is not ConversationViewModel vm) return;
-        vm.Usage.CountDraft(vm.InputText);
-        vm.Budget.Refresh();
     }
 
     private void OnComposerKeyDown(object? sender, KeyEventArgs e)
@@ -169,5 +120,4 @@ public partial class ConversationComposerView : UserControl
         vm.Tray.AddAttachmentBytes(bitmap.BitmapToBytes());
         e.Handled = true;
     }
-
 }
