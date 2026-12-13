@@ -84,6 +84,12 @@ public partial class ConversationViewModel
     private bool _isLoadingSession; //加载会话期间抑制设置写回(加载是读,不是用户改动)
 
     /// <summary>
+    /// 「超过首屏量级」的门槛：后台上限的两倍。低于它不重放——缓存实例本来就该是这个量级，
+    /// 重放一次等于白丢 markdown 状态与搜索高亮；远高于它才值得整窗换掉
+    /// </summary>
+    private const int OversizedItems = ConversationItemWindowTrimmer.DefaultBackgroundMaxItems * 2;
+
+    /// <summary>
     /// 首轮建出会话本体后的接线：元数据就位 + 补建产物区（空态下 <see cref="Artifacts"/> 为 null，
     /// 不补则新会话的产物栏一直是空的，切走切回才靠重载出现）。
     /// 单测经此进入——<see cref="EnsureSessionAsync"/> 里挂接执行者那步太重，不进单测。
@@ -385,6 +391,32 @@ public partial class ConversationViewModel
         Usage.Refresh();
         Search.NotifyHistoryChanged(); //换了会话:开着的搜索栏按原词重搜这一个
         StartupPhaseProbe.End($"conversation/replay:items={Items.Count},history={messages.Count}", replayBegin);
+    }
+
+    /// <summary>
+    /// 切回缓存实例时的收口：条目超过首屏量级就按<b>冷装载那条路</b>重放末尾首屏。
+    ///
+    /// <para>
+    /// 缓存实例的条目是运行期攒下来的（agent 档上限 160），直接贴底等于让这一次布局给每一条
+    /// 建容器、挂逻辑树、套样式——实测 UI 线程栈全停在
+    /// <c>AnchorToBottom → ContentPresenter.ApplyTemplate → OnAttachedToLogicalTreeCore</c>，
+    /// 这就是「运行过的会话切回来卡、没跑过的很快」的全部成本。重放这一下不贵：与冷装载同一条路，
+    /// 只画 <see cref="HistoryWindow.FirstScreenSize"/> 条消息，冷装载快它就不慢。
+    /// </para>
+    /// <para>
+    /// 不用「裁到首屏」那条路：裁剪要靠条目来源在历史里认锚点（<c>IndexOfSame</c> 按稳定身份扫全历史），
+    /// 运行过的会话尾部常是没回填来源的流式条目，认不出就不裁——那正是慢的由来。重放不认锚点。
+    /// </para>
+    /// <para>
+    /// 有轮在跑不动：那条归流式管，清场重放会跟直播打架。停在搜索跳到的那段也不动。
+    /// </para>
+    /// </summary>
+    public void ReplayTailIfOversized()
+    {
+        if (IsSessionLoading || !IsSessionIdle || HasLaterMessages) return;
+        if (Items.Count <= OversizedItems) return;
+        if (CurrentSession is not { } session) return;
+        ReplayMessages(session.History.Snapshot());
     }
 
     /// <summary>窗口之前还有没渲染的历史（顶部「加载更早」的可见性）</summary>

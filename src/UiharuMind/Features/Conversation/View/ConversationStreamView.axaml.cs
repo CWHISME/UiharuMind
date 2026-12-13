@@ -100,7 +100,8 @@ public partial class ConversationStreamView : UserControl
 
         // 换会话就恢复跟底：滚动状态是全局唯一那一份，上一个会话里"用户上滚过"不该传给下一个
         _autoScrollHolder.Resume();
-        if (_viewModel is { IsSessionLoading: false } cached && cached.Items.Count > 0) ScheduleSettle(cached);
+        if (_viewModel is { IsSessionLoading: false } cached && cached.Items.Count > 0)
+            ScheduleSettle(cached, replayTail: true); //缓存实例：条目是运行期攒下的，落位前先换回末尾首屏
     }
 
     private double SearchPanelInset() =>
@@ -203,7 +204,12 @@ public partial class ConversationStreamView : UserControl
     /// （<see cref="AnchorToBottom"/> 注释里记的就是这个坑）。
     /// </summary>
     /// <param name="vm">已就绪的视图模型</param>
-    private void ScheduleSettle(ConversationViewModel vm)
+    /// <param name="replayTail">
+    /// 切回缓存实例时传 true：落位前先把整窗条目换回末尾首屏（见
+    /// <see cref="ConversationViewModel.ReplayTailIfOversized"/>）。装载完成与回到最新那两路不传——
+    /// 前者的条目本来就是刚回放出来的首屏，后者自己已经把整窗换过了，再换一遍是白做
+    /// </param>
+    private void ScheduleSettle(ConversationViewModel vm, bool replayTail = false)
     {
         long queuedAt = global::UiharuMind.Core.Core.Diagnostics.StartupPhaseProbe.Begin();
         Dispatcher.UIThread.Post(() =>
@@ -211,7 +217,7 @@ public partial class ConversationStreamView : UserControl
             if (!ReferenceEquals(_viewModel, vm)) return;
 
             global::UiharuMind.Core.Core.Diagnostics.StartupPhaseProbe.End("conversation/settle-delay", queuedAt);
-            SettleNow(vm);
+            SettleNow(vm, replayTail);
         }, DispatcherPriority.Normal);
     }
 
@@ -223,7 +229,8 @@ public partial class ConversationStreamView : UserControl
     /// <see cref="ScheduleSettle"/> 进来，不能直接调本方法。
     /// </summary>
     /// <param name="vm">已就绪的视图模型</param>
-    private void SettleNow(ConversationViewModel vm)
+    /// <param name="replayTail">切回缓存实例：落位前先整窗换回末尾首屏</param>
+    private void SettleNow(ConversationViewModel vm, bool replayTail = false)
     {
         // 从跨会话搜索点进来的:照常落位,再打开会话内搜索跳过去(搜不到也已经落好了位)
         bool hasReveal = vm.HasPendingSearchReveal;
@@ -233,6 +240,11 @@ public partial class ConversationStreamView : UserControl
             _ = _searchJump.JumpAsync(vm.SearchNavigator, anchor, x => ReferenceEquals(_viewModel?.SearchNavigator, x));
             return;
         }
+
+        // 必须排在 AnchorToBottom 之前：贴底那一次布局要给集合里的每一条建容器、挂树、套样式，
+        // 缓存实例运行期攒下的条目越多这次越久（实测 UI 线程全停在 ContentPresenter.ApplyTemplate 上）。
+        // 换成末尾首屏之后再贴底，成本与冷装载那条路一致
+        if (replayTail) vm.ReplayTailIfOversized();
 
         long settleBegin = global::UiharuMind.Core.Core.Diagnostics.StartupPhaseProbe.Begin();
         AnchorToBottom();

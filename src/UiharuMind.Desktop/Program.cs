@@ -41,30 +41,32 @@ class Program
 
     // Avalonia configuration, don't remove; also used by visual designer.
     public static AppBuilder BuildAvaloniaApp()
-        => ConfigureRendering(ConfigureWindowingBackend(AppBuilder.Configure<App>()))
+        => ConfigureComposition(ConfigureWindowingBackend(AppBuilder.Configure<App>()))
             .LogToTrace()
             .With(new MacOSPlatformOptions() { ShowInDock = false });
-
+    
     /// <summary>
-    /// Windows：把渲染循环挪到 UI 线程。
+    /// Windows：合成模式绕开 WinUIComposition。
     /// <para>
-    /// 默认渲染跑在独立线程上，窗口矩形由 DWM 立刻应用、这一帧的内容却要等渲染线程，
-    /// 于是贴图缩放时会出现「位置已跳过去、图还是旧尺寸」的错帧（实测落后 1~2 帧）。
-    /// 挪到 UI 线程后，提交几何时的同步呈现（贴图缩放那处的 <c>FlushFrame</c>）走
-    /// <c>ImmediateRenderRequested</c> 的「UI 线程内直接渲染」分支，重绘跟着落盘走，
-    /// 等价于 macOS 那边 <c>setFrame:display:animate:</c> 的 <c>display:YES</c>。
-    /// </para>
-    /// <para>
-    /// 代价：全应用渲染都走 UI 线程，UI 线程忙时掉帧更明显。若整体手感变差，把这里去掉即可回退——
-    /// 同步呈现会退化成「等渲染线程画完」（阻塞式，仍正确，只是多一次线程往返），不会报错。
+    /// WinUI 合成走 <c>ICompositor5.RequestCommitAsync</c> 提交帧，它在 D3D 设备丢失
+    /// （驱动重置、电源状态切换、虚拟机暂停恢复）后完成回调可能永远不来（Avalonia #21142 / #20583）：
+    /// 界面冻在最后一帧、窗口照常能拖、点击有响应但画面不动，而看门狗只会强推下一 tick 救不回上屏。
+    /// 改走 DirectComposition 后没有这条提交链路，从根上绕开；它起不来再退回 RedirectionSurface 兜底。
     /// </para>
     /// </summary>
     /// <param name="builder">应用构建器</param>
     /// <returns>配置好的构建器</returns>
-    private static AppBuilder ConfigureRendering(AppBuilder builder)
+    private static AppBuilder ConfigureComposition(AppBuilder builder)
     {
         if (!OperatingSystem.IsWindows()) return builder;
-        return builder.With(new Win32PlatformOptions { ShouldRenderOnUIThread = true });
+        return builder.With(new Win32PlatformOptions
+        {
+            CompositionMode =
+            [
+                Win32CompositionMode.DirectComposition,
+                Win32CompositionMode.RedirectionSurface
+            ]
+        });
     }
 
     /// <summary>

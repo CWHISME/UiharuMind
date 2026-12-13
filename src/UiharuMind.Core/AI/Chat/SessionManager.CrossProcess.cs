@@ -395,8 +395,9 @@ public partial class SessionManager
     /// 就是让界面去等磁盘。
     ///
     /// 唯一的例外是合并那一步（<see cref="MergeIndexIntoMemory"/>）：它要查「会话头还在不在」，
-    /// 那是磁盘查询，但必须与内存表的增删放在同一把锁里——否则探完之后刚加进来的会话
-    /// 会被当成幽灵删掉（实机：刚建的会话从索引里消失，`CountSessionsOf` 当场归零）。
+    /// 那是磁盘查询，不能盖着 <c>_locker</c> 做（界面会跟着等磁盘）。它自己按「分拣 → 锁外探盘 →
+    /// 进锁复核」三段走：增删进锁后先核指纹再动，探完之后刚加进来的不会被当成幽灵删掉
+    /// （实机：刚建的会话从索引里消失，`CountSessionsOf` 当场归零）。
     /// 它只在别的实例写过索引时才跑，不是热路径。
     ///
     /// 进程内另用 <c>_indexWriteGate</c> 串住：跨进程文件锁只拦别的实例，而定时器、新建、删除
@@ -424,12 +425,11 @@ public partial class SessionManager
             ? SaveUtility.Load<List<ChatSessionMeta>>(path, SessionJsonOptions.Default)
             : null;
 
+        // 合并自带进出锁（见 MergeIndexIntoMemory）：锁外探盘不占 _locker
+        if (disk != null) MergeIndexIntoMemory(disk);
+
         List<ChatSessionMeta> metas;
-        lock (_locker)
-        {
-            if (disk != null) MergeIndexIntoMemory(disk);
-            metas = _metas.Values.ToList();
-        }
+        lock (_locker) metas = _metas.Values.ToList();
 
         JsonTypeInfo<ChatSessionMeta> metaInfo = SessionJsonOptions.Index.GetTypeInfo<ChatSessionMeta>();
         bool saved = SaveUtility.SaveUtf8(path, writer =>
@@ -447,33 +447,79 @@ public partial class SessionManager
     }
 
     // 盘上有、自己没有:会话头还在就是别人新建的;自己有、盘上没有:会话头没了就是别人删的。
-    // 会话头是否存在的查询必须在这里做（而不是锁外先探好）：它要与 _metas 的增删原子，
-    // 否则探完之后刚加进来的会话会被下面那轮清理当成幽灵删掉。调用方须持有 _locker
+    // 「会话头还在不在」是磁盘查询，不能盖着 _locker 做，否则探盘期间 UI 线程读会话本体要等磁盘。
+    // 三段式保住那条原子性要求（探完之后刚加进来的不能被当成幽灵删掉）：
+    // ①锁内分拣差集——两边都有的取新顺手做掉，纯内存；
+    // ②锁外只对差集探会话头，差集通常是个位数；
+    // ③进锁复核后落账——「自己有、盘上没有」那批只删两道复核都过的：仍是分拣那一刻
+    //   同一对象（探盘期间被存过的已是新对象）且会话头复核仍未出现（探盘之后被别人
+    //   建出来的）；「只在盘上」那批若已被本地建出就仍按取新规则走。
+    //   索引只要求最终一致，误删才是不可接受的。
+    // 调用方<b>不必</b>持有 _locker
     private void MergeIndexIntoMemory(List<ChatSessionMeta> disk)
     {
-        HashSet<string> onDisk = new();
-        foreach (ChatSessionMeta meta in disk)
+        // ①分拣：差集进候选，交集按 UpdatedAt 取新
+        List<ChatSessionMeta> diskOnly = new();
+        List<KeyValuePair<string, ChatSessionMeta>> mineOnly = new();
+        lock (_locker)
         {
-            if (string.IsNullOrEmpty(meta.SessionId)) continue;
-            onDisk.Add(meta.SessionId);
-            if (_metas.TryGetValue(meta.SessionId, out ChatSessionMeta? mine))
+            HashSet<string> onDisk = new();
+            foreach (ChatSessionMeta meta in disk)
             {
-                if (meta.UpdatedAt > mine.UpdatedAt)
+                if (string.IsNullOrEmpty(meta.SessionId)) continue;
+                onDisk.Add(meta.SessionId);
+                if (_metas.TryGetValue(meta.SessionId, out ChatSessionMeta? mine))
+                {
+                    if (meta.UpdatedAt > mine.UpdatedAt)
+                    {
+                        FreezeForm(meta);
+                        _metas[meta.SessionId] = meta;
+                    }
+                }
+                else diskOnly.Add(meta);
+            }
+
+            foreach (KeyValuePair<string, ChatSessionMeta> pair in _metas)
+            {
+                if (!onDisk.Contains(pair.Key)) mineOnly.Add(pair);
+            }
+        }
+
+        // ②探盘：只碰差集的会话头
+        diskOnly.RemoveAll(meta => !File.Exists(GetMetaPath(meta.SessionId)));
+        mineOnly.RemoveAll(pair => File.Exists(GetMetaPath(pair.Key)));
+
+        // ③复核后落账
+        lock (_locker)
+        {
+            foreach (ChatSessionMeta meta in diskOnly)
+            {
+                if (_metas.TryGetValue(meta.SessionId, out ChatSessionMeta? mine))
+                {
+                    // 分拣之后被本地建出的：本地那份刚存过盘，让它赢
+                    if (meta.UpdatedAt > mine.UpdatedAt)
+                    {
+                        FreezeForm(meta);
+                        _metas[meta.SessionId] = meta;
+                    }
+                }
+                else
                 {
                     FreezeForm(meta);
                     _metas[meta.SessionId] = meta;
                 }
             }
-            else if (File.Exists(GetMetaPath(meta.SessionId)))
-            {
-                FreezeForm(meta);
-                _metas[meta.SessionId] = meta;
-            }
-        }
 
-        foreach (string sessionId in _metas.Keys.ToList())
-        {
-            if (!onDisk.Contains(sessionId) && !File.Exists(GetMetaPath(sessionId))) _metas.Remove(sessionId);
+            foreach (KeyValuePair<string, ChatSessionMeta> pair in mineOnly)
+            {
+                // 两道复核都过才删：分拣之后被存过的已不是当初那个对象（SaveMeta 每次换新），
+                // 不是幽灵；落账前会话头又出现的（探盘之后被别人建出来）同样不删——留一个
+                // 幽灵下一轮就清，误删别人的活会话才是事故。复查只走删除候选这条差集
+                if (_metas.TryGetValue(pair.Key, out ChatSessionMeta? cur)
+                    && ReferenceEquals(cur, pair.Value)
+                    && !File.Exists(GetMetaPath(pair.Key)))
+                    _metas.Remove(pair.Key);
+            }
         }
     }
 
