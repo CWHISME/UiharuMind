@@ -34,7 +34,7 @@ public class ToolOutputCapTests : IDisposable
     public async Task Read_WithoutLimit_IsCappedWithContinuationHint()
     {
         string path = Path.Combine(_dir, "big.txt");
-        // 空行：字节预算之内先撞上行数上限（带内容的 2000 行连前缀会先超 16KB）
+        // 空行：确保撞的是行数上限，而不是被字节预算先截掉
         await File.WriteAllLinesAsync(path, Enumerable.Repeat(string.Empty, 2500), TestContext.Current.CancellationToken);
 
         string result = await _tools.Read(path, cancellationToken: TestContext.Current.CancellationToken);
@@ -63,12 +63,17 @@ public class ToolOutputCapTests : IDisposable
             "渲染后的正文超出预算一行以上");
     }
 
-    /// <summary>显式 limit 按点名的行数给满：800 行代码（约 40KB）超过默认 16KB，但在显式上限内</summary>
+    /// <summary>
+    /// 显式 limit 按点名的行数给满：素材按默认预算动态构造得比它大，但仍在显式上限内。
+    /// 这样调预算常量时这条测试不用跟着改数字。
+    /// </summary>
     [Fact]
     public async Task Read_ExplicitHead_IsHonoredBeyondDefaultBudget()
     {
         string path = Path.Combine(_dir, "code.cs");
-        await File.WriteAllLinesAsync(path, Enumerable.Range(1, 2000).Select(i => $"        var value{i} = Compute(value{i - 1});"),
+        // 每行按默认预算/800 构造，800 行连行号前缀刚好略超默认预算、远低于显式上限
+        string line = new('x', FileReader.MaxTotalBytes / 800);
+        await File.WriteAllLinesAsync(path, Enumerable.Range(1, 2000).Select(_ => line),
             TestContext.Current.CancellationToken);
 
         string result = await _tools.Read(path, limit: 800, cancellationToken: TestContext.Current.CancellationToken);
@@ -203,7 +208,7 @@ public class ToolOutputCapTests : IDisposable
     }
 
     /// <summary>
-    /// 命中过多(正文超过 16KB 字节预算)时不返半截正文,整页换成命中地图。
+    /// 命中过多(正文超过字节预算)时不返半截正文,整页换成命中地图。
     /// 半截正文按扫描序取、无相关度排序,留着只会让模型锚定到运气好的文件上;
     /// 地图给全量分布(不随 200 上限截短),模型据它定点 Read 或收窄重搜。
     /// </summary>
@@ -211,11 +216,11 @@ public class ToolOutputCapTests : IDisposable
     public async Task Grep_OverByteBudget_SwitchesToHitMap()
     {
         string path = Path.Combine(_dir, "wide.txt");
-        // 400 行命中 × ~290 字节 = 约 116KB;200 上限封顶后正文仍有约 58KB,远超 16KB 预算
+        // 400 行命中 × ~290 字节 = 约 116KB;200 上限封顶后正文仍有约 58KB,远超 32KB 预算
         await File.WriteAllLinesAsync(path,
             Enumerable.Range(1, 400).Select(i => "needle " + new string('x', 280) + i), TestContext.Current.CancellationToken);
 
-        // 命中过多（正文超 16KB 字节预算）时不返半截正文，整页换成命中地图。
+        // 命中过多（正文超字节预算）时不返半截正文，整页换成命中地图。
         // 地图渲成文本行：每文件一行（命中数 + 前几个行号），说明拼在后段。
         // 半截正文按扫描序取、无相关度排序，留着只会让模型锚定到运气好的文件上；
         // 地图给全量分布（不随 200 上限截短），模型据它定点 Read 或收窄重搜。

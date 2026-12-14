@@ -161,11 +161,11 @@ public class GrepToolTextOutputTests : IDisposable
         Assert.Contains("2:needle", sensitive);
     }
 
-    /// <summary>中文字符一字符三字节,会显著提前触发 16KB 字节预算——正文按 UTF-8 字节计,不是字符数</summary>
+    /// <summary>中文字符一字符三字节,会显著提前触发字节预算——正文按 UTF-8 字节计,不是字符数</summary>
     [Fact]
     public async Task Grep_ChineseOverByteBudget_SwitchesToHitMap()
     {
-        // 100 行 × (needle + 200 汉字) ≈ 61KB,远超 16KB 预算 → 整页换命中地图
+        // 100 行 × (needle + 200 汉字) ≈ 61KB,远超 32KB 预算 → 整页换命中地图
         await File.WriteAllLinesAsync(Path.Combine(_dir, "cn.txt"),
             Enumerable.Range(1, 100).Select(i => "needle " + new string('测', 200)),
             TestContext.Current.CancellationToken);

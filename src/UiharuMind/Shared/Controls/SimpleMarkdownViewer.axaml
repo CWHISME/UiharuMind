@@ -41,8 +41,15 @@
                                 <ScrollViewer x:Name="PART_ScrollViewer"
                                               HorizontalScrollBarVisibility="{TemplateBinding HorizontalScrollBarVisibility}"
                                               VerticalScrollBarVisibility="Auto">
-                                    <avalonia2:MarkdownTextBlock x:Name="PART_CodeTextBlock" Margin="4"
-                                                                  TextWrapping="{TemplateBinding TextWrapping}"/>
+                                    <!-- 3.x 起 CodeBlock 的内容是库持久化的 CodeTextBlock，模板必须用
+                                         PART_ContentPresenter 呈现它。旧的 PART_CodeTextBlock 部件名已废弃，
+                                         只留一个自造的 MarkdownTextBlock 会让正文空白（外框和按钮照常显示） -->
+                                    <ContentPresenter x:Name="PART_ContentPresenter"
+                                                      Margin="4"
+                                                      Content="{TemplateBinding Content}"
+                                                      ContentTemplate="{TemplateBinding ContentTemplate}"
+                                                      HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                      VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
                                 </ScrollViewer>
                             </Border>
                         </StackPanel>

@@ -462,8 +462,9 @@ public sealed class FileOutlineTests : IDisposable
     [Fact]
     public async Task Grep_SkipsAnnotations_WhenTheyWouldPushBodyOverBudget()
     {
-        // 150 个方法各一处命中：无标注约 15KB，每处再加一行标注就超 16KB
-        string padding = new('x', 80);
+        // 150 个方法各一处命中：padding 按预算反推，让无标注正文刚好落在预算内、
+        // 每处再加一行标注就超预算。调预算常量时这条测试不用跟着改数字。
+        string padding = new('x', GrepResultShaper.MaxOutputBytes / 150 - 40);
         IEnumerable<string> methods = Enumerable.Range(0, 150).Select(i => $"    void M{i}()\n    {{\n        Hit(); // {padding}\n    }}");
         await File.WriteAllTextAsync(Path.Combine(_dir, "c.cs"), "class C\n{\n" + string.Join('\n', methods) + "\n}\n",
             TestContext.Current.CancellationToken);
