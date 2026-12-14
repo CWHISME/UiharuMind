@@ -9,20 +9,40 @@ using UiharuMind.Core.Core.SimpleLog;
 namespace UiharuMind.Shared.Controls;
 
 /// <summary>
-/// 垫片：LiveMarkdown 2.4.3 在按下鼠标那一刻把选区作用域里的文字块存成快照（私有字段 <c>_activeScopeBlocks</c>），
+/// 垫片：LiveMarkdown 在按下鼠标那一刻把选区作用域里的文字块存成快照，
 /// 整个拖动期间不再刷新——中途新建出来的块不在快照里，拖过去选不上，松手重拖才接得上。
 /// 这里替正处于按下交互中的渲染器按库的同一口径重取快照。
 ///
+/// 2.5 起快照归 MarkdownSelectionScope 所有：renderer 的 _activeScopeBlocks 退化成转发属性，
+/// scope 侧还有一份 blockIndices 索引表，换快照时必须一起重建。
 /// 依赖库的私有成员：取不到就记一次警告、什么都不做（退回原行为）。上游修好后整个删掉。
 /// </summary>
 internal static class MarkdownSelectionSnapshotShim
 {
     private const BindingFlags InstanceNonPublic = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    private static readonly FieldInfo? ScopeBlocksField =
-        typeof(MarkdownRenderer).GetField("_activeScopeBlocks", InstanceNonPublic);
+    private static readonly PropertyInfo? RendererActiveBlocksProperty =
+        typeof(MarkdownRenderer).GetProperty("_activeScopeBlocks", InstanceNonPublic);
 
-    internal static readonly bool IsAvailable = ScopeBlocksField?.FieldType == typeof(MarkdownTextBlock[]);
+    private static readonly FieldInfo? InteractionScopeField =
+        typeof(MarkdownRenderer).GetField("interactionScope", InstanceNonPublic);
+
+    private static readonly Type? ScopeType = InteractionScopeField?.FieldType;
+
+    // scope 是库的内部类型，只能按运行时类型反射；AOT 若把它裁掉，IsAvailable 会变 false 自动禁用垫片
+#pragma warning disable IL2080
+    private static readonly PropertyInfo? ScopeActiveBlocksProperty =
+        ScopeType?.GetProperty("ActiveBlocks", InstanceNonPublic);
+
+    private static readonly FieldInfo? ScopeBlockIndicesField =
+        ScopeType?.GetField("blockIndices", InstanceNonPublic);
+#pragma warning restore IL2080
+
+    internal static readonly bool IsAvailable =
+        RendererActiveBlocksProperty?.PropertyType == typeof(MarkdownTextBlock[])
+        && InteractionScopeField is not null
+        && ScopeActiveBlocksProperty?.PropertyType == typeof(MarkdownTextBlock[])
+        && ScopeBlockIndicesField?.FieldType == typeof(Dictionary<MarkdownTextBlock, int>);
 
     private static bool _warned;
 
@@ -46,8 +66,19 @@ internal static class MarkdownSelectionSnapshotShim
         {
             foreach (MarkdownRenderer renderer in renderers)
             {
-                if (ScopeBlocksField!.GetValue(renderer) is null) continue;
-                ScopeBlocksField!.SetValue(renderer, CollectVisibleBlocks(scopeRoot).ToArray());
+                // 快照非空即正处于按下交互，包括还没拖过阈值的那一段
+                if (RendererActiveBlocksProperty!.GetValue(renderer) is null) continue;
+
+                object? scope = InteractionScopeField!.GetValue(renderer);
+                if (scope is null) continue;
+
+                MarkdownTextBlock[] blocks = CollectVisibleBlocks(scopeRoot).ToArray();
+                ScopeActiveBlocksProperty!.SetValue(scope, blocks);
+
+                // 索引表跟着换：库内 ComparePositions 靠它给快照外的块兜底排序
+                Dictionary<MarkdownTextBlock, int> indices = new(blocks.Length);
+                for (int i = 0; i < blocks.Length; i++) indices[blocks[i]] = i;
+                ScopeBlockIndicesField!.SetValue(scope, indices);
                 return;
             }
         }

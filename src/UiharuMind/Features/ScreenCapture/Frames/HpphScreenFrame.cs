@@ -52,7 +52,7 @@ public sealed class HpphScreenFrame : IScreenFrame
 
         try
         {
-            return _image[local.X, local.Y, local.Width, local.Height].ImageToBitmap();
+            return _image.Slice(local.X, local.Y, local.Width, local.Height).ImageToBitmap();
         }
         catch (Exception e)
         {

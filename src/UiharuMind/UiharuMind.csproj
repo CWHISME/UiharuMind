@@ -43,19 +43,19 @@
 		<!-- 语法高亮。不用 AvaloniaEdit.TextMate 官方集成:它在渲染每个可视行时同步 tokenize,
 		     拖选长行越过右边缘会触发上游 issue #606 的无限事件循环(12.0.0 未修)冻死 UI。
 		     这里自己用 TextMateSharp 分帧预 tokenize + 查表渲染,循环里只剩查表 -->
-		<PackageReference Include="TextMateSharp" Version="2.0.4" />
-		<PackageReference Include="TextMateSharp.Grammars" Version="2.0.4" />
+		<PackageReference Include="TextMateSharp" Version="3.0.1" />
+		<PackageReference Include="TextMateSharp.Grammars" Version="3.0.1" />
 		<PackageReference Include="Clowd.Clipboard.Gdi" Version="1.1.4" />
 		<PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
-		<PackageReference Include="LiveMarkdown.Avalonia" Version="2.4.3" />
-		<PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.12" />
+		<PackageReference Include="LiveMarkdown.Avalonia" Version="3.2.0" />
+		<PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
 		<!--主题包-->
-		<PackageReference Include="Irihi.Ursa" Version="2.2.0" />
+		<PackageReference Include="Irihi.Ursa" Version="2.3.2" />
 
-		<PackageReference Include="Irihi.Ursa.Themes.Semi" Version="2.2.0" />
-		<PackageReference Include="Semi.Avalonia" Version="12.1.0.1" />
-		<PackageReference Include="Semi.Avalonia.ColorPicker" Version="12.1.0.1" />
-		<PackageReference Include="SharpHook" Version="8.0.0" />
+		<PackageReference Include="Irihi.Ursa.Themes.Semi" Version="2.3.2" />
+		<PackageReference Include="Semi.Avalonia" Version="12.1.0.2" />
+		<PackageReference Include="Semi.Avalonia.ColorPicker" Version="12.1.0.2" />
+		<PackageReference Include="SharpHook" Version="8.0.3" />
 		<PackageReference Include="Svg.Controls.Skia.Avalonia" Version="12.0.0.13" />
 		<!-- 用量页的趋势/占比图。必须用 2.1.0-dev-798：2.0.5 是对着 Avalonia 11 编的，
 		     new CartesianChart() 就抛 MissingFieldException（PinchEvent 在 Avalonia 12 已移除）。

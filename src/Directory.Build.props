@@ -3,7 +3,7 @@
     <!-- 版本号唯一来源：AppInfo.Version 从程序集读取，Info.plist 由构建脚本填 -->
     <Version>0.2.7</Version>
     <Nullable>enable</Nullable>
-    <AvaloniaVersion>12.1.2</AvaloniaVersion>
+    <AvaloniaVersion>12.2.1</AvaloniaVersion>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
   </PropertyGroup>
 </Project>

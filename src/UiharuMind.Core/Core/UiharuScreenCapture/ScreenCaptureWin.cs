@@ -53,10 +53,9 @@ public static class ScreenCaptureWin
 
                 // 每个 zone 都持有 width×height×4 的像素缓冲（托管）和一份 DXGI staging 纹理（非托管）。
                 // 只注册不注销会把历次截图的缓冲全挂在 screenCapture 的字典里（4K 屏每份约 33 MB），
-                // 必须捕获完注销掉；返回的 image 包装了 zone 的 InternalBuffer，注销后仍可安全读取，
-                // 它随调用方的帧对象一起 GC，不会悬空。
-                ICaptureZone fullscreen = screenCapture.RegisterCaptureZone(0, 0, screenCapture.Display.Width,
-                    screenCapture.Display.Height);
+                // 必须捕获完注销掉。v4 的像素只在 AcquireFrame 期间有效，CopyImage 复制出独立图像。
+                ICaptureZone fullscreen = screenCapture.RegisterCaptureZone(
+                    new CaptureRegion(0, 0, screenCapture.Display.Width, screenCapture.Display.Height));
                 try
                 {
                     if (!_hasCaptured)
@@ -66,14 +65,14 @@ public static class ScreenCaptureWin
                     }
 
                     Thread.Sleep(1);
-                    if (!screenCapture.CaptureScreen())
+                    if (screenCapture.CaptureScreen() != CaptureResult.NewFrame)
                     {
                         return null;
                     }
 
-                    using (fullscreen.Lock())
+                    using (var frame = fullscreen.AcquireFrame())
                     {
-                        return fullscreen.Image;
+                        return frame.CopyImage();
                     }
                 }
                 finally

@@ -41,7 +41,7 @@ class Program
 
     // Avalonia configuration, don't remove; also used by visual designer.
     public static AppBuilder BuildAvaloniaApp()
-        => ConfigureComposition(ConfigureWindowingBackend(AppBuilder.Configure<App>()))
+        => (ConfigureWindowingBackend(AppBuilder.Configure<App>()))
             .LogToTrace()
             .With(new MacOSPlatformOptions() { ShowInDock = false });
     

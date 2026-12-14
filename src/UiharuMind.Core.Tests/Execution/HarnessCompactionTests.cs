@@ -30,11 +30,11 @@ public class HarnessCompactionTests
     }
 
     /// <summary>
-    /// 哨兵：框架原路至今仍跳过。哪天这条红了，说明框架认得本地哨兵了，
-    /// <c>MoveCompactionToLeaf</c> 那段绕坑就可以删
+    /// 哨兵：Agents.AI 1.29 起框架会裁剪本地会话（保留最近 32 条），不再跳过本地哨兵。
+    /// 这条红了说明框架裁剪行为又变了，需重新评估 <c>MoveCompactionToLeaf</c> 那段绕坑能否删
     /// </summary>
     [Fact]
-    public async Task FrameworkCompactionProvider_StillSkipsLocalHistorySessions()
+    public async Task FrameworkCompactionProvider_CompactsLocalHistorySessions()
     {
         TurnInputEstimate estimate = new();
         HarnessAgentOptions options = Options(estimate);
@@ -43,7 +43,8 @@ public class HarnessCompactionTests
         AIAgent agent = leaf.AsHarnessAgent(options);
         await TalkAsync(agent);
 
-        Assert.Equal(Turns * 2 - 1, leaf.LastRequestCount);
+        Assert.True(leaf.LastRequestCount < Turns * 2 - 1,
+            $"框架没裁本地会话，最后一次请求带了 {leaf.LastRequestCount} 条");
     }
 
     private static HarnessAgentOptions Options(TurnInputEstimate estimate)

@@ -25,47 +25,47 @@
            请求体翻译（system 提到顶层、content 变 block 数组、tool_use/tool_result）
            与 SSE 事件翻译整套都由 SDK 做，签名与思考正文的往返也由它负责。
            .NET 侧的上游 agent-framework 走的是同一个包（Microsoft.Agents.AI.Anthropic 是它的薄封装）。 -->
-      <PackageReference Include="Anthropic" Version="13.3.0" />
-      <PackageReference Include="AngleSharp" Version="1.8.2" />
-      <PackageReference Include="CommunityToolkit.VectorData.SqliteVec" Version="1.0.1-preview" />
+      <PackageReference Include="Anthropic" Version="13.20.0" />
+      <PackageReference Include="AngleSharp" Version="1.11.1" />
+      <PackageReference Include="CommunityToolkit.VectorData.SqliteVec" Version="1.0.4-preview" />
       <!-- 剪贴板历史直接用它,不靠 SqliteVec 的传递引用 -->
-      <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.12" />
-      <!-- tiktoken o200k 词表数据:Microsoft.ML.Tokenizers 本体已由 Agents.AI 传递引入 -->
+      <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+      <!-- tiktoken o200k 词表数据:Microsoft.ML.Tokenizers 本体已由 Agents.AI 传递引入;保持 2.x,3.0.0 会强制 Tokenizers 升到 3.x 与 Agents.AI 1.29 冲突 -->
       <PackageReference Include="Microsoft.ML.Tokenizers.Data.O200kBase" Version="2.0.0" />
-      <PackageReference Include="CliWrap" Version="3.10.5" />
+      <PackageReference Include="CliWrap" Version="3.12.0" />
       <PackageReference Include="EdgeTtsSharp" Version="2.0.7" />
-      <PackageReference Include="Meziantou.Framework.Globbing" Version="5.0.5" />
+      <PackageReference Include="Meziantou.Framework.Globbing" Version="5.0.13" />
       <!-- Agent Framework 面(含 preview/alpha 包)只挡编译期外流:UI 层若直接引用其类型将变成编译错误,
            迫使一切经 ICharacterRunner 收口。
            必须是 compile 而非 all —— all 会连 runtime 资产一起挡掉,
            导致这些包及其传递依赖(如 ModelContextProtocol.Core)不进 app head 输出目录,运行时抛 FileNotFoundException。
            后三项是 PrivateAssets 的默认值,显式写出以免被覆盖。
            Microsoft.Extensions.AI 是稳定的公共货币,完全不设限。 -->
-      <PackageReference Include="Microsoft.Agents.AI" Version="1.22.0">
+      <PackageReference Include="Microsoft.Agents.AI" Version="1.29.0">
         <PrivateAssets>compile;contentfiles;analyzers;build</PrivateAssets>
       </PackageReference>
-      <PackageReference Include="Microsoft.Agents.AI.Harness" Version="1.22.0">
+      <PackageReference Include="Microsoft.Agents.AI.Harness" Version="1.29.0">
         <PrivateAssets>compile;contentfiles;analyzers;build</PrivateAssets>
       </PackageReference>
-      <PackageReference Include="Microsoft.Agents.AI.Tools.Shell" Version="1.22.0-preview.260918.1">
+      <PackageReference Include="Microsoft.Agents.AI.Tools.Shell" Version="1.29.0-preview.261207.1">
         <PrivateAssets>compile;contentfiles;analyzers;build</PrivateAssets>
       </PackageReference>
-      <PackageReference Include="Microsoft.Agents.AI.Mcp" Version="1.22.0-alpha.260918.1">
+      <PackageReference Include="Microsoft.Agents.AI.Mcp" Version="1.29.0-alpha.261207.1">
         <PrivateAssets>compile;contentfiles;analyzers;build</PrivateAssets>
       </PackageReference>
-      <PackageReference Include="Microsoft.Extensions.AI" Version="10.10.0" />
-      <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.10.0" />
+      <PackageReference Include="Microsoft.Extensions.AI" Version="11.1.0" />
+      <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.1.0" />
       <!-- 浏览器工具：纯托管 CDP 客户端，驱动用户已装的 Chrome，不随包带 Node 与浏览器 -->
-      <PackageReference Include="PuppeteerSharp" Version="25.12.0" />
-      <PackageReference Include="ScreenCapture.NET.DX11" Version="3.0.0" />
+      <PackageReference Include="PuppeteerSharp" Version="26.1.0" />
+      <PackageReference Include="ScreenCapture.NET.DX11" Version="4.0.0" />
       <PackageReference Include="SharpCompress" Version="1.0.0" />
-      <PackageReference Include="SharpHook" Version="8.0.0" />
+      <PackageReference Include="SharpHook" Version="8.0.3" />
       <!-- 播放与录音（ADR 0071）：MIT，miniaudio 原生库三端都随包带 -->
-      <PackageReference Include="SoundFlow" Version="1.4.1" />
+      <PackageReference Include="SoundFlow" Version="1.4.2" />
       <!-- Avalonia.FreeDesktop 已传递引入同一版本，这里显式声明是因为 Core 不引用 Avalonia，
            而 Wayland 下的截图必须经 xdg-desktop-portal 的 D-Bus 接口 -->
-      <PackageReference Include="Tmds.DBus.Protocol" Version="0.95.1" />
-      <PackageReference Include="UTF.Unknown" Version="2.7.0" />
+      <PackageReference Include="Tmds.DBus.Protocol" Version="0.95.2" />
+      <PackageReference Include="UTF.Unknown" Version="2.8.0" />
     </ItemGroup>
 
     <ItemGroup>
