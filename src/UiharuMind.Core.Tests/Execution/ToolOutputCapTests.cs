@@ -110,6 +110,24 @@ public class ToolOutputCapTests : IDisposable
     }
 
     /// <summary>
+    /// whole=true 连超长行也照给：否则模型拿到的是「除了超长行以外都全」的半吊子全文。
+    /// 单行截断是限幅兜底，全文读明确绕过一切上限时不该再拦。
+    /// </summary>
+    [Fact]
+    public async Task Read_Whole_KeepsOverlongLineIntact()
+    {
+        const int lineChars = 50_000;
+        string path = Path.Combine(_dir, "minified.js");
+        string body = new('x', lineChars);
+        await File.WriteAllTextAsync(path, body, TestContext.Current.CancellationToken);
+
+        string result = await _tools.Read(path, whole: true, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.DoesNotContain("…[已截断]", result);
+        Assert.Contains(body, result); //整行原样给全，一个字符不少
+    }
+
+    /// <summary>
     /// 总量上限按 UTF-8 字节算,而不是字符——中文一个字符三字节,按字符算会让中文文件
     /// 实际放进三四倍于标称的 token。传 limit=4000 绕过行数限制,让显式 limit 的字节上限先生效,并说明没读满。
     /// </summary>

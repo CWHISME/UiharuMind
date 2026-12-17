@@ -48,7 +48,7 @@ internal sealed class FileReader
     /// </summary>
     internal const int MaxExplicitBytes = 128 * 1024;
 
-    /// <summary>单行截断（压缩产物一行可达数百 KB）</summary>
+    /// <summary>单行截断（压缩产物一行可达数百 KB）。仅非全文模式生效；whole=true 连超长行照给</summary>
     internal const int MaxLineChars = 2000;
 
     private const int MaxSameNameFiles = 5;
@@ -260,7 +260,7 @@ internal sealed class FileReader
 
     private static ReadWindow TakeWindow(IEnumerable<string> lines, int? limit, int startLine)
     {
-        // WholeFile：全文读模式，绕过字节上限。其余不传 limit 时套默认窗口，总量另设保险——
+        // WholeFile：全文读模式，绕过行数、字节与单行截断上限。其余不传 limit 时套默认窗口，总量另设保险——
         // 编码会话一次误读大文件就是几万 token，截断必须由工具侧兜底。
         // 预算连行号前缀一起算：数的是模型真拿到的字节
         bool fullFile = limit == WholeFile;
@@ -273,7 +273,11 @@ internal sealed class FileReader
             if (!fullFile && window.Count >= maxLines) return new ReadWindow(window, true, false);
             if (!fullFile && totalBytes >= maxBytes) return new ReadWindow(window, true, true);
 
-            string shown = line.Length > MaxLineChars ? ToolOutputTruncation.TruncateLine(line, MaxLineChars) : line;
+            // 全文模式连超长行也照给：whole 的语义就是绕过一切上限，若这里还截断，
+            // 模型拿到的就不是全文，而是「除了超长行以外都全」的半吊子结果
+            string shown = !fullFile && line.Length > MaxLineChars
+                ? ToolOutputTruncation.TruncateLine(line, MaxLineChars)
+                : line;
             totalBytes += Encoding.UTF8.GetByteCount(ReadLineNumbers.PrefixFor(startLine + window.Count))
                          + Encoding.UTF8.GetByteCount(shown) + 1;
             window.Add(shown);
