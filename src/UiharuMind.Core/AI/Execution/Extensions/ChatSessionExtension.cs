@@ -29,7 +29,7 @@ public sealed class ChatSessionExtension : BuiltinExtension
     public override string Guide => Summary;
 
     public override string Summary =>
-        "查子代理状态、群聊、后台任务、远程模型与角色库；也可建群、停止子代理、导出会话流水";
+        "查子代理状态、群聊、后台任务、远程模型与角色库；也可建群、停止子代理、导出会话流水、看上下文占用、压缩会话";
 
     public override IReadOnlyList<(string Command, string ToolName)> CommandNames =>
     [
@@ -41,14 +41,18 @@ public sealed class ChatSessionExtension : BuiltinExtension
         (BuiltinExtensions.ChatSessionStop, ChatSessionTools.StopToolName),
         (BuiltinExtensions.ChatSessionTasks, ChatSessionTools.ListTasksToolName),
         (BuiltinExtensions.ChatSessionDump, ChatSessionTools.DumpToolName),
+        (BuiltinExtensions.ChatSessionUsage, ChatSessionTools.UsageToolName),
+        (BuiltinExtensions.ChatSessionCompact, ChatSessionTools.CompactToolName),
     ];
 
     /// <summary>查询命令按只读放行；stop 与 create-group 会写会话（取消一轮 / 建一份新群），按一般级问一次；
+    /// compact 会改写自己会话的历史并发一次请求，同一般级；
     /// dump 只往免审批的草稿目录写一份流水文件，同查询级放行</summary>
     public override EExtensionRisk Classify(FunctionCallContent call, ExtensionRiskContext? context = null)
     {
         if (!ExtensionCalls.TryRead(call, out ExtensionInvocation? invocation)) return EExtensionRisk.ReadOnly;
         return invocation.Command is BuiltinExtensions.ChatSessionStop or BuiltinExtensions.ChatSessionCreateGroup
+            or BuiltinExtensions.ChatSessionCompact
             ? EExtensionRisk.Standard
             : EExtensionRisk.ReadOnly;
     }

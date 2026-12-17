@@ -40,6 +40,49 @@ public class ChatSession
     private readonly object _historyLock = new(); //守护 _history 字段本身(装/卸/懒重载),内容并发由 SessionHistory 自己管
     private Func<List<ChatMessage>>? _historyReload; //卸载后把历史取回来的入口;只有落盘过的会话给得出
     private string _savedDraft = ""; //最后一次读入或写进会话头的草稿
+    private readonly object _compactionLock = new(); //守护下面的压缩预约字段
+    private long _compactionTurnId; //预约所属的轮次 id；0 = 无预约
+    private string? _compactionNote; //随预约附带的额外指示
+
+    /// <summary>
+    /// 预约本轮结束后压缩本会话。工具调用跑在轮次内,当场改写历史会与本轮写入打架,
+    /// 故只登记意图,由 <see cref="TryTakeCompactionRequest"/> 在轮末压缩点取走执行。
+    /// 预约带轮次 id：只有登记它的那一轮能消费，避免同一会话两轮重叠时先结束的一轮取走别轮的预约。
+    /// </summary>
+    /// <param name="turnId">登记预约的轮次 id（TurnDriver 经 AsyncLocal 传给工具）</param>
+    /// <param name="note">随压缩请求带给模型的额外指示；可空</param>
+    public void RequestCompaction(long turnId, string? note)
+    {
+        // turnId 为 0 表示不在任何轮次里（轮外调用不该登记，否则成了没人消费的幽灵预约）
+        if (turnId == 0) return;
+        lock (_compactionLock)
+        {
+            // 同一轮重复预约且这次没带指示：保留上次的指示，别把它清成 null
+            if (_compactionTurnId == turnId && string.IsNullOrWhiteSpace(note)) return;
+            _compactionTurnId = turnId;
+            _compactionNote = note;
+        }
+    }
+
+    /// <summary>
+    /// 取走并清空本会话的压缩预约（轮末压缩点调用，一次消费）。
+    /// 只有传进来的轮次 id 与登记时一致才消费——另一轮重叠时不误取别轮的预约。
+    /// </summary>
+    /// <param name="turnId">取走方的轮次 id</param>
+    /// <param name="note">预约时附带的额外指示；无预约为 null</param>
+    /// <returns>有本轮的预约返回 true</returns>
+    public bool TryTakeCompactionRequest(long turnId, out string? note)
+    {
+        lock (_compactionLock)
+        {
+            note = null;
+            if (_compactionTurnId == 0 || _compactionTurnId != turnId) return false;
+            note = _compactionNote;
+            _compactionTurnId = 0;
+            _compactionNote = null;
+            return true;
+        }
+    }
 
     /// <summary>存档格式版本(4 起:头文件 .meta.json + 历史 .history.jsonl 分离)</summary>
     public int FormatVersion { get; set; } = 4;

@@ -345,6 +345,8 @@ public class ExtensionTests
     [InlineData("chatsession", "list-models", EExtensionRisk.ReadOnly)] //纯查询
     [InlineData("chatsession", "list-characters", EExtensionRisk.ReadOnly)] //纯查询
     [InlineData("chatsession", "stop", EExtensionRisk.Standard)] //取消一轮并写收尾历史,要问
+    [InlineData("chatsession", "usage", EExtensionRisk.ReadOnly)] //纯查询
+    [InlineData("chatsession", "compact", EExtensionRisk.Standard)] //改写自己会话历史并发一次请求,要问
     [InlineData("chatsession", "join", EExtensionRisk.ReadOnly)] //没这条命令,什么也不会跑
     public void Classify(string extension, string command, EExtensionRisk expected)
     {

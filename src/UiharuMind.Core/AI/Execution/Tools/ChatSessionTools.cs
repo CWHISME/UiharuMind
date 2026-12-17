@@ -60,6 +60,12 @@ public static class ChatSessionTools
     /// <summary>dump：把群或子代理的会话流水导成一份 markdown 并给路径（空闲的群也照导）</summary>
     public const string DumpToolName = "ChatSessionDump";
 
+    /// <summary>usage：看会话的上下文占用，不传 id 看自己的</summary>
+    public const string UsageToolName = "ChatSessionUsage";
+
+    /// <summary>compact：压缩自己的会话（排到本轮结束后执行）</summary>
+    public const string CompactToolName = "ChatSessionCompact";
+
     // 群多了全列占上下文，最近几个够看
     private const int MaxListedGroups = 5;
 
@@ -79,12 +85,15 @@ public static class ChatSessionTools
 
     private static readonly string SendMessageMention = $"`{SubAgentTool.MessageToolName}`";
 
+    private static readonly string CompactMention =
+        BuiltinExtensions.Mention(BuiltinExtensions.ChatSession, BuiltinExtensions.ChatSessionCompact);
+
     /// <summary>
-    /// 造八把工具
+    /// 造十把工具
     /// </summary>
     /// <param name="sessionId">当前会话标识；空串时报「不可用」（扩展装配时拦截）</param>
     /// <param name="workspacePath">当前会话的工作区；建群时默认绑它</param>
-    /// <returns>八把工具，list 在前</returns>
+    /// <returns>十把工具，list 在前</returns>
     public static IReadOnlyList<AITool> Create(string sessionId, string? workspacePath = null) =>
     [
         ToolJson.CreateFunction(() => ListSubSessions(sessionId), ListToolName,
@@ -122,6 +131,14 @@ public static class ChatSessionTools
                     bool tools = false) =>
                 Dump(sessionId, id, reasoning, tools), DumpToolName,
             "把群或子代理的会话流水导成一份 markdown 并给出文件路径：id 填群名/短号导群流水（空闲也照导），填子代理短号/完整标识导它的会话历史（默认只留正文，reasoning/tools 可加思考与工具调用）。"),
+        ToolJson.CreateFunction(([Description("会话标识。留空或省略 = 看自己的占用；填子代理短号/完整标识、群名/短号则看它的占用。")]
+                    string? id = null) => Usage(sessionId, id),
+            UsageToolName,
+            "看会话的上下文占用（占用/上限 · 模型名）：不传 id 看自己，传子代理短号或群名/短号看对方还剩多少空间。"),
+        ToolJson.CreateFunction(([Description("压缩时随交接请求带给模型的额外指示，如「重点保留某决定」。可留空。")]
+                    string? note = null) => Compact(sessionId, note),
+            CompactToolName,
+            "压缩自己的会话：把历史整理成交接文档、清空当前占用。排在本轮结束后执行，正文可带一条额外指示。"),
     ];
 
     /// <summary>
@@ -252,6 +269,30 @@ public static class ChatSessionTools
     }
 
     /// <summary>
+    /// 把模型填的 id 解析成唯一的群或子代理。群与子代理各自解析再合并判断——短号可能同时撞两边，
+    /// 都查才报得准。dump 与 usage 共用这一份解析，撞号与查无的错误也在这里统一生成。
+    /// </summary>
+    /// <param name="sessionId">查询方会话标识（子代理范围限定在它名下的）</param>
+    /// <param name="target">群名/短号，或子代理短号/完整标识</param>
+    /// <param name="manager">会话管理器</param>
+    /// <param name="notFoundHint">查无目标时补在错误末尾的指路文案</param>
+    /// <param name="error">查无或撞号时的错误文案；命中为 null</param>
+    /// <returns>唯一命中；查无或撞号为 null</returns>
+    private static ChatSessionMeta? ResolveUnique(string sessionId, string target, SessionManager manager,
+        string notFoundHint, out string? error)
+    {
+        IReadOnlyList<ChatSessionMeta> groups = GroupMessageChannel.FindGroups(manager, target);
+        IReadOnlyList<ChatSessionMeta> subs = SubSessionIdAlias.Match(sessionId, target, manager);
+        error = (groups.Count + subs.Count) switch
+        {
+            0 => $"Error: 没有『{target}』这个目标。{notFoundHint}",
+            > 1 => $"Error: 『{target}』匹配了 {groups.Count} 个群和 {subs.Count} 个子代理，改用完整标识或独一份的群名再来。",
+            _ => null,
+        };
+        return error == null ? (groups.Count == 1 ? groups[0] : subs[0]) : null;
+    }
+
+    /// <summary>
     /// 主动把会话流水导成一份 markdown 并给路径。目标可以是群（id 按群名/短号认，与 SendMessage 的 <c>to</c>
     /// 同一份解析）或本会话派出的子代理（短号/完整标识）。
     /// 显式请求：空闲的群也照导——list-groups 只给在跑群的流水（查询不落痕），「主动要一份当前全量」走这里。
@@ -273,16 +314,12 @@ public static class ChatSessionTools
             return $"Error: 要导出的会话标识不能为空。群用 {GroupsMention} 看有哪些，子代理用 {ListToolName} 看有哪些。";
         }
 
-        // 群与子代理各自解析，再合并判断：短号可能同时撞群与子代理，两者都查才报得准
-        IReadOnlyList<ChatSessionMeta> groups = GroupMessageChannel.FindGroups(manager, target);
-        IReadOnlyList<ChatSessionMeta> subs = SubSessionIdAlias.Match(sessionId, target, manager);
-        return (groups.Count + subs.Count) switch
-        {
-            0 => $"Error: 没有『{target}』这个群或子代理。群用 {GroupsMention} 看有哪些，子代理用 {ListToolName} 看有哪些。",
-            1 when groups.Count == 1 => DumpGroup(groups[0], manager),
-            1 => DumpSession(subs[0], manager, withReasoning, withTools),
-            _ => $"Error: 『{target}』匹配了 {groups.Count} 个群和 {subs.Count} 个子代理，改用完整标识或独一份的群名再来。",
-        };
+        ChatSessionMeta? found = ResolveUnique(sessionId, target, manager,
+            $"群用 {GroupsMention} 看有哪些，子代理用 {ListToolName} 看有哪些。", out string? error);
+        if (found == null) return error!;
+        return found.IsGroup
+            ? DumpGroup(found, manager)
+            : DumpSession(found, manager, withReasoning, withTools);
     }
 
     private static string DumpGroup(ChatSessionMeta group, SessionManager manager)
@@ -327,6 +364,67 @@ public static class ChatSessionTools
             ? "注意：本次连思考/工具内容一起导出了，文件偏长、上下文占用较高，建议先按大纲模式浏览定位，再按需读对应段。"
             : string.Empty;
         return $"《{body.Title}》流水已写到 {path}（{body.History.Count} 条消息）。读它看这一路的完整过程。{hint}";
+    }
+
+    /// <summary>
+    /// 看会话的上下文占用。不传 id 看调用方自己（热会话，数值精确）；传 id 按与 dump 同一份解析查群或子代理，
+    /// 只读索引快照、不加载本体——与 list 那一行同口径。占用/上限/模型名由 SubAgentDescriptor 统一给出。
+    /// </summary>
+    /// <param name="sessionId">调用方会话标识</param>
+    /// <param name="id">群名/短号或子代理短号/完整标识；空表示看自己</param>
+    /// <param name="manager">会话管理器；缺省用全局实例（测试传自建的隔离实例）</param>
+    /// <returns>给模型的回执</returns>
+    internal static string Usage(string sessionId, string? id = null, SessionManager? manager = null)
+    {
+        manager ??= SessionManager.Instance;
+        string target = (id ?? string.Empty).Trim();
+        if (target.Length == 0)
+            return DescribeSelfUsage(sessionId, manager);
+
+        ChatSessionMeta? found = ResolveUnique(sessionId, target, manager,
+            $"子代理用 {ListToolName}、群用 {GroupsMention} 看有哪些；不传 id 看自己。", out string? error);
+        return found == null ? error! : DescribeUsage(found, manager);
+    }
+
+    private static string DescribeUsage(ChatSessionMeta meta, SessionManager manager)
+    {
+        // 只读：热会话取已驻留本体（零加载），冷会话读索引占用快照；都不 Load，避免旁路查询的落盘副作用
+        ChatSession? body = manager.GetLoaded(meta.SessionId);
+        string usage = SubAgentDescriptor.DescribeUsage(meta, body);
+        string label = $"《{meta.Title}》[{SubSessionIdAlias.Short(meta.SessionId)}]";
+        return usage.Length == 0
+            ? $"{label} 还没跑过，没有占用记录。"
+            : $"{label} · 上下文 {usage}。";
+    }
+
+    private static string DescribeSelfUsage(string sessionId, SessionManager manager)
+    {
+        ChatSession? self = manager.GetLoaded(sessionId) ?? manager.Load(sessionId);
+        if (self == null) return "Error: 当前会话不在会话索引里，查不到占用。";
+
+        string usage = SubAgentDescriptor.DescribeUsage(self);
+        return usage.Length == 0
+            ? "本会话还没跑过，没有占用记录。"
+            : $"本会话 · 上下文 {usage}。要腾空间用 {CompactMention}。";
+    }
+
+    /// <summary>
+    /// 压缩自己的会话。只能在轮次内预约、轮末兑现——当场压会与本轮正在写入的历史打架。
+    /// 这里不检查内容多少：TooFew 的情形由 WriteHandoffAsync 按与 /compact 同一口径回报。
+    /// </summary>
+    /// <param name="sessionId">调用方会话标识（只压自己，不接受 id 指定别人）</param>
+    /// <param name="note">随压缩请求带给模型的额外指示；可空</param>
+    /// <param name="manager">会话管理器；缺省用全局实例（测试传自建的隔离实例）</param>
+    /// <returns>给模型的回执</returns>
+    internal static string Compact(string sessionId, string? note = null, SessionManager? manager = null)
+    {
+        manager ??= SessionManager.Instance;
+        ChatSession? self = manager.GetLoaded(sessionId) ?? manager.Load(sessionId);
+        if (self == null) return "Error: 当前会话不在会话索引里，压缩没排上。";
+
+        self.RequestCompaction(TurnDriver.CurrentTurnId, note);
+        string extra = string.IsNullOrWhiteSpace(note) ? string.Empty : $" 附带的指示「{note}」会一起交给模型。";
+        return $"已预约压缩本会话：本轮结束后把历史整理成交接文档，届时占用会清空。{extra}";
     }
 
     /// <summary>

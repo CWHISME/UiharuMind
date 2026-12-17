@@ -830,6 +830,66 @@ public class TurnDriverTests
     }
 
     [Fact]
+    public async Task Handoff_RequestedInTurn_CompressesBelowWatermark_AndConsumesRequest()
+    {
+        //chatsession.compact 在轮内只能预约:轮末压缩点取走它,即使水位没到也强制压一次(与 /compact 同口径)。
+        //预约带当前轮 id(TurnDriver 经 AsyncLocal 下发,工具在轮内读它登记),一次消费。
+        List<TurnNotice> notices = new();
+        ChatSession session = NewSession();
+        for (int i = 0; i < 10; i++) session.History.Add(Prompt($"第 {i} 条"));
+
+        CapturingChatClient client = new("交接正文");
+        ModelRunningData running = new(new GGufModelInfo { ModelName = "m1" });
+        running.CompleteLoading(client, runtimeContextSize: 65536, CancellationToken.None);
+        session.ChatModelRunningData = running;
+
+        TurnUsageLedger ledger = new() { ContextLength = 128_000 };
+        //在轮次流内登记预约——模拟工具在 runner 的迭代里读 CurrentTurnId 调 RequestCompaction
+        StubRunner runner = new(() =>
+        {
+            session.RequestCompaction(TurnDriver.CurrentTurnId, "留住上一个决定");
+            return [Usage(500, 20)]; //占用远在水位之下
+        });
+        TurnDriver driver = new(new FakeSink(), ledger, notices.Add);
+
+        await driver.RunAsync(session, runner, Prompt(), externalCancellation: TestContext.Current.CancellationToken);
+
+        Assert.Contains(ETurnNotice.HandoffWritten, notices.Select(x => x.Kind));
+        Assert.Contains("留住上一个决定", string.Join(" ", client.Seen.Select(m => m.Text)));
+        Assert.False(session.TryTakeCompactionRequest(TurnDriver.CurrentTurnId, out _)); //预约已消费
+    }
+
+    [Fact]
+    public async Task Handoff_RequestedInCancelledTurn_DiscardsRequest()
+    {
+        //用户按停之后不该再发一次压缩请求:取消的轮次把预约取走但丢弃,force 不生效
+        List<TurnNotice> notices = new();
+        ChatSession session = NewSession();
+        for (int i = 0; i < 10; i++) session.History.Add(Prompt($"第 {i} 条"));
+
+        CapturingChatClient client = new("交接正文");
+        ModelRunningData running = new(new GGufModelInfo { ModelName = "m1" });
+        running.CompleteLoading(client, runtimeContextSize: 65536, CancellationToken.None);
+        session.ChatModelRunningData = running;
+
+        TurnUsageLedger ledger = new() { ContextLength = 128_000 };
+        FakeSink sink = new();
+        TurnDriver driver = new(sink, ledger, notices.Add);
+        StubRunner runner = new(() =>
+        {
+            //轮内登记预约后用户按停：本轮 token 取消，迭代抛 OCE 走取消分支（WasCancelled=true）
+            session.RequestCompaction(TurnDriver.CurrentTurnId, null);
+            driver.Cancel();
+            throw new OperationCanceledException();
+        });
+
+        await driver.RunAsync(session, runner, Prompt(), externalCancellation: TestContext.Current.CancellationToken);
+
+        Assert.DoesNotContain(ETurnNotice.HandoffWritten, notices.Select(x => x.Kind)); //没发压缩请求
+        Assert.False(session.TryTakeCompactionRequest(TurnDriver.CurrentTurnId, out _)); //预约已丢弃,不残留
+    }
+
+    [Fact]
     public async Task Handoff_Forced_WithTooFewMessages_ReportsNothingToCompact()
     {
         //上一份交接之后没攒下几条,再压一次只会把已经压过的东西再压一遍

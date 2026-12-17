@@ -61,6 +61,13 @@ public sealed partial class TurnDriver : IDisposable
     /// </summary>
     private static readonly List<TurnDriver> _liveDrivers = new();
 
+    // 轮次 id：每个 RunAsync 一个，经 AsyncLocal 向下流入工具调用。工具 chatsession.compact 读它
+    // 给预约打上「哪一轮」的标记，轮末只消费自己这一轮的——同一会话两轮重叠时不串台。
+    // AsyncLocal 的值从父流向下可见、但不向调用方回流：这里只需工具读、轮末用局部变量比对。
+    private static readonly AsyncLocal<long> _activeTurnId = new();
+    private static long _nextTurnId;
+    internal static long CurrentTurnId => _activeTurnId.Value;
+
     private static bool _usageKeysLogged; //附加计数的键名各家不同,只需认一次
 
     private readonly ITurnSink? _sink;
@@ -254,8 +261,13 @@ public sealed partial class TurnDriver : IDisposable
         // 本轮盖在会话上的起跑时刻。收尾只清自己盖的那个（同一会话两轮重叠时，
         // 先结束的那一轮不许抹掉后开那轮的标记）
         DateTimeOffset? turnStartedAt = null;
+        // 本轮 id：向下流入工具调用,给 chatsession.compact 的预约打身份;轮末只消费自己这一轮的。
+        // 子代理在自己的工具调用里跑独立轮次，会盖成它自己的 id，退出后本流仍见父轮的值（AsyncLocal 不回流）。
+        long turnId = Interlocked.Increment(ref _nextTurnId);
+        bool turnFailed = false; //整轮失败/取消时丢弃本轮预约：停了就不该再发一次压缩请求
         try
         {
+            _activeTurnId.Value = turnId;
             // 唤醒轮没有输入消息:模型这一轮读的是已经落在历史里的那条后续报告
             List<ChatMessage>? nextMessages = userMessage == null ? new() : new() { userMessage };
             bool firstRound = true; //唤醒轮首轮输入为空,不能被 Count > 0 挡在循环外
@@ -434,6 +446,7 @@ public sealed partial class TurnDriver : IDisposable
         }
         catch (Exception e)
         {
+            turnFailed = true; //整轮失败：本轮的压缩预约作废,不带着失败去发一次压缩请求
             // 服务端拒 max_tokens(400):配置已在请求层自愈并重发过一次(LazyChatClient),
             // 到这里要么是重发仍被拒、要么是本地模型无从修。属可预期故障,降为 Warning;
             // 界面失败提示照发,不静默。
@@ -495,10 +508,17 @@ public sealed partial class TurnDriver : IDisposable
         }
 
         // 压缩放在轮次之间,不放在请求路径上:写交接文档本身要发一次请求,
-        // 塞进本轮会让用户多等一次完整往返
+        // 塞进本轮会让用户多等一次完整往返。
+        // 轮内经 chatsession.compact 预约的压缩在这里兑现——预约只能落在轮末这个安全点,
+        // 当场压会与本轮正在写的历史打架(见 ChatSession.RequestCompaction)。
+        // 取走时用本轮 id：同一会话两轮重叠时,先结束的一轮不会误取另一轮的预约。
+        // 取消/失败的轮次把预约丢弃（取走但不兑现）：用户都按停了,不该再发一次压缩请求。
+        bool hasRequest = session.TryTakeCompactionRequest(turnId, out string? compactionNote);
+        bool forcedByRequest = hasRequest && !WasCancelled && !turnFailed && !externalCancellation.IsCancellationRequested;
+        compactionNote = forcedByRequest ? compactionNote : null;
         try
         {
-            await WriteHandoffAsync(session, runner, force: false);
+            await WriteHandoffAsync(session, runner, force: forcedByRequest, compactionNote);
         }
         catch (Exception e)
         {

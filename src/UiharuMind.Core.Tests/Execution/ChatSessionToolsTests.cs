@@ -332,6 +332,167 @@ public sealed class ChatSessionToolsTests : IDisposable
         Assert.Contains("没有在跑的后台任务", text);
     }
 
+    /// <summary>usage 不传 id：看自己，占用取自己本体的 LastInputTokens（热会话，精确）</summary>
+    [Fact]
+    public void Usage_NoId_ShowsOwnOccupancyFromBody()
+    {
+        string self = NewParent();
+        _manager.GetLoaded(self)!.LastInputTokens = 4321;
+
+        string text = ChatSessionTools.Usage(self, manager: _manager);
+
+        Assert.Contains("本会话", text);
+        Assert.Contains("4.3k", text); //4321 → Format 简写，来自本体而非索引快照
+    }
+
+    /// <summary>usage 没跑过时如实说没有用量，不把 0 报成「占用 0」</summary>
+    [Fact]
+    public void Usage_NoId_NeverRun_SaysNoRecord()
+    {
+        string self = NewParent();
+
+        string text = ChatSessionTools.Usage(self, manager: _manager);
+
+        Assert.Contains("还没跑过", text);
+    }
+
+    /// <summary>usage 传子代理短号：冷会话读索引快照、不加载本体（与 list 同一口径）</summary>
+    [Fact]
+    public void Usage_BySubId_ReadsIndexSnapshot_WithoutLoading()
+    {
+        string parent = NewParent();
+        ChatSession sub = CreateSub(parent, "usage-评审草案", tokens: 1234);
+
+        SessionManager fresh = new();
+        fresh.OnInitialize();
+
+        string text = ChatSessionTools.Usage(parent, SubSessionIdAlias.Short(sub.SessionId), fresh);
+
+        Assert.Contains("评审草案", text);
+        Assert.Contains("1.2k", text);
+        Assert.Null(fresh.GetLoaded(sub.SessionId)); //查询之后仍是冷的
+    }
+
+    /// <summary>usage 传群名/短号：看群的占用快照</summary>
+    [Fact]
+    public void Usage_ByGroup_ShowsGroupOccupancy()
+    {
+        string parent = NewParent();
+        ChatSession group = CreateGroup("usage-群");
+        group.LastInputTokens = 8192;
+        _manager.SaveMeta(group, touchUpdatedAt: false);
+
+        string text = ChatSessionTools.Usage(parent, group.Title, _manager);
+
+        Assert.Contains("usage-群", text);
+        Assert.Contains("8.2k", text);
+    }
+
+    /// <summary>usage 传完整标识：精确命中对方</summary>
+    [Fact]
+    public void Usage_ByFullId_MatchesExactly()
+    {
+        string parent = NewParent();
+        ChatSession sub = CreateSub(parent, "usage-完整标识", tokens: 2048);
+
+        string text = ChatSessionTools.Usage(parent, sub.SessionId, _manager);
+
+        Assert.Contains("usage-完整标识", text);
+        Assert.Contains("2k", text);
+    }
+
+    /// <summary>usage 短号同时撞群和子代理：报歧义，不改猜一个</summary>
+    [Fact]
+    public void Usage_AmbiguousShortId_ReportsBoth()
+    {
+        string parent = NewParent();
+        ChatSession group = new() { SessionId = "abcdef01000000000000000000000001", Title = "usage-撞号群", IsGroup = true };
+        _manager.Add(group);
+        _created.Add(group.SessionId);
+        ChatSession sub = CreateSub(parent, "usage-撞号子代理");
+        sub.SessionId = "abcdef02000000000000000000000002";
+        // SessionId 改了要重新登记到管理器索引（Add 时用的是旧 id）
+        _manager.SaveMeta(sub, touchUpdatedAt: false);
+
+        string text = ChatSessionTools.Usage(parent, "abcdef0", _manager);
+
+        Assert.Contains("匹配了", text);
+        Assert.Contains("个群", text);
+    }
+
+    /// <summary>usage 查无此会话：报错并指路</summary>
+    [Fact]
+    public void Usage_Unknown_ReturnsError()
+    {
+        string parent = NewParent();
+
+        string text = ChatSessionTools.Usage(parent, "不存在的会话", _manager);
+
+        Assert.Contains("没有『不存在的会话』", text);
+    }
+
+    /// <summary>compact 回执：只压自己，回执写明排到本轮结束后</summary>
+    [Fact]
+    public void Compact_ReportsDeferredOnSelf()
+    {
+        string self = NewParent();
+
+        string text = ChatSessionTools.Compact(self, manager: _manager);
+
+        Assert.Contains("已预约", text);
+        Assert.Contains("本轮结束后", text);
+    }
+
+    /// <summary>压缩预约带轮次身份：只有登记的那一轮能取走，另一轮重叠时不会误取</summary>
+    [Fact]
+    public void CompactionRequest_OnlyOwnerTurnCanConsume()
+    {
+        string self = NewParent();
+        ChatSession body = _manager.GetLoaded(self)!;
+
+        body.RequestCompaction(turnId: 7, note: "重点保留决定");
+
+        Assert.False(body.TryTakeCompactionRequest(8, out _)); //另一轮的 id 取不到
+        Assert.True(body.TryTakeCompactionRequest(7, out string? note)); //本轮取到
+        Assert.Equal("重点保留决定", note);
+        Assert.False(body.TryTakeCompactionRequest(7, out _)); //一次消费
+    }
+
+    /// <summary>同一轮重复预约且这次没带指示：保留上次的 note，不清空</summary>
+    [Fact]
+    public void CompactionRequest_SecondCallWithoutNote_KeepsFirstNote()
+    {
+        string self = NewParent();
+        ChatSession body = _manager.GetLoaded(self)!;
+
+        body.RequestCompaction(7, "守住上次的决定");
+        body.RequestCompaction(7, null);
+
+        Assert.True(body.TryTakeCompactionRequest(7, out string? note));
+        Assert.Equal("守住上次的决定", note);
+    }
+
+    /// <summary>轮外（turnId=0）不登记预约，不会留下没人消费的幽灵预约</summary>
+    [Fact]
+    public void CompactionRequest_OutsideTurn_NotRegistered()
+    {
+        string self = NewParent();
+        ChatSession body = _manager.GetLoaded(self)!;
+
+        body.RequestCompaction(0, "轮外");
+
+        Assert.False(body.TryTakeCompactionRequest(0, out _));
+    }
+
+    /// <summary>compact 对不在索引里的会话报错，不会凭空造一个预约</summary>
+    [Fact]
+    public void Compact_UnknownSession_ReturnsError()
+    {
+        string text = ChatSessionTools.Compact("never-loaded-session", manager: _manager);
+
+        Assert.Contains("Error", text);
+    }
+
     private sealed class NoopSink : IBackgroundTaskReportSink
     {
         public Task DeliverAsync(BackgroundTaskOutcome outcome) => Task.CompletedTask;

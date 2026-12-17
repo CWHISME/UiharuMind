@@ -132,6 +132,12 @@ public static class BuiltinExtensions
     /// <summary>chatsession：把群或子代理的流水导成一份 markdown（空闲的群也照导）</summary>
     public const string ChatSessionDump = "dump";
 
+    /// <summary>chatsession：看会话的上下文占用，不传 id 看自己的</summary>
+    public const string ChatSessionUsage = "usage";
+
+    /// <summary>chatsession：压缩自己的会话（排到本轮结束后执行）</summary>
+    public const string ChatSessionCompact = "compact";
+
     /// <summary>目标模式：结束（reason=done | needs_user，summary=给用户的交代）</summary>
     public const string GoalEnd = "end";
 
