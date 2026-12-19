@@ -115,7 +115,7 @@ public partial class ConversationPageData : ConversationPageDataBase
         SessionListItem? first = SessionList.Sessions.FirstOrDefault();
         SwitchConversation(first?.Meta);
         SessionList.SelectWithoutNotifying(first);
-        SubAgents.Refresh();
+        SubAgents.Reload();
     }
 
     //================= 类型切换 =================
@@ -144,7 +144,7 @@ public partial class ConversationPageData : ConversationPageDataBase
             //   - 当前还挂在旧类型会话上 → 普通退回空态
             SwitchConversation(null, forceRecreate: Conversation?.CurrentMeta == null);
             ChatInfo.SetSession(null);
-            SubAgents.Refresh();
+            SubAgents.Reload();
             RefreshRightPaneState();
         }
 
@@ -186,7 +186,7 @@ public partial class ConversationPageData : ConversationPageDataBase
         SessionList.SelectWithoutNotifying(null);
         SwitchConversation(null);
         ChatInfo.SetSession(null);
-        SubAgents.Refresh();
+        SubAgents.Reload();
         RefreshRightPaneState();
     }
 
@@ -306,7 +306,7 @@ public partial class ConversationPageData : ConversationPageDataBase
     {
         SwitchConversation(item?.Meta);
         ChatInfo.SetSession(item);
-        SubAgents.Refresh(); //换会话就换一套子代理索引
+        SubAgents.Reload(); //换会话就换一套子代理索引
         RefreshRightPaneState();
     }
 

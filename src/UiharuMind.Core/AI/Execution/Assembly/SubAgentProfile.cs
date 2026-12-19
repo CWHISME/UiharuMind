@@ -69,7 +69,7 @@ public sealed record SubAgentProfile
     /// <summary>
     /// 脑系谓词：只有脑。从前含墓碑档 Explorer（ADR 0044 封存、重建按脑），
     /// 复活为独立档后不再算脑系——右栏照常列探索条目，这里只剩真脑。
-    /// 右栏分区（<c>SubAgentListViewData.Partition</c>）与脑追问（<c>BrainTool</c>）都从它来。
+    /// 右栏分区（<c>SubAgentListViewData.Split</c>）与脑追问（<c>BrainTool</c>）都从它来。
     /// </summary>
     public static bool IsBrainLineage(ESubAgentType type) => type == ESubAgentType.Brain;
 

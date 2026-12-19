@@ -10,7 +10,6 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Linq;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -35,9 +34,11 @@ public partial class SubAgentListViewData : ObservableObject, IDisposable
 {
     private readonly Func<string?> _parentSessionIdSource;
     private readonly DispatcherTimer _tickTimer;
+    private bool _hasRelevantChange; //合并窗口内是否出现过相关变化（只在 UI 线程读写）
+    private bool _flushScheduled; //是否已排了那次收口重建（只在 UI 线程读写）
 
-    /// <summary>本会话派出去的子会话，运行中置顶、组内按本轮开始倒序</summary>
-    public ObservableCollection<SubSessionDisplayItem> Items { get; } = new();
+    /// <summary>本会话派出去的子会话，运行中置顶、组内按本轮开始倒序。整批替换而非逐条增删，避免 N 次集合通知</summary>
+    public ObservableCollection<SubSessionDisplayItem> Items { get; private set; } = new();
 
     /// <summary>
     /// 此刻还在跑的条数。与 <c>Items.Count</c> 分开说：后者是「总共派过多少活」（只增不减），
@@ -61,8 +62,8 @@ public partial class SubAgentListViewData : ObservableObject, IDisposable
     public SubAgentListViewData(Func<string?> parentSessionIdSource)
     {
         _parentSessionIdSource = parentSessionIdSource;
-        SessionManager.Instance.Running.StateChanged += OnRunStateChanged;
-        BackgroundSubAgentDispatcher.PendingWorkChanged += OnRunStateChanged;
+        SessionManager.Instance.Running.StateChanged += OnRunningStateChanged;
+        BackgroundSubAgentDispatcher.PendingWorkChanged += OnPendingWorkChanged;
 
         // 秒表只对「在跑」的条目有意义：只在有运行时才开，tick 只刷文本不重建集合。
         // 数据本体在落盘的 LastRunStartedAt 上，timer 停了数字不跳而已，切回来重算即恢复
@@ -82,27 +83,32 @@ public partial class SubAgentListViewData : ObservableObject, IDisposable
     public void Dispose()
     {
         _tickTimer.Stop();
-        SessionManager.Instance.Running.StateChanged -= OnRunStateChanged;
-        BackgroundSubAgentDispatcher.PendingWorkChanged -= OnRunStateChanged;
+        SessionManager.Instance.Running.StateChanged -= OnRunningStateChanged;
+        BackgroundSubAgentDispatcher.PendingWorkChanged -= OnPendingWorkChanged;
     }
 
     /// <summary>
-    /// 重新读一遍。切会话时由页面壳调用；派活与收工靠运行态登记处自己触发
+    /// 切换会话/类型/新建时换一套子代理索引。集合整批替换，只发一次属性通知——
+    /// 原来逐条 Clear/Add 会发 N+1 次集合通知，虚拟化列表每次都要响应，数百条时就是数百次
     /// </summary>
-    public void Refresh()
-    {
-        Items.Clear();
-        List<ChatSessionMeta> subs = SessionManager.Instance.GetSubSessions(_parentSessionIdSource());
-        (List<ChatSessionMeta> delegations, int brainCount) = Partition(subs);
-        BrainCount = brainCount;
-        int running = 0;
-        foreach (ChatSessionMeta meta in OrderItems(delegations))
-        {
-            SubSessionDisplayItem item = new(meta);
-            if (item.IsRunning) running++;
-            Items.Add(item);
-        }
+    public void Reload() => Rebuild();
 
+    /// <summary>
+    /// 整批重读并一次性替换集合，避免逐条增删的通知风暴。
+    /// 一次委派开始时会话刚进索引，所以运行态变化也是整批重读而不是只更新状态点；
+    /// 差量更新要同时维护排序与「运行中置顶」，另配无头测试再上。
+    /// </summary>
+    private void Rebuild()
+    {
+        // GetSubSessions 已按 UpdatedAt 倒序返回，Split 单趟完成脑/在跑/已完成分组，
+        // 每条只判一次运行态（进一次 Running 锁）；已有完成组天然保序，不必再排。
+        (List<ChatSessionMeta> ordered, int running, int brainCount) = Split(
+            SessionManager.Instance.GetSubSessions(_parentSessionIdSource()));
+        BrainCount = brainCount;
+        List<SubSessionDisplayItem> fresh = new(ordered.Count);
+        foreach (ChatSessionMeta meta in ordered) fresh.Add(new SubSessionDisplayItem(meta));
+
+        Items = new ObservableCollection<SubSessionDisplayItem>(fresh);
         RunningCount = running;
         OnPropertyChanged(nameof(Items));
         OnPropertyChanged(nameof(RunningCount));
@@ -117,36 +123,82 @@ public partial class SubAgentListViewData : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// 脑与委派分开：脑不列条目（没名字、列出来是一串看不懂的，量大会刷屏），只计数量。
-    /// 纯函数，可单测（S7 seam）。
+    /// 运行登记处广播（<b>后台线程、同步</b>，订阅方只许判归属 + Post）。
+    /// 参数是「状态变的那个会话」，主会话自己每轮起止、别的会话的子代理都会广播到这里，
+    /// 但只有当前父会话名下的子会话才与本面板有关。归属判定要看 ParentSessionId，
+    /// 需读 UI 持有的父会话标识并拿 SessionManager 锁，故放到 UI 线程回调里做。
     /// </summary>
-    public static (List<ChatSessionMeta> Delegations, int BrainCount) Partition(IEnumerable<ChatSessionMeta> subs)
+    private void OnRunningStateChanged(string sessionId) => PostRebuild(() =>
     {
-        List<ChatSessionMeta> all = [.. subs];
-        return (all.Where(x => !x.IsBrain).ToList(), all.Count(x => x.IsBrain));
+        string? parentId = _parentSessionIdSource();
+        if (parentId == null) return false;
+        if (string.Equals(sessionId, parentId, StringComparison.Ordinal)) return false; //主会话自己的轮次
+        ChatSessionMeta? meta = SessionManager.Instance.GetMeta(sessionId);
+        //查不到时保守重建：子会话可能刚进索引还没登记
+        return meta == null || string.Equals(meta.ParentSessionId, parentId, StringComparison.Ordinal);
+    });
+
+    /// <summary>
+    /// 后台活增减广播（<b>后台线程、静态事件</b>，所有父会话共用）。参数直接就是父会话标识。
+    /// </summary>
+    private void OnPendingWorkChanged(string parentId) => PostRebuild(() =>
+        parentId != null && string.Equals(parentId, _parentSessionIdSource(), StringComparison.Ordinal));
+
+    /// <summary>
+    /// 合并同一帧内的连续变化：派活一轮里起止、审批挂起/放开、交回入队/出队会连着发好几条。
+    /// 判归属放在 UI 线程回调里（后台那条路径只闭包捕获参数、不读 UI 属性也不拿锁）；
+    /// 相关的先置脏标记，再排一次 Background 优先级的 flush——它天然排在已入队的 Normal 回调之后，
+    /// 同一帧内的事件合并成一次重建。不用序号：两条 StateChanged 可能来自不同线程，
+    /// Increment 的顺序不等于 Post 的入队顺序，靠序号判断「最后一条」会丢变化。
+    /// </summary>
+    /// <param name="isRelevant">在 UI 线程判定这次变化是否与当前面板相关</param>
+    private void PostRebuild(Func<bool> isRelevant) => Dispatcher.UIThread.Post(() =>
+    {
+        if (!isRelevant()) return;
+        _hasRelevantChange = true;
+        if (_flushScheduled) return;
+        _flushScheduled = true;
+        Dispatcher.UIThread.Post(FlushRebuild, DispatcherPriority.Background);
+    });
+
+    /// <summary>收口重建：把合并窗口内的全部相关变化一次做完（UI 线程）</summary>
+    private void FlushRebuild()
+    {
+        _flushScheduled = false;
+        if (!_hasRelevantChange) return;
+        _hasRelevantChange = false;
+        Rebuild();
     }
 
     /// <summary>
-    /// 运行态变了。<b>可能来自后台线程</b>（子代理不在 UI 线程上），marshal 之后再动集合。
-    /// 一次委派开始时会话刚进索引，所以这里是整体重读而不是只更新状态点
-    /// </summary>
-    private void OnRunStateChanged(string sessionId) => Dispatcher.UIThread.Post(Refresh);
-
-    /// <summary>
-    /// 排序：<b>运行中置顶，组内按本轮开始倒序（最新派发在最上）；已完成按结束时刻倒序。</b>
-    ///
+    /// 单趟分组并排序：脑只计数不列条目；运行中置顶、组内按本轮起点倒序；已完成按 UpdatedAt 倒序。
     /// 不用 UpdatedAt 当单一排序键：运行中每次落盘它都变，状态一变就重排，顺序来回跳看着就是无序的。
-    /// 抽成静态便于测试。
+    /// 每组各自排序、不依赖入参顺序，纯函数可单测；每条只判一次运行态，只进一次 Running 锁。
+    /// <see cref="Rebuild"/> 与测试共用这一条路径，不再有生产/测试两套实现漂移。
     /// </summary>
-    public static List<ChatSessionMeta> OrderItems(IEnumerable<ChatSessionMeta> subs)
+    /// <returns>排好序的委派列表、运行中条数、脑条数</returns>
+    public static (List<ChatSessionMeta> Ordered, int Running, int BrainCount) Split(
+        IEnumerable<ChatSessionMeta> subs)
     {
-        List<ChatSessionMeta> all = [.. subs];
-        List<ChatSessionMeta> running = all.Where(SubSessionDisplayItem.IsRunningMeta)
-            .OrderByDescending(x => x.LastRunStartedAt ?? x.CreatedAt).ToList();
-        List<ChatSessionMeta> done = all.Where(x => !SubSessionDisplayItem.IsRunningMeta(x))
-            .OrderByDescending(x => x.UpdatedAt).ToList();
+        List<ChatSessionMeta> running = [];
+        List<ChatSessionMeta> done = [];
+        int brainCount = 0;
+        foreach (ChatSessionMeta meta in subs)
+        {
+            if (meta.IsBrain)
+            {
+                brainCount++;
+                continue;
+            }
+            if (SubSessionDisplayItem.IsRunningMeta(meta)) running.Add(meta);
+            else done.Add(meta);
+        }
+
+        running.Sort((a, b) => (b.LastRunStartedAt ?? b.CreatedAt).CompareTo(a.LastRunStartedAt ?? a.CreatedAt));
+        done.Sort((a, b) => b.UpdatedAt.CompareTo(a.UpdatedAt));
+        int runningCount = running.Count; //AddRange 之后 running 就含 done 了，先取
         running.AddRange(done);
-        return running;
+        return (running, runningCount, brainCount);
     }
 }
 
@@ -160,11 +212,13 @@ public partial class SubAgentListViewData : ObservableObject, IDisposable
 public sealed partial class SubSessionDisplayItem : ObservableObject
 {
     private readonly ChatSessionMeta _meta;
+    private bool _wasLongRunning; //上次 tick 的长跑档，跨阈值时补一次状态点通知
 
     /// <param name="meta">子会话元数据</param>
     public SubSessionDisplayItem(ChatSessionMeta meta)
     {
         _meta = meta;
+        _wasLongRunning = IsLongRunning; //本来就已超阈值的条目不必在首次 tick 多推一次状态点
         Open = new RelayCommand(() => SubSessionWindowOpener.Open(_meta.SessionId));
         CopyId = new RelayCommand(() => App.Clipboard.CopyToClipboard(_meta.SessionId, true, true));
     }
@@ -266,11 +320,23 @@ public sealed partial class SubSessionDisplayItem : ObservableObject
         }
     }
 
-    /// <summary>秒表 tick 用：只刷这两条文本，集合与其余属性不动</summary>
+    /// <summary>
+    /// 秒表 tick 用：只刷随时间变的文本。
+    /// <see cref="RunTimeTip"/> 运行中恒为「开始 xx · 进行中」，不随时间变，不必每秒推绑定；
+    /// <see cref="IsLongRunning"/> 却依赖 Now，到 30 分钟会从绿点转 Progress，
+    /// 但 Rebuild 不会自己发生，所以这里在跨阈值那一秒补一次状态点通知。
+    /// 待交回条目的文本恒为「待交回」，不随时间变，整条跳过。
+    /// </summary>
     public void RefreshRunTime()
     {
+        if (IsAwaitingHandoff) return;
         OnPropertyChanged(nameof(RunTimeText));
-        OnPropertyChanged(nameof(RunTimeTip));
+        bool longRunning = IsLongRunning;
+        if (longRunning != _wasLongRunning)
+        {
+            _wasLongRunning = longRunning;
+            OnPropertyChanged(nameof(StatusKey));
+        }
     }
 
     /// <summary>判断一次委派是否仍在跑。挂在条目上供列表排序共用，避免两份实现漂移</summary>

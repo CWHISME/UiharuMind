@@ -10,6 +10,7 @@
 using System;
 using System.Text.RegularExpressions;
 using UiharuMind.Core.AI.Chat;
+using UiharuMind.Core.AI.Execution.Assembly;
 using UiharuMind.Features.Conversation.SidePanels;
 
 namespace UiharuMind.App.Tests.Conversation;
@@ -133,7 +134,7 @@ public class SubSessionDisplayItemRunTimeTests
     }
 
     [Fact]
-    public void OrderItems_PutsRunningFirst_ThenByStartDesc_ThenDoneByUpdatedDesc()
+    public void Split_PutsRunningFirst_ThenByStartDesc_ThenDoneByUpdatedDesc()
     {
         DateTimeOffset t0 = new(2024, 1, 2, 3, 0, 0, TimeSpan.Zero);
 
@@ -141,10 +142,14 @@ public class SubSessionDisplayItemRunTimeTests
         ChatSessionMeta newerRunning = new() { SessionId = "r-new", BackgroundReportPending = true, LastRunStartedAt = t0.AddMinutes(2) };
         ChatSessionMeta olderDone = new() { SessionId = "d-old", UpdatedAt = t0.AddMinutes(10) };
         ChatSessionMeta newerDone = new() { SessionId = "d-new", UpdatedAt = t0.AddMinutes(12) };
+        ChatSessionMeta brain = new() { SessionId = "brain", SubAgentType = ESubAgentType.Brain };
 
-        // 故意乱序传入：排序应把运行中置顶、组内按本轮开始倒序、已完成按结束时刻倒序
-        var ordered = SubAgentListViewData.OrderItems([olderDone, newerRunning, olderRunning, newerDone]);
+        // 故意乱序传入：排序应把运行中置顶、组内按本轮开始倒序、已完成按结束时刻倒序，脑只计数不列
+        (List<ChatSessionMeta> ordered, int running, int brainCount) =
+            SubAgentListViewData.Split([olderDone, newerRunning, brain, olderRunning, newerDone]);
 
         Assert.Equal(["r-new", "r-old", "d-new", "d-old"], ordered.ConvertAll(x => x.SessionId));
+        Assert.Equal(2, running);
+        Assert.Equal(1, brainCount);
     }
 }

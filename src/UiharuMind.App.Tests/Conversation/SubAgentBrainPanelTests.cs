@@ -26,7 +26,7 @@ public class SubAgentBrainPanelTests
             SubAgentType = ESubAgentType.General,
         };
 
-        (List<ChatSessionMeta> delegations, int brainCount) = SubAgentListViewData.Partition([brain, general]);
+        (List<ChatSessionMeta> delegations, _, int brainCount) = SubAgentListViewData.Split([brain, general]);
 
         Assert.Equal(1, brainCount);
         Assert.Equal([general.SessionId], delegations.Select(x => x.SessionId));
@@ -42,7 +42,7 @@ public class SubAgentBrainPanelTests
             SubAgentType = ESubAgentType.General,
         };
 
-        (List<ChatSessionMeta> delegations, int brainCount) = SubAgentListViewData.Partition([general]);
+        (List<ChatSessionMeta> delegations, _, int brainCount) = SubAgentListViewData.Split([general]);
 
         Assert.Equal(0, brainCount);
         Assert.Single(delegations);
@@ -59,7 +59,7 @@ public class SubAgentBrainPanelTests
             SubAgentType = ESubAgentType.Explorer,
         };
 
-        (List<ChatSessionMeta> delegations, int brainCount) = SubAgentListViewData.Partition([explorer]);
+        (List<ChatSessionMeta> delegations, _, int brainCount) = SubAgentListViewData.Split([explorer]);
 
         Assert.Equal(0, brainCount);
         Assert.Equal([explorer.SessionId], delegations.Select(x => x.SessionId));
