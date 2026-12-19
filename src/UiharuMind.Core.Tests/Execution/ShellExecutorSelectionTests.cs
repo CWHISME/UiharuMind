@@ -38,7 +38,7 @@ public class ShellExecutorSelectionTests
     [Fact]
     public void ExplicitPath_OverridesResolvedShell()
     {
-        const string custom = @"C:\Custom\Git\bin\bash.exe";
+        string custom = CustomShellPath;
         Assert.Equal(custom, ResolveBinary(custom));
     }
 
@@ -46,7 +46,7 @@ public class ShellExecutorSelectionTests
     [Fact]
     public async Task ToolDescription_CarriesResolvedShell()
     {
-        const string custom = @"C:\Custom\Git\bin\bash.exe";
+        string custom = CustomShellPath;
         await using LocalShellExecutor executor = ShellExecutorFactory.Create(Path.GetTempPath(), null, custom);
 
         AIFunction tool = ShellExecutorFactory.CreateTool(executor);
@@ -57,12 +57,16 @@ public class ShellExecutorSelectionTests
     [Fact]
     public void BackgroundTaskLaunch_ArgumentsFollowShellKind()
     {
-        BackgroundTaskLaunch launch = new(Path.Combine("C:", "Custom", "Git", "bin", "bash.exe"), Path.GetTempPath(),
+        BackgroundTaskLaunch launch = new(CustomShellPath, Path.GetTempPath(),
             new Dictionary<string, string?>(), Path.GetTempPath());
 
         Assert.Equal(["--noprofile", "--norc", "-c", "echo hi"], launch.ArgumentsFor("echo hi"));
         Assert.False(launch.IsPowerShell);
     }
+
+    // 跨平台完全限定路径：CI 在 Linux 上跑，硬编码 C:\ 会被 SDK 判为非完全限定而抛错
+    private static string CustomShellPath =>
+        Path.Combine(Path.GetTempPath(), "Custom", "Git", "bin", "bash.exe");
 
     private static string ResolveBinary(string? overridePath)
     {

@@ -209,6 +209,7 @@ public class TurnDriverInterruptedSaveTests
 
         List<AIContent>? unpersisted = InterruptedStreamSaver.TrimContents(history, startedAt, pending);
 
+        Assert.NotNull(unpersisted);
         TextContent tail = Assert.IsType<TextContent>(Assert.Single(unpersisted));
         Assert.Equal(fresh, tail.Text);
     }

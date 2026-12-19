@@ -188,7 +188,8 @@ public class SessionRunRegistryTests
         SessionRunRegistry registry = new();
         IDisposable run = registry.BeginRun("a");
 
-        Task<bool> waiting = registry.WaitForSettleAsync("a", TimeSpan.FromSeconds(30));
+        Task<bool> waiting = registry.WaitForSettleAsync("a", TimeSpan.FromSeconds(30),
+            TestContext.Current.CancellationToken);
         await Task.Delay(50, TestContext.Current.CancellationToken);
         Assert.False(waiting.IsCompleted);
 

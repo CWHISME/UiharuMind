@@ -85,7 +85,8 @@ public class ReleaseVersionManagerInstallTests
                 InstallDirectory = Path.Combine(root, "installed", "v1")
             };
 
-            await Assert.ThrowsAsync<FileNotFoundException>(() => manager.InstallArchiveAsync(version));
+            await Assert.ThrowsAsync<FileNotFoundException>(() =>
+                manager.InstallArchiveAsync(version, cancellationToken: TestContext.Current.CancellationToken));
             Assert.False(Directory.Exists(version.InstallDirectory));
         }
         finally
@@ -113,7 +114,8 @@ public class ReleaseVersionManagerInstallTests
             File.WriteAllText(Path.Combine(root, "v2", "server.exe"), "ok");
 
             var manager = new TestVersionManager();
-            IReadOnlyList<TestVersion> versions = await manager.GetLocalVersionsAsync(root);
+            IReadOnlyList<TestVersion> versions = await manager.GetLocalVersionsAsync(
+                root, cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.Equal("v2", Assert.Single(versions).Name);
             // 唯一名残留保留但不在版本列表里；固定名 .installing 被删

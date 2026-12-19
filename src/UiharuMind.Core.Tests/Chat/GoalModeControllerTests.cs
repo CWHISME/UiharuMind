@@ -125,7 +125,7 @@ public class GoalModeControllerTests
                 controller.Start(session, new GoalModeSettings("目标", [Interval30]));
                 await Until(() => _wakeCalls.Count == 1);
                 await Until(() => _delays.Count == 1); //尾巴排的那一次
-                Assert.True(settled.Wait(TimeSpan.FromSeconds(5)), "收场事件一直没来");
+                Assert.True(settled.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken), "收场事件一直没来");
                 Assert.Single(_delays); //晚到的那次没有排出第二次
 
                 controller.End(session.SessionId);
@@ -992,7 +992,7 @@ public class GoalModeControllerTests
             Assert.True(controller.Start(session, new GoalModeSettings("目标",
                 [new GoalModeScheduleRule(EGoalScheduleKind.OneShot, FireAt: _now.AddMinutes(10))])));
             await Until(() => _delays.Count == 1);
-            Assert.Empty(session.History.Where(ChatMessageAnnotations.IsGoalModeInjection)); //没跑成就不落交代
+            Assert.DoesNotContain(session.History, ChatMessageAnnotations.IsGoalModeInjection); //没跑成就不落交代
             Assert.Equal(0, controller.StatusOf(session.SessionId)!.Turns); //首轮不算
 
             using (SessionManager.Instance.Running.BeginRun(session.SessionId))
@@ -1015,7 +1015,7 @@ public class GoalModeControllerTests
 
             await Until(() => controller.StatusOf(session.SessionId)!.Turns == 1);
             Assert.False(controller.StatusOf(session.SessionId)!.WakeOwed);
-            Assert.Single(session.History.Where(ChatMessageAnnotations.IsGoalModeInjection)); //目标交代终于落了
+            Assert.Single(session.History, ChatMessageAnnotations.IsGoalModeInjection); //目标交代终于落了
         }
         finally
         {
@@ -1058,13 +1058,13 @@ public class GoalModeControllerTests
 
             _delays[0].Due.SetResult(); //到点，后台还占着
             await Until(() => _controller.StatusOf(session.SessionId)?.WakeAt == null);
-            Assert.Equal(1, _wakeCalls.Count);
-            Assert.Equal(1, _delays.Count); //没有轮询
+            Assert.Single(_wakeCalls);
+            Assert.Single(_delays); //没有轮询
             Assert.False(_controller.StatusOf(session.SessionId)!.WakeOwed);
 
             _pendingWorkChanged!(session.SessionId); //通知来了，但还有别的活没交回
-            Assert.Equal(1, _delays.Count);
-            Assert.Equal(1, _wakeCalls.Count);
+            Assert.Single(_delays);
+            Assert.Single(_wakeCalls);
 
             SetPendingWork(session.SessionId, false);
             _pendingWorkChanged!(session.SessionId); //清空：从这一刻重新起算
@@ -1122,8 +1122,8 @@ public class GoalModeControllerTests
 
             _delays[0].Due.SetResult(); //到点，后台还占着
             await Until(() => _controller.StatusOf(session.SessionId)?.WakeAt == null);
-            Assert.Equal(1, _wakeCalls.Count); //没开跑
-            Assert.Equal(1, _delays.Count); //没轮询
+            Assert.Single(_wakeCalls); //没开跑
+            Assert.Single(_delays); //没轮询
             Assert.False(_controller.StatusOf(session.SessionId)!.WakeOwed); //间隔规则无墙钟时刻，不欠账
 
             SetPendingWork(session.SessionId, false);

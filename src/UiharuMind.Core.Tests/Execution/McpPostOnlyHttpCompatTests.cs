@@ -47,8 +47,8 @@ public class McpPostOnlyHttpCompatTests
 
         // 三处都带限时，测试绝不能被挂住拖死（旧行为实测会卡）：连接 30s、取工具 10s、断开 15s
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        Task<McpClient> connect = McpTransportFactory.CreateClientAsync(config, CancellationToken.None);
-        McpClient client = await connect.WaitAsync(TimeSpan.FromSeconds(30));
+        Task<McpClient> connect = McpTransportFactory.CreateClientAsync(config, TestContext.Current.CancellationToken);
+        McpClient client = await connect.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         sw.Stop();
         // 防退化成「discover 探测超时兜底」：真回退应在 1s 内完成（UE 真机实测 0.3s），
         // 等满 DiscoverProbeTimeout 10s 说明回退没走正路（评审 P2-2）
@@ -56,8 +56,8 @@ public class McpPostOnlyHttpCompatTests
 
         try
         {
-            var tools = await client.ListToolsAsync(cancellationToken: CancellationToken.None)
-                .AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            var tools = await client.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken)
+                .AsTask().WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
             Assert.Equal(2, tools.Count);
 
             // 请求序列应完整走过：主通道 405/411 → 降级 → discover 被拒 → initialize → tools/list
@@ -72,7 +72,7 @@ public class McpPostOnlyHttpCompatTests
         finally
         {
             // PostOnly 曾因通道永不结束而让 McpClient.DisposeAsync 挂死，这里也限时保护
-            await client.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+            await client.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
         }
     }
 
@@ -95,9 +95,9 @@ public class McpPostOnlyHttpCompatTests
         try
         {
             // 主通道 405/411 → 降级 PostOnly → discover 收到 500+HTML
-            Task<McpClient> connect = McpTransportFactory.CreateClientAsync(config, CancellationToken.None);
-            McpClient client = await connect.WaitAsync(TimeSpan.FromSeconds(30));
-            await client.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+            Task<McpClient> connect = McpTransportFactory.CreateClientAsync(config, TestContext.Current.CancellationToken);
+            McpClient client = await connect.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            await client.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
         }
         catch (TimeoutException)
         {
@@ -141,10 +141,10 @@ public class McpPostOnlyHttpCompatTests
         };
 
         // 第一段：正常连接 + 取工具
-        McpClient client = await McpTransportFactory.CreateClientAsync(config, CancellationToken.None)
-            .WaitAsync(TimeSpan.FromSeconds(30));
-        var tools = await client.ListToolsAsync(cancellationToken: CancellationToken.None)
-            .AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        McpClient client = await McpTransportFactory.CreateClientAsync(config, TestContext.Current.CancellationToken)
+            .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        var tools = await client.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken)
+            .AsTask().WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Assert.Equal(2, tools.Count);
 
         // 第二段：模拟 UE 重启，旧 session 失效
@@ -152,8 +152,8 @@ public class McpPostOnlyHttpCompatTests
         Exception? expiry = null;
         try
         {
-            _ = await client.ListToolsAsync(cancellationToken: CancellationToken.None)
-                .AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            _ = await client.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken)
+                .AsTask().WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         }
         catch (TimeoutException)
         {
@@ -170,13 +170,13 @@ public class McpPostOnlyHttpCompatTests
         Assert.Contains("SESSION-EXPIRED", stub.Methods.ToArray());
 
         // 第三段：丢旧连接重连应立刻成功（discover 400 → 回退 initialize → 新 session）
-        await using McpClient reconnected = await McpTransportFactory.CreateClientAsync(config, CancellationToken.None)
-            .WaitAsync(TimeSpan.FromSeconds(30));
-        var tools2 = await reconnected.ListToolsAsync(cancellationToken: CancellationToken.None)
-            .AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        await using McpClient reconnected = await McpTransportFactory.CreateClientAsync(config, TestContext.Current.CancellationToken)
+            .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        var tools2 = await reconnected.ListToolsAsync(cancellationToken: TestContext.Current.CancellationToken)
+            .AsTask().WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Assert.Equal(2, tools2.Count);
 
-        await client.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+        await client.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
     }
 
     /// <summary>
