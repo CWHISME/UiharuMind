@@ -127,6 +127,12 @@ public abstract partial class ConversationItemBase : ObservableObject
     public string? CharacterId { get; init; }
 
     /// <summary>
+    /// 卡片高度是否已经定型。未定型的卡（流式文本/思考、运行中或结果未回的工具卡、待决审批等）
+    /// 不卸载成占位：占位钉的是量到那一刻的高度，后面内容一变就对不上。
+    /// </summary>
+    public virtual bool IsHeightStable => true;
+
+    /// <summary>
     /// 本条目对应的历史消息。编辑/删除/重试/分叉都需要据此定位到历史里的那一条；
     /// 为空表示该条目不对应单条消息（如流式进行中的占位、框架注入的内容），此时不提供这些操作。
     /// </summary>

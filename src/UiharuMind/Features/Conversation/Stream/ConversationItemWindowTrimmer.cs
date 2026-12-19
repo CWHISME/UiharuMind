@@ -32,11 +32,11 @@ namespace UiharuMind.Features.Conversation.Stream;
 /// </summary>
 public sealed class ConversationItemWindowTrimmer
 {
-    /// <summary>运行期条目上限：普通对话档。探针曲线：≈4–5ms/条、≈0.5MB/条，40 条≈260ms/62MB</summary>
-    public const int ChatMaxItems = 40;
+    /// <summary>运行期条目上限：普通对话档。探针曲线：≈4–5ms/条、≈0.5MB/条，30 条≈200ms/45MB</summary>
+    public const int ChatMaxItems = 30;
 
-    /// <summary>运行期条目上限：智能体档。一轮几十次工具调用就几百个条目，40 会在正常长轮次上整轮不裁；160 条≈414ms/104MB</summary>
-    public const int AgentMaxItems = 160;
+    /// <summary>运行期条目上限：智能体档。一轮几十次工具调用就几百个条目，上限太低会在正常长轮次上整轮不裁；120 条≈310ms/78MB</summary>
+    public const int AgentMaxItems = 120;
 
     /// <summary>
     /// 切走之后的条目上限：切回缓存实例不走回放，留多少直接等于重新实体化的卡顿（布局占大头），
@@ -47,7 +47,7 @@ public sealed class ConversationItemWindowTrimmer
 
     /// <summary>
     /// 用户锚点保下来的条目超过上限这么多倍时，改按消息起点切（硬顶）。
-    /// 2 倍在 agent 档允许 320 条，收紧到 1.5 后是 240 / 60，峰值更低，正常长度一轮仍有余量。
+    /// 取 1.5 后 agent / chat 档的硬顶分别是 180 / 45 条：峰值更低，正常长度一轮仍有余量。
     /// </summary>
     private const double MidTurnAnchorFactor = 1.5;
 

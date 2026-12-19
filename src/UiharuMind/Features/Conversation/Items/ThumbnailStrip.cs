@@ -75,6 +75,9 @@ public sealed class ThumbnailStrip
     /// <summary>已挂上的缩略图，按来源顺序</summary>
     public ObservableCollection<ImageThumbnail> Items { get; } = [];
 
+    /// <summary>解码是否还在路上（宿主据此判断卡片高度有没有定型）</summary>
+    public bool IsLoading => _loading;
+
     /// <summary>
     /// 后台解一组缩略图并挂上。已有图或正在解时什么都不做
     /// </summary>

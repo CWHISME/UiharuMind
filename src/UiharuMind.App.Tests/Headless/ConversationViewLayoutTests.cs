@@ -3,6 +3,7 @@ using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -10,6 +11,7 @@ using Microsoft.Extensions.AI;
 using UiharuMind.Features.Conversation;
 using UiharuMind.Features.Conversation.Items;
 using UiharuMind.Features.Conversation.Stream;
+using UiharuMind.Features.Conversation.View;
 using UiharuMind.Shared.Controls;
 using UiharuMind.App.Tests.TestDoubles;
 
@@ -173,6 +175,20 @@ public class ConversationViewLayoutTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>等条件成立（泵调度 + 重排，带超时），代替固定 Sleep 等防抖</summary>
+    private static void PumpUntil(Window window, Func<bool> done, int timeoutMs = 2000)
+    {
+        Stopwatch watch = Stopwatch.StartNew();
+        while (!done() && watch.ElapsedMilliseconds < timeoutMs)
+        {
+            Thread.Sleep(20);
+            Dispatcher.UIThread.RunJobs(DispatcherPriority.Background);
+            window.UpdateLayout();
+        }
+
+        Settle(window);
+    }
+
     /// <summary>取会话流那个列表控件（视图里还有别的 ItemsControl，按名字认）</summary>
     private static ItemsControl MessageList(Visual root) =>
         root.GetVisualDescendants().OfType<ItemsControl>().First(x => x.Name == "MessageList");
@@ -281,6 +297,148 @@ public class ConversationViewLayoutTests(ITestOutputHelper output)
 
         // 容器一个不少:这是「不做面板虚拟化」的那一半,Extent 是真实测量值全靠它
         Assert.Equal(vm.Items.Count, MessageList(view).GetRealizedContainers().Count());
+        window.Close();
+    });
+
+    /// <summary>
+    /// 用户上滚读旧消息时追加的新条目：不能等滚动或 Background 清扫，追加那一拍就得收成占位。
+    /// 原先 OnItemsChanged 只 RealizeVisible、ScheduleCardSweep 又排在 Background，流式期间被饿着，
+    /// 新卡整棵视觉树就常驻（见 ADR 0116）
+    /// </summary>
+    [Fact]
+    public void AppendingWhileScrolledUp_UnloadsNewOffscreenCards() => HeadlessUi.Run(() =>
+    {
+        ConversationViewModel vm = new(new RecordingMessageService()) { IsPlaintext = false };
+        foreach (ConversationItemBase item in MarkdownItems(30)) vm.Items.Add(item);
+
+        (Window window, ConversationView view) = ShowView(vm);
+        ScrollViewer viewer = Viewer(view);
+        Settle(window); // 先贴底，让初始的自动跟底跑完
+        viewer.Offset = new Vector(0, 0); // 用户上滚到顶部读旧消息
+        Settle(window);
+
+        // 上滚状态下追加：新卡落在视口外，追加这一拍就该被收成占位
+        foreach (ConversationItemBase item in MarkdownItems(10)) vm.Items.Add(item);
+        // 高度还没定型的条目先不卸：流式文本、流式思考、运行中的工具卡（已有来源消息）
+        vm.Items.Add(new TextConversationItem(false) { Message = "**还在流**", IsDone = false });
+        vm.Items.Add(new ThinkingItem { Message = "还在想", IsExpanded = true, IsDone = false });
+        ToolCallItem running = new()
+        {
+            CallId = "running",
+            ToolName = "Read",
+            ArgumentSummary = "src/file.cs",
+            IsRunning = true,
+        };
+        running.SourceMessage = new ChatMessage(ChatRole.Assistant, "running");
+        vm.Items.Add(running);
+        Settle(window);
+
+        List<ContentPresenter> containers =
+            MessageList(view).GetRealizedContainers().OfType<ContentPresenter>().ToList();
+        int unloadedNew = containers.Skip(containers.Count - 13).Take(10).Count(x => x.Content == null);
+        int realized = containers.Count(x => x.Content != null);
+
+        output.WriteLine($"上滚追加 10 条后：容器 {containers.Count} 个，占位 {containers.Count - realized} 个，仍在树上 {realized} 个");
+
+        Assert.Equal(vm.Items.Count, containers.Count);
+        Assert.Equal(10, unloadedNew);
+        Assert.NotNull(containers[^3].Content); // 正在流式的文本留在树上
+        Assert.NotNull(containers[^2].Content); // 正在流式的思考留在树上
+        Assert.NotNull(containers[^1].Content); // 运行中的工具卡高度未定型，也留在树上
+        Assert.True(realized < vm.Items.Count, $"追加的新卡仍留在视觉树上：{realized}/{vm.Items.Count}");
+
+        // 占位高度必须是 markdown 真实高度：滚回底部装回之后滚动区不该跳变
+        double extentWhileUp = viewer.Extent.Height;
+        viewer.Offset = new Vector(0, Math.Max(0, viewer.Extent.Height - viewer.Viewport.Height));
+        Settle(window);
+        double extentBack = viewer.Extent.Height;
+        output.WriteLine($"滚回底部：滚动区 {extentWhileUp:F0} → {extentBack:F0}px");
+        Assert.InRange(extentBack, extentWhileUp * 0.98, extentWhileUp * 1.02);
+        window.Close();
+    });
+
+    /// <summary>
+    /// 纯文本档切换会改变所有卡片高度：占位也要跟着重量，否则切回 markdown 时滚动区停在纯文本高度
+    /// </summary>
+    [Fact]
+    public void TogglingPlaintext_RemeasuresUnloadedPlaceholders() => HeadlessUi.Run(() =>
+    {
+        ConversationViewModel vm = new(new RecordingMessageService()) { IsPlaintext = false };
+        foreach (ConversationItemBase item in MarkdownItems(40)) vm.Items.Add(item);
+
+        (Window window, ConversationView view) = ShowView(vm);
+        ScrollViewer viewer = Viewer(view);
+        foreach (SimpleMarkdownViewer bubble in Bubbles(view)) bubble.RealizeNow();
+        window.UpdateLayout();
+        Settle(window);
+        double markdownExtent = viewer.Extent.Height;
+        Assert.True(MessageList(view).GetRealizedContainers().OfType<ContentPresenter>()
+            .Any(x => x.Content == null), "没有占位卡，测不到重量");
+
+        ConversationStreamView streamView = view.GetVisualDescendants().OfType<ConversationStreamView>().First();
+        int remeasured = streamView.PlaceholderRemeasureVersion;
+        vm.IsPlaintext = true;
+        PumpUntil(window, () => streamView.PlaceholderRemeasureVersion > remeasured);
+        double plaintextExtent = viewer.Extent.Height;
+        output.WriteLine($"markdown {markdownExtent:F0} → 纯文本 {plaintextExtent:F0}px");
+        Assert.True(Math.Abs(plaintextExtent - markdownExtent) > 50,
+            $"占位高度没有随纯文本档重量：滚动区 {markdownExtent:F0} → {plaintextExtent:F0}px");
+
+        remeasured = streamView.PlaceholderRemeasureVersion;
+        vm.IsPlaintext = false;
+        PumpUntil(window, () => streamView.PlaceholderRemeasureVersion > remeasured);
+        Assert.InRange(viewer.Extent.Height, markdownExtent * 0.98, markdownExtent * 1.02);
+        window.Close();
+    });
+
+    /// <summary>
+    /// 列表宽度变了，占位高度不能停在旧宽度量到的那一个：防抖后重新量一遍，
+    /// 否则变窄之后滚动区高度还是按旧断行算的，滚动条与贴底都跟着偏（见 ADR 0116）
+    /// </summary>
+    [Fact]
+    public void ResizingWindow_RemeasuresUnloadedPlaceholders() => HeadlessUi.Run(() =>
+    {
+        ConversationViewModel vm = new(new RecordingMessageService()) { IsPlaintext = false };
+        foreach (ConversationItemBase item in MarkdownItems(40)) vm.Items.Add(item);
+
+        // 用一层可控宽度的宿主改宽度：无头窗口 Show 之后再改 Window.Width 不会重排内容
+        Border host = new() { Width = WindowWidth, Height = WindowHeight, Child = new ConversationView { DataContext = vm } };
+        Window window = new() { Width = WindowWidth, Height = WindowHeight, Content = host };
+        window.Show();
+        window.UpdateLayout();
+        ScrollViewer viewer = Viewer(host);
+        // 先让所有卡片都转成 markdown，占位钉的才是 markdown 真实高度（与用户翻过一遍后的状态一致）
+        foreach (SimpleMarkdownViewer bubble in Bubbles(host)) bubble.RealizeNow();
+        window.UpdateLayout();
+        Settle(window); // 贴底并清扫，视口外的卡都成了占位
+
+        double extentBefore = viewer.Extent.Height;
+        int placeholdersBefore = MessageList(host).GetRealizedContainers().OfType<ContentPresenter>()
+            .Count(x => x.Content == null);
+        Assert.True(placeholdersBefore > 0, "没有占位卡，测不到重量");
+
+        ConversationStreamView streamView = host.GetVisualDescendants().OfType<ConversationStreamView>().First();
+        int remeasured = streamView.PlaceholderRemeasureVersion;
+        host.Width = 320; // 变窄：文本重排后每张卡都更高
+        window.UpdateLayout();
+        PumpUntil(window, () => streamView.PlaceholderRemeasureVersion > remeasured); // 等防抖到点并完成重量
+
+        double extentAfter = viewer.Extent.Height;
+        int placeholdersAfter = MessageList(host).GetRealizedContainers().OfType<ContentPresenter>()
+            .Count(x => x.Content == null);
+
+        output.WriteLine($"宽度 900→320：占位 {placeholdersBefore}→{placeholdersAfter}，滚动区 {extentBefore:F0}→{extentAfter:F0}px");
+
+        Assert.True(extentAfter > extentBefore * 1.1,
+            $"占位高度没有随宽度重量：滚动区 {extentBefore:F0} → {extentAfter:F0}px");
+        Assert.True(placeholdersAfter > 0, "重量之后占位卡没有收回去");
+
+        // 重量量到的必须是 markdown 真实高度：滚到顶让占位卡逐张装回，滚动区不该再明显跳变
+        viewer.Offset = new Vector(0, 0);
+        Settle(window);
+        double extentReloaded = viewer.Extent.Height;
+        output.WriteLine($"滚到顶装回之后滚动区 {extentReloaded:F0}px");
+        Assert.InRange(extentReloaded, extentAfter * 0.98, extentAfter * 1.02);
         window.Close();
     });
 

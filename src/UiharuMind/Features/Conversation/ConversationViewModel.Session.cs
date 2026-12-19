@@ -397,7 +397,7 @@ public partial class ConversationViewModel
     /// 切回缓存实例时的收口：条目超过首屏量级就按<b>冷装载那条路</b>重放末尾首屏。
     ///
     /// <para>
-    /// 缓存实例的条目是运行期攒下来的（agent 档上限 160），直接贴底等于让这一次布局给每一条
+    /// 缓存实例的条目是运行期攒下来的（agent 档上限 120），直接贴底等于让这一次布局给每一条
     /// 建容器、挂逻辑树、套样式——实测 UI 线程栈全停在
     /// <c>AnchorToBottom → ContentPresenter.ApplyTemplate → OnAttachedToLogicalTreeCore</c>，
     /// 这就是「运行过的会话切回来卡、没跑过的很快」的全部成本。重放这一下不贵：与冷装载同一条路，

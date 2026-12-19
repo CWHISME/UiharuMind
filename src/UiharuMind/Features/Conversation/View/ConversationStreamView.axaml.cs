@@ -15,7 +15,9 @@ using System;
 using System.Collections.Specialized;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using System.Threading.Tasks;
 using UiharuMind.Core.AI.Chat.Search;
+using UiharuMind.Core.Core.SimpleLog;
 using UiharuMind.Features.Conversation;
 using UiharuMind.Shared.Controls;
 using UiharuMind.Shared.Diagnostics;
@@ -41,6 +43,9 @@ public partial class ConversationStreamView : UserControl
     /// <summary>离顶多少像素以内算"滚到顶了"。留一点余量,让续窗在用户撞到顶之前就开始</summary>
     private const double EarlierLoadThreshold = 32.0;
 
+    /// <summary>列表宽度变化后等这么久再重量占位高度,合并连续拖动窗口产生的多次变化</summary>
+    private static readonly TimeSpan PlaceholderRemeasureDelay = TimeSpan.FromMilliseconds(150);
+
     private readonly ScrollViewerAutoScrollHolder _autoScrollHolder;
     private readonly ConversationCardViewport _cardViewport;
     private readonly ConversationSearchJump _searchJump;
@@ -50,6 +55,11 @@ public partial class ConversationStreamView : UserControl
     private ConversationViewModel? _scheduledRealize; //已为哪个实例排了一次“刚画了新条目”的转档
     private ConversationViewModel? _viewModel;
     private bool _isLoadingEarlier; //正在续一窗更早的消息(防抖)
+    private int _placeholderRemeasureGeneration; //宽度变化防抖:只有最后一次变化才重量占位高度
+    private double _lastListWidth; //上一次见到的列表宽度(0 表示还没量到)
+
+    /// <summary>完成一次占位重量的累计次数（测试等重量真正发生用）</summary>
+    internal int PlaceholderRemeasureVersion => _cardViewport.RemeasureVersion;
 
     public ConversationStreamView()
     {
@@ -62,6 +72,7 @@ public partial class ConversationStreamView : UserControl
         _latest = new ConversationLatestNavigator(Viewer, JumpToLatestButton, _autoScrollHolder, ScrollToBottom,
             ScheduleCardSweep);
         Viewer.ScrollChanged += OnViewerScrollChanged;
+        MessageList.SizeChanged += OnMessageListSizeChanged;
         _thumbDrag = new ViewerThumbDrag(Viewer, PageEarlierWhileDragging, TryScheduleLoadEarlier);
         // 探针关着时连事件都不挂:布局回调是每次布局都会跑的路径,不该为一个默认关闭的诊断付钱
         if (StreamPerfProbe.IsEnabled) Viewer.LayoutUpdated += OnViewerLayoutUpdated;
@@ -77,6 +88,8 @@ public partial class ConversationStreamView : UserControl
     /// </summary>
     private void OnDataContextChanged(object? sender, EventArgs e)
     {
+        _placeholderRemeasureGeneration++; //作废旧会话排着的占位重量
+        _cardViewport.CancelRemeasure();
         if (_viewModel != null)
         {
             _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
@@ -129,6 +142,13 @@ public partial class ConversationStreamView : UserControl
         SettleNow(vm);
     }
 
+    protected override void OnUnloaded(RoutedEventArgs e)
+    {
+        base.OnUnloaded(e);
+        _placeholderRemeasureGeneration++; //控件摘下来之后不再重量占位
+        _cardViewport.CancelRemeasure();
+    }
+
     private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         // 会话构建完成后恢复跟底。不能在集合 Reset 时恢复——
@@ -141,6 +161,8 @@ public partial class ConversationStreamView : UserControl
         }
 
         if (e.PropertyName == nameof(ConversationViewModel.HasLaterMessages)) _latest.OnDetachedChanged();
+        // 纯文本档切换会改变所有卡片的高度，占位也要跟着重量
+        if (e.PropertyName == nameof(ConversationViewModel.IsPlaintext)) SchedulePlaceholderRemeasure();
     }
 
     /// <summary>
@@ -178,8 +200,59 @@ public partial class ConversationStreamView : UserControl
                 Viewer.UpdateLayout(); //贴底后视口换了内容,让新的几何落地
             }
 
-            _cardViewport.RealizeVisible();
+            // Sweep 而不是 RealizeVisible：上滚读旧消息时新条目追加在视口外，非虚拟化列表照样把整张卡
+            // 建出来，只转档没人收；而 Background 上的 ScheduleCardSweep 流式期间会被饿着。
+            // 同一拍里顺带把滚远的旧卡也收掉，Extent 语义一行不动（见 ADR 0116）
+            _cardViewport.Sweep();
         }, DispatcherPriority.Normal);
+    }
+
+    /// <summary>
+    /// 列表宽度变了：卸载卡片的占位高度是旧宽度下量的，文本重排后会偏。防抖后统一重量一次
+    /// （<see cref="ConversationCardViewport.RemeasurePlaceholders"/>）。只认宽度：内容增长引起的
+    /// SizeChanged 不触发重量
+    /// </summary>
+    private void OnMessageListSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        double width = e.NewSize.Width;
+        if (width <= 0) return;
+        if (_lastListWidth <= 0)
+        {
+            _lastListWidth = width;
+            return;
+        }
+
+        if (Math.Abs(width - _lastListWidth) < 0.5) return;
+        _lastListWidth = width;
+        SchedulePlaceholderRemeasure();
+    }
+
+    /// <summary>防抖后重量占位高度：宽度变化、纯文本档切换等会改所有卡片高度的操作都走这里</summary>
+    private void SchedulePlaceholderRemeasure()
+    {
+        if (!_cardViewport.HasPlaceholders) return; //没有占位卡就不用排延迟任务
+        int generation = ++_placeholderRemeasureGeneration;
+        _ = RemeasureAfterDelayAsync(generation);
+    }
+
+    private async Task RemeasureAfterDelayAsync(int generation)
+    {
+        await Task.Delay(PlaceholderRemeasureDelay);
+        if (generation != _placeholderRemeasureGeneration) return;
+        // 续体不保证在界面线程上（无头会话就没有装同步上下文），显式排回界面线程。
+        // 用 Loaded 而不是 Background：后者在流式期间会被高优先级任务饿着
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (generation != _placeholderRemeasureGeneration || VisualRoot == null) return;
+            try
+            {
+                _cardViewport.RemeasurePlaceholders();
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"Placeholder remeasure failed: {e.Message}");
+            }
+        }, DispatcherPriority.Loaded);
     }
 
     private void OnJumpToLatestClick(object? sender, RoutedEventArgs e) => _latest.JumpToLatest();

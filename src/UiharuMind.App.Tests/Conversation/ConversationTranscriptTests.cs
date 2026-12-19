@@ -125,7 +125,7 @@ public class ConversationTranscriptTests
     /// <summary>
     /// 边界之后紧接着就会裁窗口（<c>ConversationViewModel.OnMessageBoundaryReached</c> 末尾
     /// 的 <c>TrimToBudget</c>），而裁剪是从头部摘条目、后面全部左移。撤销若按下标记账，
-    /// 记下的位置下一拍就指错地方：长轮次（前台 160 条、后台 10 条上限）几乎每次边界都裁，
+    /// 记下的位置下一拍就指错地方：长轮次（前台 120 条、后台 10 条上限）几乎每次边界都裁，
     /// 那条路上重发等于一条都删不掉，上一发的思考卡留在界面上、新发再画一张。
     /// </summary>
     [Fact]
@@ -580,6 +580,11 @@ public class ConversationTranscriptTests
 
         ThinkingItem thinking = Assert.IsType<ThinkingItem>(Assert.Single(items));
         Assert.True(thinking.IsExpanded);
+        Assert.False(thinking.IsDone); //流式中：高度未定型，不能被当占位卸载
+
+        transcript.CloseSegment();
+
+        Assert.True(thinking.IsDone);
     }
 
     [Fact]
@@ -1486,5 +1491,10 @@ public class ConversationTranscriptTests
         Assert.Equal(placeholderIdentity, card.Identity); //身份不变
         Assert.False(card.IsContentUnavailable); //已转正
         Assert.Equal(0, card.Identity?.ContentOrdinal); // ordinal 没有漂移
+        Assert.False(card.IsDone); //转正之后仍在流，收尾才会定型
+
+        transcript.CloseSegment();
+
+        Assert.True(card.IsDone);
     }
 }

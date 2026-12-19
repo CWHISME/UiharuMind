@@ -49,6 +49,9 @@ public partial class ThinkingItem : ConversationItemBase, IStreamFlushTarget, IL
 
     [ObservableProperty] private bool _isExpanded;
 
+    /// <inheritdoc />
+    public override bool IsHeightStable => IsDone;
+
     /// <summary>标题栏统计,如「2.4s · 1,234 字 · 514 字/秒」;收尾(Flush)前为空</summary>
     [ObservableProperty] private string _statsText = string.Empty;
 

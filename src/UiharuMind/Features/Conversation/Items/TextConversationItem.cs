@@ -59,6 +59,9 @@ public partial class TextConversationItem : ConversationItemBase, IStreamFlushTa
     /// <inheritdoc />
     public override bool IsNarration => _isNarration;
 
+    /// <inheritdoc />
+    public override bool IsHeightStable => IsDone && !_messageImages.IsLoading;
+
     /// <summary>群成员的这条回复已贴进群（时间旁挂「已发到群」）；过程话与私聊回复不挂</summary>
     [ObservableProperty] private bool _isPostedToGroup;
 

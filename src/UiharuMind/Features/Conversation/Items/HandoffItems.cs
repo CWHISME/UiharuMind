@@ -27,6 +27,9 @@ public partial class HandoffWritingItem : ConversationItemBase, IStreamFlushTarg
 
     private int _outputTokens; //已写出的 token 数（估算），驱动方在流式过程中报；0 表示还没报过
 
+    /// <inheritdoc />
+    public override bool IsHeightStable => false;
+
     /// <summary>进行中耗时（如「3s」），随跑表 1 秒一跳；与工具卡同一路呈现（向下取整到整秒，避免节拍晚到带来的 1.1s、2.2s）</summary>
     [ObservableProperty] private string _timeText = string.Empty;
 

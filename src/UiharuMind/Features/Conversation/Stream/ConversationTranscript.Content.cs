@@ -243,7 +243,7 @@ public sealed partial class ConversationTranscript
         // 身份对不上就画出两张。就地转正保住身份、位置与跑表，正文随后追加到同一张卡。
         if (_streamingThinking == null)
         {
-            _streamingThinking = new ThinkingItem { IsExpanded = true };
+            _streamingThinking = new ThinkingItem { IsExpanded = true, IsDone = false };
             AssignIdentity(_streamingThinking, EConversationItemKind.Thinking);
             AddItem(_streamingThinking);
         }
@@ -286,8 +286,8 @@ public sealed partial class ConversationTranscript
         if (_streamingThinking is not { } thinking) return;
 
         thinking.Flush();
-        // 没有正文的卡（加密思考）永远不会被 Append，Flush 也就不会替它收尾
-        if (thinking.IsContentUnavailable) thinking.IsDone = true;
+        // 所有思考卡收尾都要置位：有正文的卡靠这一位判高度已定型/停跑表，加密占位卡没有正文也要收
+        thinking.IsDone = true;
         if (AutoCollapseThinking) thinking.IsExpanded = false;
         _streamingThinking = null;
     }

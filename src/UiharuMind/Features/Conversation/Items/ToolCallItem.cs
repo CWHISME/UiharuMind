@@ -35,6 +35,9 @@ public partial class ToolCallItem : ConversationItemBase
     private ToolResultView _resultView = ToolResultTruncation.Empty; //结果纯文本的截断视图
     private ToolResultView _argumentsView = ToolResultTruncation.Empty; //参数原文的截断视图(同一套阈值)
 
+    /// <inheritdoc />
+    public override bool IsHeightStable => !IsRunning && !IsAwaitingReport && !_resultImages.IsLoading;
+
     public string CallId { get; init; } = string.Empty;
     public string ToolName { get; init; } = string.Empty;
 

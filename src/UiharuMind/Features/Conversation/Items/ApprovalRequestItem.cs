@@ -56,6 +56,9 @@ public partial class ApprovalRequestItem : ConversationItemBase
     /// <summary>是否已决出</summary>
     [ObservableProperty] private bool _isResolved;
 
+    /// <inheritdoc />
+    public override bool IsHeightStable => IsResolved;
+
     /// <summary>决出后那一行的文案</summary>
     [ObservableProperty] private string _resolvedText = string.Empty;
 

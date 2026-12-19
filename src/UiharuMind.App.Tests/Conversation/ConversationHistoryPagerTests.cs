@@ -400,7 +400,7 @@ public class ConversationHistoryPagerTests
 
     /// <summary>
     /// 主题四分档：传给 Pager 的 maxItems 要真的进到裁剪里。
-    /// 30 条超过上限 25 时裁，低于 agent 默认 160 时不该裁——两条一起钉住「透传」而非「默认值碰巧对」。
+    /// 30 条超过上限 25 时裁，低于 agent 默认 120 时不该裁——两条一起钉住「透传」而非「默认值碰巧对」。
     /// </summary>
     [Fact]
     public void TrimToBudget_TrimsToTheConfiguredTier_NotTheDefault()
@@ -415,7 +415,7 @@ public class ConversationHistoryPagerTests
         tight.Pager.TrimToBudget();
         Assert.True(tight.Items.Count < 30, $"上限 25 应当裁掉一部分，仍为 {tight.Items.Count}");
 
-        Fixture loose = new(30); //默认 agent 档 160
+        Fixture loose = new(30); //默认 agent 档 120
         for (int i = 0; i < 30; i++)
         {
             TextConversationItem item = new(false) { SenderName = "助手", Message = $"m{i}" };
