@@ -205,66 +205,68 @@
                                            IsVisible="{Binding SubAgents.HasRunning}" />
                             </StackPanel>
                         </TabItem.Header>
-                        <ScrollViewer Margin="0,6,0,0">
-                            <!-- 时间列跨行等宽（SharedSizeGroup）：每行是独立 Grid，Auto 列按本行内容算宽，
-                                 时间文本一长一短（"末轮 08:42" / "05/06 07:08" / "1:02:03"）会把复制按钮
-                                 顶到每行不同的 x 上。组内取最宽的那一格，按钮右边缘就对齐了 -->
-                            <StackPanel Grid.IsSharedSizeScope="True">
-                                <!-- 整理会话不列条目（没名字、量大会刷屏），只在顶部给一个数量提示（ADR 0082） -->
-                                <TextBlock Classes="muted" TextWrapping="Wrap" Margin="0,0,0,6"
-                                           IsVisible="{Binding SubAgents.HasBrains}"
-                                           Text="{Binding SubAgents.BrainCountText}" />
-                                <TextBlock Classes="muted" TextWrapping="Wrap"
-                                           IsVisible="{Binding !SubAgents.Items.Count}"
-                                           Text="{loc:Loc AgentSubAgentEmpty}" />
-                                <ItemsControl ItemsSource="{Binding SubAgents.Items}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="panels:SubSessionDisplayItem">
-                                             <!-- text-row 默认把内容左对齐（与纯文本行左边缘对齐），这一行要撑满：
-                                                  不撑满的话 Grid 只包内容，标题长的行更宽，尾部时间+按钮每行 x 都不一样。
-                                                  参考角色选择器的 picker-row（Stretch），* 列吃掉标题差，尾部自然右对齐 -->
-                                             <Button Classes="text-row" HorizontalAlignment="Stretch"
-                                                     HorizontalContentAlignment="Stretch"
-                                                     Margin="0,3" Command="{Binding Open}"
-                                                     ToolTip.Tip="{Binding Title}">
-                                                <Grid ColumnSpacing="6">
-                                                     <Grid.ColumnDefinitions>
-                                                         <ColumnDefinition Width="Auto" />
-                                                         <ColumnDefinition Width="*" />
-                                                         <ColumnDefinition Width="Auto" SharedSizeGroup="SubAgentRunTime" />
-                                                         <ColumnDefinition Width="Auto" />
-                                                     </Grid.ColumnDefinitions>
-                                                    <Border Grid.Column="0" Classes="status-dot"
-                                                            VerticalAlignment="Center"
-                                                            Tag="{Binding StatusKey}" />
-                                                     <StackPanel Grid.Column="1" Spacing="2"
-                                                                VerticalAlignment="Center">
-                                                        <TextBlock FontSize="12"
-                                                                   TextTrimming="CharacterEllipsis"
-                                                                   Text="{Binding Title}" />
-                                                        <TextBlock Classes="muted" FontSize="10"
-                                                                   IsVisible="{Binding HasAgentName}"
-                                                                   Text="{Binding AgentName}" />
-                                                    </StackPanel>
-                                                    <TextBlock Grid.Column="2" Classes="muted" FontSize="10"
-                                                               VerticalAlignment="Center"
-                                                               Text="{Binding RunTimeText}"
-                                                               ToolTip.Tip="{Binding RunTimeTip}" />
-                                                    <!-- 复制编号:ContinueSubAgent 认的是它,而它原先只出现在
-                                                         工具卡的结果里,跑几十轮就滚没了 -->
-                                                    <ThemedIconButton Grid.Column="3"
-                                                                      Classes="message-action"
-                                                                      IconName="copy"
-                                                                      VerticalAlignment="Center"
-                                                                      ToolTip.Tip="{loc:Loc SubAgentCopyIdTip}"
-                                                                      Command="{Binding CopyId}" />
-                                                </Grid>
-                                            </Button>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </StackPanel>
-                        </ScrollViewer>
+                        <!-- 列表独立滚动、走虚拟化：外层不能再套 ScrollViewer，否则 ListBox 拿不到受限高度；
+                             与产物页签同一套 flat-list（ListBoxItem 只作容器，视觉交给行内 Button） -->
+                        <DockPanel Margin="0,6,0,0" LastChildFill="True">
+                            <!-- 整理会话不列条目（没名字、量大会刷屏），只在顶部给一个数量提示（ADR 0082） -->
+                            <TextBlock DockPanel.Dock="Top" Classes="muted" TextWrapping="Wrap" Margin="0,0,0,6"
+                                       IsVisible="{Binding SubAgents.HasBrains}"
+                                       Text="{Binding SubAgents.BrainCountText}" />
+                            <TextBlock DockPanel.Dock="Top" Classes="muted" TextWrapping="Wrap"
+                                       IsVisible="{Binding !SubAgents.Items.Count}"
+                                       Text="{loc:Loc AgentSubAgentEmpty}" />
+                            <ListBox Classes="flat-list" ItemsSource="{Binding SubAgents.Items}"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     ScrollViewer.BringIntoViewOnFocusChange="False">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate x:DataType="panels:SubSessionDisplayItem">
+                                         <!-- text-row 默认把内容左对齐（与纯文本行左边缘对齐），这一行要撑满：
+                                              不撑满的话 Grid 只包内容，标题长的行更宽，尾部时间+按钮每行 x 都不一样。
+                                              参考角色选择器的 picker-row（Stretch），* 列吃掉标题差，尾部自然右对齐 -->
+                                         <Button Classes="text-row" HorizontalAlignment="Stretch"
+                                                 HorizontalContentAlignment="Stretch"
+                                                 Margin="0,3" Command="{Binding Open}"
+                                                 ToolTip.Tip="{Binding Title}">
+                                            <Grid ColumnSpacing="6">
+                                                 <Grid.ColumnDefinitions>
+                                                     <ColumnDefinition Width="Auto" />
+                                                     <ColumnDefinition Width="*" />
+                                                     <!-- 时间列定宽替代 SharedSizeGroup：后者要全量测量所有行才能对齐，
+                                                          会逼虚拟化失效。定宽后复制按钮右缘天然对齐，代价是时间列留白 -->
+                                                     <ColumnDefinition Width="74" />
+                                                     <ColumnDefinition Width="Auto" />
+                                                 </Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0" Classes="status-dot"
+                                                        VerticalAlignment="Center"
+                                                        Tag="{Binding StatusKey}" />
+                                                 <StackPanel Grid.Column="1" Spacing="2"
+                                                            VerticalAlignment="Center">
+                                                    <TextBlock FontSize="12"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               Text="{Binding Title}" />
+                                                    <TextBlock Classes="muted" FontSize="10"
+                                                               IsVisible="{Binding HasAgentName}"
+                                                               Text="{Binding AgentName}" />
+                                                </StackPanel>
+                                                <TextBlock Grid.Column="2" Classes="muted" FontSize="10"
+                                                           VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Text="{Binding RunTimeText}"
+                                                           ToolTip.Tip="{Binding RunTimeTip}" />
+                                                <!-- 复制编号:ContinueSubAgent 认的是它,而它原先只出现在
+                                                     工具卡的结果里,跑几十轮就滚没了 -->
+                                                <ThemedIconButton Grid.Column="3"
+                                                                  Classes="message-action"
+                                                                  IconName="copy"
+                                                                  VerticalAlignment="Center"
+                                                                  ToolTip.Tip="{loc:Loc SubAgentCopyIdTip}"
+                                                                  Command="{Binding CopyId}" />
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </DockPanel>
                     </TabItem>
                     <TabItem FontSize="13">
                         <TabItem.Header>
