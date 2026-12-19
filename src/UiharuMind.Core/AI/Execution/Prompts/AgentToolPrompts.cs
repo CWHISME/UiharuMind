@@ -74,7 +74,7 @@ public static class AgentToolPrompts
         if (tokens.Length > 0)
         {
             // 先介绍完目录再说简写怎么用
-            sb.AppendLine($"以上 {tokens} 是已注入的环境变量，文件工具的路径参数和命令行里直接写简写（如 {draftToken ?? memoryToken ?? worktreesToken}/文件名），" +
+            sb.AppendLine($"以上 {tokens} 是已注入的环境变量，工具(Shell/Read/Write/Edit)路径参数和命令行里直接写简写即可（如 {draftToken ?? memoryToken ?? worktreesToken}/文件名），" +
                           "除脚本内容外，不必展开成完整路径。脚本内容里要用这个目录就读环境变量（os.environ 里与简写对应的同名变量）");
         }
 
