@@ -64,6 +64,8 @@ public partial class SimpleMarkdownViewer : UserControl
 
     private bool _isPlaintextCache = true;
     private bool _isRealized; //渲染器是否已接上内容
+    private bool _builderAttached; //渲染器的增量解析器是否已接上 _markdownBuilder
+    private MarkdownDocumentUpdate? _seededUpdate; //预解析出的种子更新，接解析器时喂回 producer 免得二次解析
     private bool _seedFailed; //预解析失败：渲染器注定空白，继续显示纯文本而不是空白
     private bool _isQueued; //已在 PendingRealize 里排队
     private bool _viewportSeen; //收到过视口通知(没有的话由兜底直接放行)
@@ -76,6 +78,12 @@ public partial class SimpleMarkdownViewer : UserControl
 
     /// <summary>渲染器是否已接上内容（不再是纯文本占位）</summary>
     internal bool IsMarkdownRealized => _isRealized;
+
+    /// <summary>
+    /// 渲染器启用时是否立刻接上增量解析器。静态正文（分段预览的各段）设为 false：
+    /// 预解析已经把文档交给渲染器，再接解析器会让它整段重新解析并发布一次全量更新
+    /// </summary>
+    internal bool AttachBuilderOnRealize { get; set; } = true;
 
     /// <summary>内部的 markdown 渲染器</summary>
     internal MarkdownRenderer Renderer => MarkdownTextRender;
@@ -172,9 +180,26 @@ public partial class SimpleMarkdownViewer : UserControl
         if (_isRealized || _isPlaintextCache) return false;
         _isRealized = true;
         SeedDocumentUpdate();
-        MarkdownTextRender.MarkdownBuilder = _markdownBuilder;
+        if (AttachBuilderOnRealize && _seededUpdate != null) AttachBuilder(useSeed: true);
         ApplyDisplayMode();
         return true;
+    }
+
+    private void AttachBuilder(bool useSeed)
+    {
+        if (_builderAttached) return;
+        _builderAttached = true;
+        if (useSeed && _seededUpdate is { } seed && seed.Version == _markdownBuilder.Version)
+        {
+            MarkdownUpdateProducer producer = new();
+            if (MarkdownUpdateProducerSeedShim.TrySeed(producer, _markdownBuilder, seed))
+            {
+                MarkdownTextRender.UpdateProducer = producer;
+                return;
+            }
+        }
+
+        MarkdownTextRender.MarkdownBuilder = _markdownBuilder;
     }
 
     /// <summary>
@@ -198,19 +223,23 @@ public partial class SimpleMarkdownViewer : UserControl
     /// </summary>
     private void SeedDocumentUpdate()
     {
+        _seededUpdate = null;
         try
         {
             ObservableStringBuilderSnapshot snapshot = _markdownBuilder.CaptureSnapshot();
             if (string.IsNullOrEmpty(snapshot.Text)) return;
 
             MarkdownDocument document = Markdown.Parse(snapshot.Text, MarkdownUpdateProducer.DefaultPipeline);
-            MarkdownTextRender.DocumentUpdate = new MarkdownDocumentUpdate.Full(document, snapshot.Version);
+            MarkdownDocumentUpdate update = new MarkdownDocumentUpdate.Full(document, snapshot.Version);
+            _seededUpdate = update;
+            MarkdownTextRender.DocumentUpdate = update;
         }
         catch (Exception e)
         {
             // 预解析只为让第一帧高度就对,失败了让 builder 那条路照常兜住。
             // 但渲染器那条路对同一份坏输入一样会失败（库里吞掉、不发布），所以这里再立一个
             // 降级 flag：继续显示纯文本原文，而不是藏起原文又给出空白渲染器
+            _seededUpdate = null;
             _seedFailed = true;
             Log.Warning($"Markdown pre-parse failed: {e.Message}");
         }
@@ -427,13 +456,17 @@ public partial class SimpleMarkdownViewer : UserControl
 
         // 全量换了内容：之前的种子结论作废，按未知重判（与 Realize 之前的状态一致）。
         // 新内容若同样解析不动，渲染器依旧空白——与修前行为相同，没有更差
+        _seededUpdate = null;
         _seedFailed = false;
+        if (_isRealized) AttachBuilder(useSeed: false);
         ApplyDisplayMode();
     }
 
     public void AppendText(string text)
     {
         if (string.IsNullOrEmpty(text)) return;
+        // 已渲染的静态段第一次收到追加才接增量解析器（聊天场景在 Realize 时已经接上了）
+        if (_isRealized) AttachBuilder(useSeed: true);
         // 增量追加平时不转义（零成本 raw 拼）。delta 里出现 ]: 才可能是链接定义行，
         // 那种罕见情况走全量转义：正确性由 Escape 的全文上下文保证
         if (text.Contains("]:", StringComparison.Ordinal))

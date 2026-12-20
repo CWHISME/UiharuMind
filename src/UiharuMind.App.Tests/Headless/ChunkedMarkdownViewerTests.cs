@@ -306,7 +306,45 @@ public class ChunkedMarkdownViewerTests
     public void SelectionSnapshotShim_LibraryInternalsStillPresent()
     {
         Assert.True(MarkdownSelectionSnapshotShim.IsAvailable);
+        Assert.True(MarkdownSelectionScopeRegistryShim.IsAvailable);
+        Assert.True(MarkdownUpdateProducerSeedShim.IsAvailable);
     }
+
+    /// <summary>
+    /// 静态段延迟接解析器后，追加与全量替换仍要真正更新渲染结果（种子更新要接得上，不能只改了 builder）
+    /// </summary>
+    [Fact]
+    public void StaticChunk_AppendAndForceSetText_AfterRealize_UpdatesRenderedText() => HeadlessUi.Run(() =>
+    {
+        ChunkedMarkdownViewer viewer = new();
+        Window window = new() { Width = 900, Height = 600, Content = new ScrollViewer { Content = viewer } };
+        window.Show();
+        viewer.MarkdownText = "开头一段。\n\n";
+        viewer.IsPlaintext = false;
+        Settle(window);
+
+        SimpleMarkdownViewer chunk = viewer.GetVisualDescendants().OfType<SimpleMarkdownViewer>().First();
+        RealizeNow(chunk);
+
+        chunk.AppendText("追加的一句。");
+        for (int i = 0; i < 50 && !RenderedText(viewer).Contains("追加的一句"); i++)
+        {
+            Thread.Sleep(10);
+            Settle(window);
+        }
+        Assert.Contains("追加的一句", RenderedText(viewer));
+
+        chunk.ForceSetText("替换后的内容。");
+        Settle(window);
+        Assert.Contains("替换后的内容", RenderedText(viewer));
+        Assert.DoesNotContain("开头一段", RenderedText(viewer));
+        window.Close();
+    });
+
+    private static string RenderedText(Visual root) => string.Concat(root.GetVisualDescendants()
+        .OfType<MarkdownTextBlock>()
+        .SelectMany(b => EnumerateRuns(((TextBlock)b).Inlines!))
+        .Select(r => r.Text));
 
     /// <summary>
     /// 代码块的正文要真的渲染出来，而非只剩一个空壳（外框+语言栏+复制按钮都在、内容没了）。

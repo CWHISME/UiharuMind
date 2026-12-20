@@ -35,6 +35,8 @@ public class ChunkedMarkdownViewer : UserControl
     private string? _linkBaseDirectory;
     private bool _isWatchingDrag; //按下到松开期间盯着布局，有新段渲染出来就刷新拖选快照
     private int _realizedCount;
+    private int _chunkVersion; //段集合版本：重建/重切时递增，拖选快照据此判断要不要刷新
+    private int _chunkVersionAtDrag;
 
     public ChunkedMarkdownViewer()
     {
@@ -111,6 +113,7 @@ public class ChunkedMarkdownViewer : UserControl
         {
             MarkdownChunkSlot tail = (MarkdownChunkSlot)_panel.Children[^1];
             tail.Activate();
+            TrimSelectionScopeRegistry();
             tail.Viewer.AppendText(delta);
             return;
         }
@@ -128,20 +131,27 @@ public class ChunkedMarkdownViewer : UserControl
     private void AddChunks(string text)
     {
         _tailText = string.Empty;
+        _chunkVersion++;
         foreach (MarkdownChunk chunk in MarkdownChunker.Split(text, ChunkChars, MaxParagraphChars,
                      MarkdownUpdateProducer.DefaultPipeline))
         {
-            _panel.Children.Add(new MarkdownChunkSlot(chunk, _isPlaintext, _linkBaseDirectory));
+            _panel.Children.Add(new MarkdownChunkSlot(chunk, _isPlaintext, _linkBaseDirectory,
+                TrimSelectionScopeRegistry));
             _tailText = chunk.Text;
         }
 
         _tailSplitChars = Math.Max(ChunkChars * 2, _tailText.Length * 2);
     }
 
+    // 选区作用域跨所有段共享，3.x 的登记表会让每段渲染成本随已渲染段数平方增长；
+    // 文档更新前清一次表，把兜底扫描限制在本次更新的段内
+    private void TrimSelectionScopeRegistry() => MarkdownSelectionScopeRegistryShim.Trim(_panel);
+
     private void OnPointerPressedTunnel(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         _realizedCount = CountRealized();
+        _chunkVersionAtDrag = _chunkVersion;
         if (_isWatchingDrag) return;
         _isWatchingDrag = true;
         LayoutUpdated += OnLayoutUpdatedWhileDragging;
@@ -158,8 +168,9 @@ public class ChunkedMarkdownViewer : UserControl
     private void OnLayoutUpdatedWhileDragging(object? sender, EventArgs e)
     {
         int realized = CountRealized();
-        if (realized == _realizedCount) return;
+        if (realized == _realizedCount && _chunkVersion == _chunkVersionAtDrag) return;
         _realizedCount = realized;
+        _chunkVersionAtDrag = _chunkVersion;
         // 物化一次再传：流式追加同线程改 Children，延迟枚举会在遍历中途撞上“集合已修改”
         MarkdownSelectionSnapshotShim.RefreshActive(_panel, Viewers().Select(v => v.Renderer).ToList());
     }

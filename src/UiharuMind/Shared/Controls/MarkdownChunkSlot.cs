@@ -20,6 +20,7 @@ internal sealed class MarkdownChunkSlot : Decorator
 
     private readonly SimpleMarkdownViewer _viewer;
     private readonly bool _isOversizedBlock; //超长单块硬切出来的段，始终按纯文本显示
+    private readonly Action _beforeRealize; //段渲染前清一次选区作用域的登记表（见垫片）
     private bool _isPlaintext;
     private bool _isActive; //已决定放出（看得见的立即显示，预取的排在后台）
     private bool _isRevealed; //段内容已显示、参与布局
@@ -27,16 +28,19 @@ internal sealed class MarkdownChunkSlot : Decorator
     private Rect _lastViewport; //最近一次视口（自身坐标系）；尺寸变了要拿它重判
     private double _anchorHeight = -1; //放出时顶端已滚出视口：记下估高，布局后按实际高度差补回滚动偏移
 
-    public MarkdownChunkSlot(MarkdownChunk chunk, bool isPlaintext, string? linkBaseDirectory)
+    public MarkdownChunkSlot(MarkdownChunk chunk, bool isPlaintext, string? linkBaseDirectory,
+        Action beforeRealize)
     {
         _isOversizedBlock = chunk.IsOversizedBlock;
         _isPlaintext = isPlaintext;
+        _beforeRealize = beforeRealize;
         _viewer = new SimpleMarkdownViewer
         {
             MarkdownText = chunk.Text,
             IsPlaintext = true, //未放出前渲染器不启动
             LinkBaseDirectory = linkBaseDirectory,
             IsVisible = false,
+            AttachBuilderOnRealize = false, //静态段只种子渲染一次，不接增量解析器再整段重解析一遍
         };
         Child = _viewer;
         EffectiveViewportChanged += OnEffectiveViewportChanged;
@@ -54,8 +58,14 @@ internal sealed class MarkdownChunkSlot : Decorator
             _isPlaintext = value;
             if (!_isRevealed) return;
             _viewer.IsPlaintext = ShowsPlaintext;
-            if (!ShowsPlaintext) _viewer.RealizeNow();
+            if (!ShowsPlaintext) RealizeViewer();
         }
+    }
+
+    private void RealizeViewer()
+    {
+        _beforeRealize();
+        _viewer.RealizeNow();
     }
 
     /// <summary>立刻放出并显示（流式追加的尾段）</summary>
@@ -92,7 +102,7 @@ internal sealed class MarkdownChunkSlot : Decorator
         }
 
         _viewer.IsPlaintext = ShowsPlaintext;
-        if (!ShowsPlaintext) _viewer.RealizeNow();
+        if (!ShowsPlaintext) RealizeViewer();
         _viewer.IsVisible = true;
         InvalidateMeasure();
     }
