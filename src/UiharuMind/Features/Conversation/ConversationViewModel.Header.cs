@@ -32,6 +32,7 @@ using UiharuMind.Core.Core.SimpleLog;
 using UiharuMind.Features.Conversation.Composer;
 using UiharuMind.Features.Conversation.Group;
 using UiharuMind.Features.Conversation.Items;
+using UiharuMind.Features.Conversation.QuickChat;
 using UiharuMind.Features.Conversation.Search;
 using UiharuMind.Features.Conversation.SidePanels;
 using UiharuMind.Features.Conversation.Stream;
@@ -170,7 +171,7 @@ public partial class ConversationViewModel
 
     /// <summary>
     /// 本会话是不是一个子会话（决定要不要显示「交回主代理」）。
-    /// 会话是异步装载的，所以<b>装载完成时必须发一次变更通知</b>，
+    /// 会话身份一确定（装载已有 / 首轮新建）就<b>发一次变更通知</b>，
     /// 否则绑定停在初始的 false 上，那个按钮永远不出现
     /// </summary>
     public bool IsSubSession => CurrentSession?.IsSubSession == true;
@@ -178,7 +179,7 @@ public partial class ConversationViewModel
     /// <summary>
     /// 会话编号的短写（前 8 位）。<c>ContinueSubAgent</c>、日志与 <c>Agent/Workspaces</c> 的
     /// 房间目录后缀认的都是它，出了问题要贴出来的也是它——原先只能去右栏面板或日志里翻。
-    /// 与 <see cref="IsSubSession"/> 一样在会话装载完成时发变更通知。
+    /// 与 <see cref="IsSubSession"/> 一样在会话身份确定时发变更通知。
     /// </summary>
     public string SessionIdShort =>
         CurrentMeta?.SessionId is { Length: > ShortSessionIdLength } id ? id[..ShortSessionIdLength] : SessionIdFull;
@@ -196,6 +197,22 @@ public partial class ConversationViewModel
     {
         if (SessionIdFull.Length == 0) return;
         App.Clipboard.CopyToClipboard(SessionIdFull, true, true);
+    }
+
+    /// <summary>
+    /// 把当前会话弹到独立窗口。原会话留在原处不动：这与打开子会话走同一条路
+    /// （<see cref="QuickChatViewWindow.Show"/> 按会话 id 去重，重复点击只会聚焦已开的那扇窗）。
+    /// </summary>
+    [RelayCommand]
+    private void OpenInWindow()
+    {
+        string? sessionId = CurrentMeta?.SessionId;
+        if (string.IsNullOrEmpty(sessionId)) return;
+
+        ChatSession? session = SessionManager.Instance.Load(sessionId);
+        if (session == null) return;
+
+        QuickChatViewWindow.Show(session);
     }
 
     /// <summary>

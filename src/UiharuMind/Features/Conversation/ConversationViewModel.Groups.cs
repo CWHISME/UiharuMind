@@ -70,7 +70,7 @@ public partial class ConversationViewModel
     /// </summary>
     public bool IsGroupSession => Group != null;
 
-    /// <summary>能不能「从这里建群」：普通的单聊或群壳都行（群聊另开一个参数照抄的群）。与 <see cref="IsSubSession"/> 一样在会话装载完成时发变更通知</summary>
+    /// <summary>能不能「从这里建群」：普通的单聊或群壳都行（群聊另开一个参数照抄的群）。与 <see cref="IsSubSession"/> 一样在会话身份确定时发变更通知</summary>
     public bool CanCreateGroupFromHere =>
         GroupFromChat.CanStartFrom(CurrentMeta) || GroupFromGroup.CanStartFrom(CurrentMeta);
 

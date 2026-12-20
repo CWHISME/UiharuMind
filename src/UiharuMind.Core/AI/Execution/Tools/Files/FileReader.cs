@@ -37,7 +37,7 @@ internal sealed class FileReader
     /// 按字符算实际能放进标称值三四倍的 token。默认 64KB（约 16–20k token，代码约一千八百行）：
     /// 截断时附大纲，按行号再读要的段；要全文走 <see cref="WholeFile"/>。
     /// </summary>
-    internal const int MaxTotalBytes = 64 * 1024;
+    internal const int MaxTotalBytes = 32 * 1024;
 
     /// <summary>limit 传它 = 读全文且不设字节上限（工具侧的 whole=true）</summary>
     internal const int WholeFile = -1;
@@ -46,7 +46,7 @@ internal sealed class FileReader
     /// 显式传了 limit 时的总量上限：模型点名要几行就尽量给满（800 行代码约 30KB），
     /// 只防弱模型随手传 limit=4000 这类一次吃掉几万 token 的读法
     /// </summary>
-    internal const int MaxExplicitBytes = 128 * 1024;
+    internal const int MaxExplicitBytes = 64 * 1024;
 
     /// <summary>单行截断（压缩产物一行可达数百 KB）。仅非全文模式生效；whole=true 连超长行照给</summary>
     internal const int MaxLineChars = 2000;

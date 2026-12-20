@@ -4235,6 +4235,9 @@
     <data name="ConversationSearchOpenTip" xml:space="preserve">
         <value>在会话中搜索（Ctrl/⌘+F）</value>
     </data>
+    <data name="ConversationOpenInWindowTip" xml:space="preserve">
+        <value>把当前会话弹到独立窗口</value>
+    </data>
     <data name="ConversationSearchNoMatch" xml:space="preserve">
         <value>无匹配</value>
     </data>

@@ -79,6 +79,11 @@
                 <ThemedIconButton IconName="search"
                                   Command="{Binding Search.OpenCommand}"
                                   ToolTips="{loc:Loc ConversationSearchOpenTip}" />
+                <!-- 把本会话弹到独立窗口:原会话留在原处,重复点由 Show 去重只聚焦同一扇 -->
+                <ThemedIconButton IconName="square-arrow-out-up-right"
+                                  Command="{Binding OpenInWindowCommand}"
+                                  IsVisible="{Binding SessionIdFull, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                  ToolTips="{loc:Loc ConversationOpenInWindowTip}" />
                 <!-- 子会话专属:把结论交回派它出来的那个会话。会话级动作,
                      与「重新生成」同一形态放在头部——输入区那一行已经满了 -->
                 <ThemedIconButton IconName="import"

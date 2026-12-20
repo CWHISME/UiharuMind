@@ -4240,6 +4240,9 @@ Enable it?</value>
     <data name="ConversationSearchOpenTip" xml:space="preserve">
         <value>Search this conversation (Ctrl/⌘+F)</value>
     </data>
+    <data name="ConversationOpenInWindowTip" xml:space="preserve">
+        <value>Open this conversation in a separate window</value>
+    </data>
     <data name="ConversationSearchNoMatch" xml:space="preserve">
         <value>No matches</value>
     </data>

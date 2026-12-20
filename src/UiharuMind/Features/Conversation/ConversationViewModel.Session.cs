@@ -100,6 +100,7 @@ public partial class ConversationViewModel
         CurrentMeta = created.ToMeta();
         Title = CurrentMeta.Title;
         Artifacts = CreateSessionArtifacts(created);
+        NotifySessionIdentityChanged();
         // 首轮建出来的会话不经过装载路径，而装载是订阅唯一的入口：不在这里挂，
         // 这个视图从此收不到历史的任何变动（子代理交回的报告落在它历史里也算）。
         // 挂在这里而不是在调用方：本方法就是「空态→会话」那一步，往后再多一条创建路径也追得到
@@ -107,6 +108,21 @@ public partial class ConversationViewModel
         // 走到这里就只可能是"空态→会话"这一步（调用方只有 EnsureSessionAsync 的空态分支），
         // 首轮那些字已经随这一轮建了会话，页面壳那档草稿可以清了
         EmptyDraftConsumed?.Invoke(NewSessionIsAgentForm);
+    }
+
+    /// <summary>
+    /// 会话身份相关派生值的统一刷新。<c>CurrentMeta</c> 只有两处会改——装载已有会话与
+    /// 首轮建出新会话——两条路都必须走这里：少了创建这一条，头部按「有没有会话」显示的
+    /// 按钮（会话编号、从这里建群、弹到独立窗口）就会停在空态的值上，直到切走再切回才出现。
+    /// </summary>
+    private void NotifySessionIdentityChanged()
+    {
+        OnPropertyChanged(nameof(IsSubSession));
+        OnPropertyChanged(nameof(CanCreateGroupFromHere));
+        OnPropertyChanged(nameof(CreateGroupFromHereToolTip));
+        OnPropertyChanged(nameof(IsSenderSwitchVisible));
+        OnPropertyChanged(nameof(SessionIdShort));
+        OnPropertyChanged(nameof(SessionIdFull));
     }
 
     /// <summary>
@@ -311,14 +327,10 @@ public partial class ConversationViewModel
 
             MemoryPanel?.Detach();
             MemoryPanel = new ConversationMemoryViewData(body);
-            OnPropertyChanged(nameof(IsSubSession)); //会话换了,「交回主代理」的可见性跟着换
-            OnPropertyChanged(nameof(CanCreateGroupFromHere));
-            OnPropertyChanged(nameof(CreateGroupFromHereToolTip));
-            OnPropertyChanged(nameof(IsSenderSwitchVisible));
             // 成员这一份挂执行者的待发插话,留到挂接之后建:提前取 Runner 会把执行者的惰性创建挤进切会话的同步窗口
             GroupMember = body.IsGroupMember ? new GroupMemberSessionViewData(body, ApplyGroupPermission) : null;
-            OnPropertyChanged(nameof(SessionIdShort)); //编号同理:装载之前 CurrentMeta 还是空的
-            OnPropertyChanged(nameof(SessionIdFull));
+            // 装载之前 CurrentMeta 还是空的,头部那些按会话有无显示的按钮得在这里统一刷一次
+            NotifySessionIdentityChanged();
             // 运行态同理,而且更要紧:装载之前 CurrentMeta 还是空的,绑定算出来的是"没在跑"。
             // 而外驱那一轮多半在窗口打开<b>之前</b>就开跑了,登记处的变更信号早发完了——
             // 不在这里补一次,子会话窗口会一直是闲着的样子:没有转圈、没有停止按钮,
