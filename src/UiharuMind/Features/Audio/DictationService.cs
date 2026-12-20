@@ -100,6 +100,7 @@ public sealed class DictationService : IDictationService
     private readonly IMessageService _messages;
     private readonly Action<Action> _post;
     private readonly Func<IAudioProvider, string?, IAudioProvider?>? _fallback;
+    private readonly Func<bool>? _blocked; //实时语音占用时拒绝听写
     private int _isLevelPending; //音量回调在音频线程上很密，合并成一次界面刷新
 
     /// <param name="recorder">录音</param>
@@ -107,14 +108,17 @@ public sealed class DictationService : IDictationService
     /// <param name="messages">失败提示</param>
     /// <param name="post">切回界面线程</param>
     /// <param name="fallback">在线服务识别失败时换哪个（失败的、文字语种 → 备用，没有为 null）；null 不换</param>
+    /// <param name="blocked">实时语音占用时拒绝听写；null 不限制</param>
     public DictationService(IAudioRecorder recorder, Func<IAudioProvider> asr, IMessageService messages,
-        Action<Action> post, Func<IAudioProvider, string?, IAudioProvider?>? fallback = null)
+        Action<Action> post, Func<IAudioProvider, string?, IAudioProvider?>? fallback = null,
+        Func<bool>? blocked = null)
     {
         _recorder = recorder;
         _asr = asr;
         _messages = messages;
         _post = post;
         _fallback = fallback;
+        _blocked = blocked;
         _recorder.LevelChanged += OnLevel;
     }
 
@@ -140,7 +144,7 @@ public sealed class DictationService : IDictationService
 
     public bool Start(IDictationTarget target)
     {
-        if (State != EDictationState.Idle) return false;
+        if (State != EDictationState.Idle || _blocked?.Invoke() == true) return false;
         try
         {
             _recorder.Start();

@@ -1,0 +1,144 @@
+using SoundFlow.Abstracts.Devices;
+using SoundFlow.Components;
+using SoundFlow.Enums;
+using SoundFlow.Providers;
+using SoundFlow.Structs;
+
+namespace UiharuMind.Core.AI.Audio;
+
+/// <summary>
+/// 打开一个常驻播放会话：设备只开一次、启动一次，返回一个可反复入队、可立即清空的 <see cref="IAudioOutput"/>。
+/// 与一次性 <see cref="SoundFlowAudioPlayer"/> 并列，互不干扰。
+/// </summary>
+public sealed class SoundFlowStreamingAudioPlayer : IStreamingAudioPlayer
+{
+    private static readonly AudioFormat DeviceFormat = SoundFlowRuntime.FloatFormat(48000, 2);
+
+    /// <summary>打开设备并启动播放会话</summary>
+    public Task<IAudioOutput> OpenAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        AudioPlaybackDevice device;
+        try
+        {
+            device = SoundFlowRuntime.Engine.InitializePlaybackDevice(null, DeviceFormat);
+        }
+        catch (Exception e) when (e is not AudioDeviceException)
+        {
+            throw new AudioDeviceException($"No playback device: {e.Message}", e);
+        }
+        return Task.FromResult<IAudioOutput>(new SoundFlowAudioOutput(device, DeviceFormat));
+    }
+}
+
+/// <summary>
+/// 常驻输出会话：<see cref="QueueDataProvider"/> 常驻挂到播放器上，入队即播，Clear 立即静音。
+/// </summary>
+internal sealed class SoundFlowAudioOutput : IAudioOutput
+{
+    private static readonly TimeSpan TailDrain = TimeSpan.FromMilliseconds(120);
+    private readonly AudioPlaybackDevice _device;
+    private readonly QueueDataProvider _provider;
+    private readonly SoundPlayer _player;
+    private readonly Lock _gate = new();
+    private bool _disposed;
+
+    /// <summary></summary>
+    public SoundFlowAudioOutput(AudioPlaybackDevice device, AudioFormat format)
+    {
+        _device = device;
+        _provider = new QueueDataProvider(format, format.SampleRate * 30, QueueFullBehavior.Block);
+        _player = new SoundPlayer(SoundFlowRuntime.Engine, format, _provider);
+        _device.MasterMixer.AddComponent(_player);
+        _device.Start();
+        _player.Play();
+    }
+
+    /// <summary>设备是否仍打开</summary>
+    public bool IsOpen
+    {
+        get
+        {
+            lock (_gate) return !_disposed;
+        }
+    }
+
+    /// <summary>已入队未播放的时长（按设备格式估算）</summary>
+    public TimeSpan Backlog
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _disposed ? TimeSpan.Zero :
+                    TimeSpan.FromSeconds(_provider.SamplesAvailable / (double)(_provider.SampleRate * 2));
+            }
+        }
+    }
+
+    /// <summary>已播放的采样帧数（交错采样点）</summary>
+    public long PlayedSamples
+    {
+        get
+        {
+            lock (_gate) return _disposed ? 0 : _provider.Position;
+        }
+    }
+
+    /// <summary>入队一段单声道 float，内部转成设备格式</summary>
+    public void Enqueue(ReadOnlySpan<float> mono, int sampleRateHz)
+    {
+        float[] device = PcmFormatConverter.ToDevice(mono, sampleRateHz);
+        if (device.Length == 0) return;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _provider.AddSamples(device);
+        }
+    }
+
+    /// <summary>等队列清空且设备尾音排完</summary>
+    public async Task WaitDrainedAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            bool drained;
+            lock (_gate)
+            {
+                if (_disposed) return;
+                drained = _provider.SamplesAvailable == 0 && _provider.Position >= _provider.TotalSamplesEnqueued;
+            }
+            if (drained) break;
+            await Task.Delay(20, cancellationToken).ConfigureAwait(false);
+        }
+        await Task.Delay(TailDrain, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>立刻静音并丢弃未播内容；设备保持打开</summary>
+    public void Clear()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _provider.Reset();
+        }
+    }
+
+    /// <summary>释放：停播放器、关设备</summary>
+    public ValueTask DisposeAsync()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return ValueTask.CompletedTask;
+            _disposed = true;
+            _player.Stop();
+            _device.MasterMixer.RemoveComponent(_player);
+            _device.Stop();
+            _player.Dispose();
+            _provider.Dispose();
+            _device.Dispose();
+        }
+        return ValueTask.CompletedTask;
+    }
+}

@@ -6761,4 +6761,121 @@ Enable it?</value>
     <data name="UsageSessionClear" xml:space="preserve">
         <value>Show all sessions</value>
     </data>
+    <data name="RealtimeConfirmText" xml:space="preserve">
+        <value>Long-press starts real-time voice chat. Keep the environment quiet; speak as you normally would and a pause sends your message. Tap the mic or press Esc to end.</value>
+    </data>
+    <data name="RealtimeConfirmTitle" xml:space="preserve">
+        <value>Start real-time voice chat</value>
+    </data>
+    <data name="RealtimeMicTip" xml:space="preserve">
+        <value>Click for voice input, long-press for real-time chat</value>
+    </data>
+    <data name="RealtimeMicActiveTip" xml:space="preserve">
+        <value>Real-time voice is active; click to end</value>
+    </data>
+    <data name="RealtimeStateIdle" xml:space="preserve">
+        <value>Listening</value>
+    </data>
+    <data name="RealtimeStateListening" xml:space="preserve">
+        <value>Listening</value>
+    </data>
+    <data name="RealtimeStateTranscribing" xml:space="preserve">
+        <value>Finishing recognition</value>
+    </data>
+    <data name="RealtimeStateThinking" xml:space="preserve">
+        <value>Thinking</value>
+    </data>
+    <data name="RealtimeStateSpeaking" xml:space="preserve">
+        <value>Speaking</value>
+    </data>
+    <data name="RealtimeStateInterrupted" xml:space="preserve">
+        <value>Interrupted</value>
+    </data>
+    <data name="RealtimeNotHeard" xml:space="preserve">
+        <value>Didn't catch that, please say again</value>
+    </data>
+    <data name="RealtimeStartFailed" xml:space="preserve">
+        <value>Failed to start real-time voice: {0}</value>
+    </data>
+    <data name="RealtimeDictationBusy" xml:space="preserve">
+        <value>Please finish dictation first</value>
+    </data>
+    <data name="RealtimeNeedTwoModels" xml:space="preserve">
+        <value>Real-time voice needs both ASR and TTS models resident; set the engine's max loaded models to at least 2</value>
+    </data>
+    <data name="RealtimeAlreadyActive" xml:space="preserve">
+        <value>Real-time voice is already running</value>
+    </data>
+    <data name="RealtimeSent" xml:space="preserve">
+        <value>Sent: {0}</value>
+    </data>
+    <data name="RealtimeVoiceMicHoldTip" xml:space="preserve">
+        <value>Long-press for real-time voice chat</value>
+    </data>
+    <data name="RealtimeVoiceHeadphonesHint" xml:space="preserve">
+        <value>Voice interruption needs headphones; not available on speakers</value>
+    </data>
+    <data name="RealtimeVoiceUnsupportedGroup" xml:space="preserve">
+        <value>Real-time voice is unavailable in group sessions</value>
+    </data>
+    <data name="RealtimeVoiceUnsupportedSender" xml:space="preserve">
+        <value>Real-time voice is unavailable when sending as a character</value>
+    </data>
+    <data name="RealtimeVoiceBusy" xml:space="preserve">
+        <value>A turn is still running or being compacted</value>
+    </data>
+    <data name="RealtimeVoiceLocalModelsMissing" xml:space="preserve">
+        <value>Local ASR/TTS models are missing; add them in the Voice Models page</value>
+    </data>
+    <data name="RealtimeVoiceApprovalPending" xml:space="preserve">
+        <value>Waiting for you to confirm an action</value>
+    </data>
+    <data name="RealtimeVoiceApprovalPrompt" xml:space="preserve">
+        <value>An action needs your confirmation</value>
+    </data>
+    <data name="RealtimeVoiceCommitNow" xml:space="preserve">
+        <value>Send now</value>
+    </data>
+    <data name="RealtimeVoiceInterrupt" xml:space="preserve">
+        <value>Interrupt</value>
+    </data>
+    <data name="RealtimeVoiceStop" xml:space="preserve">
+        <value>End real-time voice</value>
+    </data>
+    <data name="RealtimeVoiceNoSpeakableReply" xml:space="preserve">
+        <value>No reply to speak</value>
+    </data>
+    <data name="RealtimeVoiceBargeInUnavailable" xml:space="preserve">
+        <value>Voice interruption is off; headphones are required</value>
+    </data>
+    <data name="RealtimeVoiceAsrFailed" xml:space="preserve">
+        <value>Recognition failed: {0}</value>
+    </data>
+    <data name="RealtimeVoiceTtsFailed" xml:space="preserve">
+        <value>Synthesis failed: {0}</value>
+    </data>
+    <data name="RealtimeVoiceVadFallback" xml:space="preserve">
+        <value>Firered VAD unavailable; using simplified voice detection</value>
+    </data>
+    <data name="RealtimeVoiceAsrFallback" xml:space="preserve">
+        <value>Streaming recognition unavailable; switched to full-clip recognition</value>
+    </data>
+    <data name="RealtimeVoiceTtsFallback" xml:space="preserve">
+        <value>Streaming synthesis unavailable; switched to sentence-by-sentence synthesis</value>
+    </data>
+    <data name="RealtimeVoiceVadProcessLost" xml:space="preserve">
+        <value>VAD process lost; restarted or degraded</value>
+    </data>
+    <data name="RealtimeVoiceDeviceLost" xml:space="preserve">
+        <value>Audio device changed or disconnected; please restart</value>
+    </data>
+    <data name="RealtimeVoiceUnavailable" xml:space="preserve">
+        <value>Real-time voice is unavailable</value>
+    </data>
+    <data name="RealtimeVoiceCannotStart" xml:space="preserve">
+        <value>Real-time voice cannot be started right now</value>
+    </data>
+    <data name="RealtimeVoiceOtherInstance" xml:space="preserve">
+        <value>Another instance is using real-time voice</value>
+    </data>
 </root>

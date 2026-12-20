@@ -1,0 +1,175 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
+using UiharuMind.Core.AI.Audio;
+using UiharuMind.Features.Audio;
+using UiharuMind.Features.Conversation.Items;
+
+namespace UiharuMind.Features.Conversation;
+
+/// <summary>
+/// 实时语音与会话视图模型之间的窄口实现：提交走 SendAsMessageAsync、打断走 CancelRunningTurn、
+/// 读回复用 VoiceReplySpeechReader 监听本轮新气泡切句。
+/// </summary>
+public sealed partial class ConversationViewModel
+{
+    private IRealtimeVoiceService? _realtimeVoice;
+    private RealtimeVoiceViewData? _realtime;
+
+    /// <summary>实时语音状态条绑定数据；服务未挂接时为 null（无头测试不显示状态条）</summary>
+    public RealtimeVoiceViewData? Realtime => _realtime;
+
+    /// <summary>注入实时语音服务（默认 null 时功能不可用，无头测试不挂容器）</summary>
+    public void AttachRealtimeVoice(IRealtimeVoiceService service)
+    {
+        _realtimeVoice = service;
+        _realtime?.Dispose();
+        _realtime = new RealtimeVoiceViewData(service, () => VoiceApprovalPending);
+        OnPropertyChanged(nameof(Realtime));
+    }
+
+    /// <summary>实时语音服务是否已挂接且正在运行</summary>
+    public bool IsRealtimeVoiceActive => _realtimeVoice?.IsActive == true;
+
+    /// <summary>能否启动实时语音</summary>
+    public bool CanStartRealtimeVoice(out string? reason)
+    {
+        if (_realtimeVoice != null) return _realtimeVoice.CanStart(out reason);
+        reason = UiharuMind.Shared.Services.Loc.Text(UiharuMind.Generated.LangKey.RealtimeVoiceUnavailable);
+        return false;
+    }
+
+    /// <summary>创建实时会话绑定（每次进入实时新建一个）</summary>
+    public IRealtimeVoiceBinding CreateRealtimeBinding() => new VoiceTurnBinding(this);
+
+    /// <summary>提交一条语音轮（走现有发送路径，乐观气泡/落盘全沿用）</summary>
+    private Task SendVoiceTurnAsync(string text, CancellationToken cancellationToken) =>
+        SendAsMessageAsync(text);
+
+    /// <summary>打断当前 Agent 轮（复用停止按钮的取消核）</summary>
+    private Task InterruptVoiceTurnAsync()
+    {
+        CancelRunningTurn();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>是否有待处理的审批卡</summary>
+    private bool VoiceApprovalPending =>
+        Items.Any(x => x is ApprovalRequestItem && !x.IsDone);
+
+    private sealed class VoiceTurnBinding(ConversationViewModel owner) : IRealtimeVoiceBinding
+    {
+        public event Action? FirstTokenArrived;
+
+        private bool _firstTokenFired;
+        private FirstTokenProbe? _probe;
+
+        /// <summary>首 token 只认第一次；探针与 reader 都走这里，避免重复计时</summary>
+        private void FireFirstToken()
+        {
+            if (_firstTokenFired) return;
+            _firstTokenFired = true;
+            FirstTokenArrived?.Invoke();
+        }
+
+        public bool IsApprovalPending => owner.VoiceApprovalPending;
+
+        public SpeechStyle? ReplyStyle => owner._speechStyles?.For(owner._currentCharacter?.CharacterId);
+
+        // 群壳/群成员/化身、以角色身份发送、正在生成/压缩时都不允许进入实时
+        public bool CanStartVoice(out string? reason)
+        {
+            reason = null;
+            if (owner.IsGroupSession || owner.IsGroupMemberSession)
+                reason = UiharuMind.Shared.Services.Loc.Text(UiharuMind.Generated.LangKey.RealtimeVoiceUnsupportedGroup);
+            else if (owner.SenderMode == SendMode.Assistant)
+                reason = UiharuMind.Shared.Services.Loc.Text(UiharuMind.Generated.LangKey.RealtimeVoiceUnsupportedSender);
+            else if (owner.IsGenerating || owner.IsCompacting)
+                reason = UiharuMind.Shared.Services.Loc.Text(UiharuMind.Generated.LangKey.RealtimeVoiceBusy);
+            return reason == null;
+        }
+
+        public Task SubmitAsync(string text, CancellationToken cancellationToken)
+        {
+            // 首 token 可能在 reader 启动前就到（SubmitAsync 返回后才有 SpeakAsync），
+            // 所以探针在提交这一刻就挂上，覆盖 reader 启动前的窗口
+            _firstTokenFired = false;
+            _probe?.Dispose();
+            _probe = new FirstTokenProbe(owner.Items, FireFirstToken);
+            return owner.SendVoiceTurnAsync(text, cancellationToken);
+        }
+
+        public Task InterruptTurnAsync()
+        {
+            _probe?.Dispose(); // 本轮没等到首 token 就被打断，撤掉探针
+            _probe = null;
+            return owner.InterruptVoiceTurnAsync();
+        }
+
+        public IAsyncEnumerable<string> ReadSpokenChunksAsync(CancellationToken cancellationToken) =>
+            new VoiceReplySpeechReader(owner.Items, () => owner.IsGenerating, FireFirstToken)
+                .ReadAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// 首 token 探针：提交那一刻就挂上，监听本轮新气泡的正文首次出现。
+    /// 不依赖 VoiceReplySpeechReader 的启动时机——后者在 SubmitAsync 返回后才跑，
+    /// 极快生成的首 token 会落在它 TakeBaseline 之前而漏记 ttft。
+    /// </summary>
+    private sealed class FirstTokenProbe : IDisposable
+    {
+        private readonly ObservableCollection<ConversationItemBase> _items;
+        private readonly Action _onFirst;
+        private readonly HashSet<ConversationItemBase> _seen = new();
+        private readonly List<TextConversationItem> _watched = [];
+        private bool _done;
+
+        public FirstTokenProbe(ObservableCollection<ConversationItemBase> items, Action onFirst)
+        {
+            _items = items;
+            _onFirst = onFirst;
+            foreach (ConversationItemBase item in items) _seen.Add(item); // 提交前已有的不算本轮
+            _items.CollectionChanged += OnItemsChanged;
+        }
+
+        private void OnItemsChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        {
+            if (e.NewItems == null) return;
+            foreach (object item in e.NewItems)
+            {
+                if (item is not TextConversationItem text || !_seen.Add(text)) continue;
+                if (text.IsUser || text.IsNarration) continue;
+                _watched.Add(text);
+                text.PropertyChanged += OnItemChanged;
+                if (text.Message.Length > 0) Fire(); // 入队时已带正文
+            }
+        }
+
+        private void OnItemChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(TextConversationItem.Message) && sender is TextConversationItem { Message.Length: > 0 })
+                Fire();
+        }
+
+        private void Fire()
+        {
+            if (_done) return;
+            _done = true;
+            _onFirst();
+            Dispose(); // 触发后不再需要监听
+        }
+
+        public void Dispose()
+        {
+            _items.CollectionChanged -= OnItemsChanged;
+            foreach (TextConversationItem item in _watched) item.PropertyChanged -= OnItemChanged;
+            _watched.Clear();
+        }
+    }
+}

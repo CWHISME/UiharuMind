@@ -126,12 +126,16 @@ public partial class App : Application, ILogger, IDisposable
                 .AddSingleton<SearchService>()
                 .AddSingleton<IAudioPlayer, SoundFlowAudioPlayer>()
                 .AddSingleton<IAudioRecorder, SoundFlowAudioRecorder>()
+                .AddSingleton<IAudioCapture, SoundFlowAudioCapture>()
+                .AddSingleton<IStreamingAudioPlayer, SoundFlowStreamingAudioPlayer>()
+                .AddSingleton<RealtimeVoiceGate>()
                 .AddSingleton(_ => AudioRouter.Shared)
                 .AddSingleton<IReadAloudService>(sp => new ReadAloudService(
                     id => sp.GetRequiredService<AudioRouter>().Resolve(EAudioCapability.Tts, id),
                     sp.GetRequiredService<IAudioPlayer>(), messages,
                     (failed, language) => sp.GetRequiredService<AudioRouter>().Fallback(EAudioCapability.Tts, failed, language),
-                    () => AudioSettingConfig.Current.ReadAloudSpeed))
+                    () => AudioSettingConfig.Current.ReadAloudSpeed,
+                    () => sp.GetRequiredService<RealtimeVoiceGate>().IsActive))
                 .AddSingleton(sp => new CharacterSpeechStyles(id => CharacterManager.Instance.GetCharacterData(id),
                     id => sp.GetRequiredService<AudioRouter>().Services(EAudioCapability.Tts).Any(x => x.Id == id && x.IsConfigured),
                     model => AudioCppEngine.Shared.Models.GetModels().Any(x => x.Id == model)))
@@ -141,7 +145,20 @@ public partial class App : Application, ILogger, IDisposable
                 .AddSingleton<IDictationService>(sp => new DictationService(sp.GetRequiredService<IAudioRecorder>(),
                     () => sp.GetRequiredService<AudioRouter>().Resolve(EAudioCapability.Asr), messages,
                     action => Dispatcher.UIThread.Post(action),
-                    (failed, language) => sp.GetRequiredService<AudioRouter>().Fallback(EAudioCapability.Asr, failed, language)))
+                    (failed, language) => sp.GetRequiredService<AudioRouter>().Fallback(EAudioCapability.Asr, failed, language),
+                    () => sp.GetRequiredService<RealtimeVoiceGate>().IsActive))
+                .AddSingleton<IRealtimeVoiceService>(sp => new RealtimeVoiceService(
+                    sp.GetRequiredService<IAudioCapture>(),
+                    sp.GetRequiredService<IStreamingAudioPlayer>(),
+                    sp.GetRequiredService<AudioRouter>(),
+                    sp.GetRequiredService<IDictationService>(),
+                    sp.GetRequiredService<IReadAloudService>(),
+                    sp.GetRequiredService<RealtimeVoiceGate>(),
+                    action => Dispatcher.UIThread.Post(action),
+                    () => (IVadDetector?)AudioCppVadDetector.TryCreate(AudioCppEngine.Shared) ?? new EnergyVadDetector(),
+                    () => AudioCppProvider.Shared as IStreamingTranscriber,
+                    () => AudioCppProvider.Shared as IStreamingAudioSynthesizer,
+                    RealtimeVoiceSettingConfig.Current))
                 .AddSingleton(_ => new ForegroundAppDictationTarget(() => desktop.Windows.Any(x => x.IsActive),
                     new ForegroundPaster(new AvaloniaPasteboard(DummyWindow.Clipboard!), Clipboard.IgnoreChangesFor,
                         () => InputSimulateManager.Instance.SendPaste()).PasteAsync))

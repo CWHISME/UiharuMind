@@ -405,6 +405,20 @@ public partial class ConversationViewModel
     /// </summary>
     private void OnStopSending()
     {
+        CancelRunningTurn();
+
+        // 群壳的「在跑」是调度器那一圈,停它才停得下当前发言人与后面还没轮到的人
+        Group?.Stop();
+
+        _ = Interjections.CancelAllAsync(); //停止后待发的插话不该还挂在输入区,也从队列撤掉
+    }
+
+    /// <summary>
+    /// 取消当前在跑的轮次：停 driver、停外驱那一轮、收审批卡。停止按钮与实时打断共用；
+    /// 不含群调度停止与插话撤销（那两件只在 OnStopSending 里做）。
+    /// </summary>
+    private void CancelRunningTurn()
+    {
         // 这两个必须在 UI 线程上先读：它们是视图状态，交出去之后就读到别人的了
         bool externallyDriven = IsExternallyDriven;
         string? sessionId = CurrentMeta?.SessionId;
@@ -427,11 +441,6 @@ public partial class ConversationViewModel
             // 又发一次请求。卡在界面集合上，回 UI 线程收
             Dispatcher.UIThread.Post(_transcript.CancelPendingApprovals);
         });
-
-        // 群壳的「在跑」是调度器那一圈,停它才停得下当前发言人与后面还没轮到的人
-        Group?.Stop();
-
-        _ = Interjections.CancelAllAsync(); //停止后待发的插话不该还挂在输入区,也从队列撤掉
     }
 
     partial void OnInputTextChanged(string value)

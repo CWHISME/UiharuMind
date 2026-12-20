@@ -124,6 +124,8 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
 
     private readonly ConversationReadAloud? _readAloud;
 
+    private readonly CharacterSpeechStyles? _speechStyles; //角色朗读声音；实时回复音色也取它
+
     private readonly WorkspaceMcpApprovalFlow _mcpApproval; //选定工作区时为项目级 MCP 要一次确认
 
     private readonly ConversationItemActions _itemActions; //气泡上的编辑/删除/分叉/重试
@@ -178,6 +180,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
         // 探针：page.jump 的 vm/ctor 桶在此拆段（主题六 Stage 1）。Begin/End 探针关着时不落日志
         long ctorBegin = StartupPhaseProbe.Begin();
         _messages = messages;
+        _speechStyles = speechStyles;
         ItemSink = new ConversationItemSink(Items);
         // 群壳里的回复是成员落盘后贴进来的，按落盘念；单聊正看着时边生成边念
         _readAloud = readAloud == null ? null
@@ -295,6 +298,8 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
     /// </summary>
     public void Dispose()
     {
+        // 实时语音退出只停听与念，不取消仍在跑的 Agent 轮（让它正常落盘）
+        if (_realtimeVoice?.IsActive == true) _ = _realtimeVoice.StopAsync();
         _readAloud?.Dispose();
         // 实例被弃用前把草稿落盘(静默,不动列表排序;没改就不写)。此后恢复靠会话头上的 ComposerDraft
         CurrentSession?.SaveDraft();

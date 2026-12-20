@@ -125,6 +125,22 @@ public sealed class AudioCppModelResolver
         GetFamilies().FirstOrDefault(x => x.Family == model.Family);
 
     /// <summary>
+    /// 启动 server 用的模型列表：按家族 spec 的 modes 填 Mode（含 streaming 的写 streaming），
+    /// 让 audio.cpp 开启 live/SSE 端点；M0 实测 streaming 模式仍兼容整段/离线请求。
+    /// </summary>
+    public IReadOnlyList<AudioCppModelEntry> GetModelsForLaunch()
+    {
+        IReadOnlyList<AudioCppFamily> families = GetFamilies();
+        return GetModels().Select(model =>
+        {
+            AudioCppFamily? family = families.FirstOrDefault(x => x.Family == model.Family);
+            string mode = family?.Modes.Contains("streaming", StringComparer.OrdinalIgnoreCase) == true
+                ? "streaming" : "offline";
+            return mode == model.Mode ? model : model with { Mode = mode };
+        }).ToList();
+    }
+
+    /// <summary>
     /// 一个模型包装好了：重扫模型目录；这个任务还没选过模型就选上它
     /// </summary>
     /// <param name="package">装好的包</param>

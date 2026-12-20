@@ -196,6 +196,121 @@ public sealed class OpenAiCompatibleAudioClient : IDisposable
         return new AudioSynthesisResult(output, format, sampleRateHz);
     }
 
+    /// <summary>
+    /// audio.cpp 流式合成：在请求里带 stream_format（sse/audio）与模型专有参数。
+    /// 与旧重载的区别：旧的不带 stream_format，audio.cpp 需要它才走语音增量 SSE。
+    /// </summary>
+    /// <param name="model">模型 id</param>
+    /// <param name="text">要念的文本</param>
+    /// <param name="voice">音色；空用模型默认</param>
+    /// <param name="streamFormat">sse = base64 PCM 事件流；audio = 裸音频流</param>
+    /// <param name="sampleRateHz">输出采样率（audio.cpp 实测 48000）；写入结果供播放侧转换</param>
+    /// <param name="cancellationToken">取消</param>
+    /// <param name="seed">随机种子；null 不传</param>
+    /// <param name="speed">语速；null 或 1 不传</param>
+    /// <param name="instructions">语气描述；空不传</param>
+    /// <param name="options">模型专有参数；如 voxcpm2 的 retry_badcase=false</param>
+    public async Task<AudioSynthesisResult> SynthesizeStreamingAsync(
+        string model, string text, string? voice, EAudioCppStreamFormat streamFormat, int? sampleRateHz,
+        CancellationToken cancellationToken, int? seed = null, float? speed = null, string? instructions = null,
+        IReadOnlyDictionary<string, string>? options = null)
+    {
+        string json = BuildSpeechJson(model, text, voice, EAudioFormat.Pcm16, stream: true,
+            seed, speed, instructions, options, streamFormat);
+        using HttpRequestMessage request = new(HttpMethod.Post, SpeechUrl());
+        request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(
+            streamFormat == EAudioCppStreamFormat.Sse ? "text/event-stream" : "audio/*"));
+        ApplyAuth(request);
+
+        HttpResponseMessage response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        try
+        {
+            await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
+
+        CancellationTokenSource pumpCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        ProducerConsumerStream output = new(() =>
+        {
+            try { pumpCts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        });
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                Stream input = await response.Content.ReadAsStreamAsync(pumpCts.Token).ConfigureAwait(false);
+                if (streamFormat == EAudioCppStreamFormat.Sse)
+                    await PumpSseAsync(input, output, pumpCts.Token).ConfigureAwait(false);
+                else
+                    await PumpRawAsync(input, output, pumpCts.Token).ConfigureAwait(false);
+                output.Complete();
+            }
+            catch (Exception e)
+            {
+                output.Fail(e);
+            }
+            finally
+            {
+                response.Dispose();
+                pumpCts.Dispose();
+            }
+        }, CancellationToken.None);
+
+        return new AudioSynthesisResult(output, EAudioFormat.Pcm16, sampleRateHz);
+    }
+
+    /// <summary>
+    /// 打开一条 live 转录连接：请求体是 chunked 流（调用方随后 PushAsync 写 PCM），响应 SSE 立即开始读。
+    /// 返回后即可边写边读；关请求体用会话的 CompleteAsync。
+    /// </summary>
+    /// <param name="model">模型 id</param>
+    /// <param name="sampleRateHz">上行采样率</param>
+    /// <param name="channels">上行声道数</param>
+    /// <param name="cancellationToken">取消</param>
+    public async Task<IStreamingAsrSession> OpenLiveTranscriptionAsync(
+        string model, int sampleRateHz, int channels, CancellationToken cancellationToken)
+    {
+        string url = $"{NormalizeBase()}/audio/transcriptions/live?model={Uri.EscapeDataString(model)}" +
+                     $"&sample_rate={sampleRateHz}&channels={channels}&sample_format=s16le";
+        using HttpRequestMessage request = new(HttpMethod.Post, new Uri(url));
+        ProducerConsumerStream body = new();
+        request.Content = new PumpHttpContent(body);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+        request.Headers.TransferEncodingChunked = true;
+        ApplyAuth(request);
+
+        HttpResponseMessage response;
+        try
+        {
+            // ResponseHeadersRead：M0 实测响应头在请求体写完前就到，避免死锁
+            response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            body.Dispose();
+            throw;
+        }
+        try
+        {
+            await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            response.Dispose();
+            body.Dispose();
+            throw;
+        }
+        return new AudioCppLiveTranscriptionConnection(response, body, cancellationToken);
+    }
+
     private static async Task PumpRawAsync(Stream input, ProducerConsumerStream output, CancellationToken cancellationToken)
     {
         byte[] buffer = new byte[64 * 1024];
@@ -236,7 +351,7 @@ public sealed class OpenAiCompatibleAudioClient : IDisposable
 
     private string BuildSpeechJson(string model, string text, string? voice, EAudioFormat format, bool stream,
         int? seed = null, float? speed = null, string? instructions = null,
-        IReadOnlyDictionary<string, string>? options = null)
+        IReadOnlyDictionary<string, string>? options = null, EAudioCppStreamFormat? streamFormat = null)
     {
         using MemoryStream buffer = new();
         using (Utf8JsonWriter writer = new(buffer))
@@ -247,6 +362,8 @@ public sealed class OpenAiCompatibleAudioClient : IDisposable
             if (!string.IsNullOrWhiteSpace(voice)) writer.WriteString("voice", voice);
             writer.WriteString("response_format", FormatName(format, stream));
             if (stream) writer.WriteBoolean("stream", true);
+            if (streamFormat is { } sf)
+                writer.WriteString("stream_format", sf == EAudioCppStreamFormat.Sse ? "sse" : "audio");
             if (seed is { } value) writer.WriteNumber("seed", value);
             if (speed is { } rate and not 1f) writer.WriteNumber("speed", Math.Round(rate, 2));
             if (!string.IsNullOrWhiteSpace(instructions)) writer.WriteString("instructions", instructions);
@@ -318,4 +435,14 @@ public enum EAudioStreamMode
 {
     Sse,
     Raw
+}
+
+/// <summary>audio.cpp 的 stream_format 字段取值（决定流式合成的响应形状）</summary>
+public enum EAudioCppStreamFormat
+{
+    /// <summary>base64 PCM 的 speech.audio.delta 事件流</summary>
+    Sse,
+
+    /// <summary>裸音频字节流</summary>
+    Audio
 }

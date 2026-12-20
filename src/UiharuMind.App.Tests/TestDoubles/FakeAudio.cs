@@ -104,3 +104,287 @@ internal sealed class RecordingAudioPlayer : IAudioPlayer
     {
     }
 }
+
+/// <summary>
+/// 不碰麦克风的持续采集：测试推帧触发 SamplesAvailable
+/// </summary>
+internal sealed class FakeAudioCapture : IAudioCapture
+{
+    public bool IsCapturing { get; private set; }
+
+    public event PcmSamplesHandler? SamplesAvailable;
+
+    public int StartCount { get; private set; }
+
+    public int StopCount { get; private set; }
+
+    public void Start(int sampleRateHz = IAudioRecorder.SpeechSampleRate)
+    {
+        IsCapturing = true;
+        StartCount++;
+    }
+
+    public void Stop()
+    {
+        IsCapturing = false;
+        StopCount++;
+    }
+
+    public void Dispose() => IsCapturing = false;
+
+    /// <summary>从测试推一帧</summary>
+    public void Push(params float[] samples) => SamplesAvailable?.Invoke(samples);
+}
+
+/// <summary>
+/// 记录入队采样与清空次数的输出
+/// </summary>
+internal sealed class FakeAudioOutput : IAudioOutput
+{
+    public bool IsOpen { get; private set; } = true;
+
+    public TimeSpan Backlog => TimeSpan.Zero;
+
+    public long PlayedSamples { get; private set; }
+
+    public int EnqueueCount { get; private set; }
+
+    public int ClearCount { get; private set; }
+
+    public bool WaitDrainedCalled { get; private set; }
+
+    public int TotalSamplesEnqueued { get; private set; }
+
+    public void Enqueue(ReadOnlySpan<float> mono, int sampleRateHz)
+    {
+        EnqueueCount++;
+        TotalSamplesEnqueued += mono.Length;
+    }
+
+    public Task WaitDrainedAsync(CancellationToken cancellationToken)
+    {
+        WaitDrainedCalled = true;
+        return Task.CompletedTask;
+    }
+
+    public void Clear() => ClearCount++;
+
+    public ValueTask DisposeAsync()
+    {
+        IsOpen = false;
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>
+/// 打开即返回固定输出的播放器
+/// </summary>
+internal sealed class FakeStreamingAudioPlayer(IAudioOutput output) : IStreamingAudioPlayer
+{
+    public IAudioOutput Output { get; } = output;
+
+    public int OpenCount { get; private set; }
+
+    public Task<IAudioOutput> OpenAsync(CancellationToken cancellationToken)
+    {
+        OpenCount++;
+        return Task.FromResult(Output);
+    }
+}
+
+/// <summary>
+/// 按脚本推 VAD 事件的检测：脚本项 true=SpeechStarted，false=SpeechEnded
+/// </summary>
+internal sealed class FakeVadDetector : IVadDetector
+{
+    private readonly Queue<bool> _script;
+
+    public FakeVadDetector(params bool[] script) => _script = new Queue<bool>(script);
+
+    public bool IsAvailable { get; set; } = true;
+
+    public FakeVadSession? LastSession { get; private set; }
+
+    public Task<IVadSession> OpenAsync(VadOptions options, CancellationToken cancellationToken)
+    {
+        LastSession = new FakeVadSession(_script);
+        return Task.FromResult<IVadSession>(LastSession);
+    }
+}
+
+/// <summary>
+/// 推一块 PCM 就按脚本吐一个事件；脚本空则不吐
+/// </summary>
+internal sealed class FakeVadSession(Queue<bool> script) : IVadSession
+{
+    private readonly System.Threading.Channels.Channel<VadEvent> _events =
+        System.Threading.Channels.Channel.CreateUnbounded<VadEvent>();
+    private long _index;
+
+    public IAsyncEnumerable<VadEvent> Events => _events.Reader.ReadAllAsync();
+
+    public int PushCount { get; private set; }
+
+    public ValueTask PushAsync(ReadOnlyMemory<byte> pcm16Le, CancellationToken cancellationToken)
+    {
+        PushCount++;
+        if (script.Count > 0)
+        {
+            bool started = script.Dequeue();
+            _events.Writer.TryWrite(new VadEvent(
+                started ? EVadEventKind.SpeechStarted : EVadEventKind.SpeechEnded, _index));
+        }
+        _index += pcm16Le.Length / 2;
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask CompleteAsync(CancellationToken cancellationToken)
+    {
+        _events.Writer.TryComplete();
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _events.Writer.TryComplete();
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>
+/// 可控的流式 ASR：CompleteAsync 后按 FinalText 产出 final
+/// </summary>
+internal sealed class FakeStreamingTranscriber : IStreamingTranscriber
+{
+    public string FinalText { get; set; } = "测试识别";
+
+    public FakeStreamingAsrSession? LastSession { get; private set; }
+
+    public Task<IStreamingAsrSession> OpenAsync(StreamingAsrOptions options, CancellationToken cancellationToken)
+    {
+        LastSession = new FakeStreamingAsrSession(FinalText);
+        return Task.FromResult<IStreamingAsrSession>(LastSession);
+    }
+}
+
+/// <summary>
+/// 记录推入字节；CompleteAsync 时吐 final
+/// </summary>
+internal sealed class FakeStreamingAsrSession(string finalText) : IStreamingAsrSession
+{
+    private readonly System.Threading.Channels.Channel<AudioTranscriptUpdate> _updates =
+        System.Threading.Channels.Channel.CreateUnbounded<AudioTranscriptUpdate>();
+    private int _revision;
+
+    public IAsyncEnumerable<AudioTranscriptUpdate> Updates => _updates.Reader.ReadAllAsync();
+
+    public int PushedBytes { get; private set; }
+
+    public int CompleteCount { get; private set; }
+
+    public int DisposeCount { get; private set; }
+
+    public ValueTask PushAsync(ReadOnlyMemory<byte> pcm16Le, CancellationToken cancellationToken)
+    {
+        PushedBytes += pcm16Le.Length;
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask CompleteAsync(CancellationToken cancellationToken)
+    {
+        CompleteCount++;
+        _updates.Writer.TryWrite(new AudioTranscriptUpdate(finalText, true, ++_revision));
+        _updates.Writer.TryComplete();
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        DisposeCount++;
+        _updates.Writer.TryComplete();
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>
+/// 可控的流式合成：回一段 PCM16
+/// </summary>
+internal sealed class FakeStreamingAudioSynthesizer : IStreamingAudioSynthesizer
+{
+    public int CallCount { get; private set; }
+
+    public Task<AudioSynthesisResult> SynthesizeStreamingAsync(
+        AudioSynthesisRequest request, CancellationToken cancellationToken)
+    {
+        CallCount++;
+        byte[] pcm = new byte[640];
+        return Task.FromResult(new AudioSynthesisResult(new MemoryStream(pcm), EAudioFormat.Pcm16, 16000));
+    }
+}
+
+/// <summary>
+/// 实时会话绑定替身：记录提交、可控制回复句段与打断
+/// </summary>
+internal sealed class FakeRealtimeBinding : UiharuMind.Features.Audio.IRealtimeVoiceBinding
+{
+    private readonly TaskCompletionSource _submitted =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public List<string> SubmittedTexts { get; } = [];
+
+    public bool IsApprovalPending { get; set; }
+
+    public event Action? FirstTokenArrived;
+
+    public SpeechStyle? ReplyStyle { get; set; }
+
+    /// <summary>宿主上下文是否允许进入实时（测禁用场景时置 false）</summary>
+    public bool ContextAllowsStart { get; set; } = true;
+
+    public string? ContextRejectReason { get; set; }
+
+    public bool CanStartVoice(out string? reason)
+    {
+        reason = ContextAllowsStart ? null : ContextRejectReason;
+        return ContextAllowsStart;
+    }
+
+    public int InterruptCount { get; private set; }
+
+    public IReadOnlyList<string> ReplyChunks { get; set; } = [];
+
+    /// <summary>为 true 时 ReadSpokenChunksAsync 会卡住，直到 ReleaseReply()，用来把状态钉在 Thinking</summary>
+    public bool HoldReply { get; set; }
+
+    private readonly TaskCompletionSource _replyGate =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public void ReleaseReply() => _replyGate.TrySetResult();
+
+    public Task Submitted => _submitted.Task;
+
+    public Task SubmitAsync(string text, CancellationToken cancellationToken)
+    {
+        lock (SubmittedTexts) SubmittedTexts.Add(text);
+        _submitted.TrySetResult();
+        return Task.CompletedTask;
+    }
+
+    public async IAsyncEnumerable<string> ReadSpokenChunksAsync(
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        if (HoldReply) await _replyGate.Task.WaitAsync(cancellationToken);
+        foreach (string chunk in ReplyChunks)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            yield return chunk;
+        }
+        await Task.CompletedTask;
+    }
+
+    public Task InterruptTurnAsync()
+    {
+        InterruptCount++;
+        return Task.CompletedTask;
+    }
+}

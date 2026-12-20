@@ -1,0 +1,149 @@
+using UiharuMind.Core.Configs;
+
+namespace UiharuMind.Core.AI.Audio;
+
+/// <summary>实时语音对话的判停/VAD/回退参数。M1 设置页只暴露响应快慢三档，其余供配置文件手调。</summary>
+public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig>
+{
+    /// <summary>提交静音档位：快 400 / 均衡 550 / 稳 750 ms（总静音）</summary>
+    public ECommitSilencePreset CommitSilencePreset { get; set; } = ECommitSilencePreset.Balanced;
+
+    /// <summary>
+    /// VAD 静音边界之后客户端追加的静音（毫秒）= 总提交静音 − VAD 静音边界。
+    /// VAD 发 SpeechEnded 前已等过 VadMinSilenceMs，这里只补差额，三档才真正生效：
+    /// Fast=100 / Balanced=250 / Steady=450；不重复计入 VAD 边界。
+    /// </summary>
+    public int CommitAfterSilenceMs => Math.Max(20, CommitSilenceMs - VadMinSilenceMs);
+
+    /// <summary>Firered Stream-VAD 阈值（CLI 可传时生效）</summary>
+    public float VadThreshold { get; set; } = 0.5f;
+
+    /// <summary>平滑窗（毫秒）</summary>
+    public int VadSmoothWindowMs { get; set; } = 50;
+
+    /// <summary>起音确认最短语音（毫秒）</summary>
+    public int VadMinSpeechMs { get; set; } = 150;
+
+    /// <summary>VAD 静音边界（毫秒）</summary>
+    public int VadMinSilenceMs { get; set; } = 300;
+
+    /// <summary>最长话轮（毫秒）</summary>
+    public int VadMaxSpeechMs { get; set; } = 20_000;
+
+    /// <summary>起音前保留的音频（毫秒）</summary>
+    public int PreRollMs { get; set; } = 300;
+
+    /// <summary>播完回听保护窗（毫秒）</summary>
+    public int ResumeListeningDelayMs { get; set; } = 200;
+
+    /// <summary>等 transcript.text.done 的超时（毫秒）</summary>
+    public int FinalTimeoutMs { get; set; } = 1500;
+
+    /// <summary>流式 TTS 首包超时（毫秒）；超时回退句子级。0 表示不限制</summary>
+    public int TtsFirstPacketTimeoutMs { get; set; } = 3000;
+
+    /// <summary>流式 TTS 相邻包空闲超时（毫秒）；超时回退句子级。0 表示不限制</summary>
+    public int TtsIdleTimeoutMs { get; set; } = 2000;
+
+    /// <summary>识别来源：Auto 先 live 失败退整段；Live 只 live；Segment 只整段</summary>
+    public ERealtimeAsrMode AsrMode { get; set; } = ERealtimeAsrMode.Auto;
+
+    /// <summary>能否用流式 TTS；不支持或采样率未知时自动走句子级</summary>
+    public bool TtsStreamingEnabled { get; set; } = true;
+
+    /// <summary>VAD 来源：Auto 优先 CLI、失败降级能量；AudioCpp / Energy 强制</summary>
+    public ERealtimeVadMode VadMode { get; set; } = ERealtimeVadMode.Auto;
+
+    /// <summary>provider 范围：本地优先缺模型时允许远程整段回退；Local 只本地</summary>
+    public ERealtimeProviderScope ProviderScope { get; set; } = ERealtimeProviderScope.LocalWithRemoteFallback;
+
+    /// <summary>
+    /// 服务端模型忙时的有限重试间隔（毫秒）；本地 audio.cpp 不会忙，M1 不消费、M2 多模型并发时启用。
+    /// </summary>
+    public int[] BusyRetryDelaysMs { get; set; } = [150, 300, 600];
+
+    /// <summary>仅整段回退时可选的预览识别（只进字幕，不提交）</summary>
+    public bool PreviewTranscribeEnabled { get; set; }
+
+    /// <summary>长按后是否弹确认框（默认始终弹）</summary>
+    public bool ConfirmOnStart { get; set; } = true;
+
+    /// <summary>打断方式：仅按钮 / 戴耳机语音（M3；M1 恒为 ButtonOnly）</summary>
+    public ERealtimeBargeInMode BargeInMode { get; set; } = ERealtimeBargeInMode.ButtonOnly;
+
+    /// <summary>M3 语音打断的候选确认窗（毫秒）</summary>
+    public int BargeInConfirmMs { get; set; } = 280;
+
+    /// <summary>M3 自声/回声的文本重叠阈值（0..1）</summary>
+    public float BargeInOverlapThreshold { get; set; } = 0.6f;
+
+    /// <summary>M3 不做文本复核的极速打断（默认关）</summary>
+    public bool BargeInFastMode { get; set; }
+
+    /// <summary>当前档位对应的总提交静音（毫秒）</summary>
+    public int CommitSilenceMs => CommitSilencePreset switch
+    {
+        ECommitSilencePreset.Fast => 400,
+        ECommitSilencePreset.Steady => 750,
+        _ => 550
+    };
+}
+
+/// <summary>提交静音档位</summary>
+public enum ECommitSilencePreset
+{
+    /// <summary>快：400 ms</summary>
+    Fast,
+
+    /// <summary>均衡：550 ms</summary>
+    Balanced,
+
+    /// <summary>稳：750 ms</summary>
+    Steady
+}
+
+/// <summary>识别来源</summary>
+public enum ERealtimeAsrMode
+{
+    /// <summary>先 live，失败退整段</summary>
+    Auto,
+
+    /// <summary>只用 live</summary>
+    Live,
+
+    /// <summary>只用整段</summary>
+    Segment
+}
+
+/// <summary>VAD 来源</summary>
+public enum ERealtimeVadMode
+{
+    /// <summary>优先 audio.cpp CLI，失败降级能量</summary>
+    Auto,
+
+    /// <summary>只用 audio.cpp CLI</summary>
+    AudioCpp,
+
+    /// <summary>只用纯 C# 能量 VAD</summary>
+    Energy
+}
+
+/// <summary>provider 范围</summary>
+public enum ERealtimeProviderScope
+{
+    /// <summary>本地优先；本地缺模型/不支持时允许远程整段回退</summary>
+    LocalWithRemoteFallback,
+
+    /// <summary>只用本地 audio.cpp</summary>
+    Local
+}
+
+/// <summary>打断方式（M3；M1 只用 ButtonOnly）</summary>
+public enum ERealtimeBargeInMode
+{
+    /// <summary>只用按钮/ Esc / 状态条结束</summary>
+    ButtonOnly,
+
+    /// <summary>戴耳机时允许语音打断（需先确认无回声）</summary>
+    VoiceWithHeadphones
+}

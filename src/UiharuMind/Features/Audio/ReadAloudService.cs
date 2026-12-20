@@ -86,6 +86,7 @@ public sealed class ReadAloudService : IReadAloudService
     private readonly IMessageService _messages;
     private readonly Func<IAudioProvider, string?, IAudioProvider?>? _fallback;
     private readonly Func<float>? _speed;
+    private readonly Func<bool>? _blocked; //实时语音占用时拒绝朗读/试听
     private CancellationTokenSource? _session;
 
     /// <param name="tts">合成用的 provider：指定的 id → provider，null 为默认（每次念时现取，免得启动就碰语音引擎）</param>
@@ -93,14 +94,17 @@ public sealed class ReadAloudService : IReadAloudService
     /// <param name="messages">失败提示</param>
     /// <param name="fallback">默认的在线服务失败时换哪个（失败的、文字语种 → 备用，没有为 null）；null 不换</param>
     /// <param name="speed">语速倍率（每次念时现取）；null 为原速</param>
+    /// <param name="blocked">实时语音占用时拒绝朗读/试听；null 不限制</param>
     public ReadAloudService(Func<string?, IAudioProvider> tts, IAudioPlayer player, IMessageService messages,
-        Func<IAudioProvider, string?, IAudioProvider?>? fallback = null, Func<float>? speed = null)
+        Func<IAudioProvider, string?, IAudioProvider?>? fallback = null, Func<float>? speed = null,
+        Func<bool>? blocked = null)
     {
         _tts = tts;
         _player = player;
         _messages = messages;
         _fallback = fallback;
         _speed = speed;
+        _blocked = blocked;
     }
 
     public object? Owner { get; private set; }
@@ -145,6 +149,7 @@ public sealed class ReadAloudService : IReadAloudService
     private async Task<bool> SpeakAsync(object owner, IAsyncEnumerable<string> chunks, string? language,
         SpeechStyle? style, bool preview)
     {
+        if (_blocked?.Invoke() == true) return false;
         CancellationTokenSource session = Begin(owner, EReadAloudState.Preparing);
         IAsyncEnumerator<string> source = chunks.GetAsyncEnumerator(session.Token);
         Task<AudioSynthesisResult?>? next = null;

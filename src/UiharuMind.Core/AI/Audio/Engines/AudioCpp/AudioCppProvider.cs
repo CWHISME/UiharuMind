@@ -4,7 +4,7 @@ namespace UiharuMind.Core.AI.Audio;
 /// 本地引擎 provider（ADR 0071 的 LocalEngine 类）：用哪个模型、哪个音色每次请求现取设置，
 /// 进程归 <see cref="AudioCppEngine"/>，本类只管把请求打到服务上
 /// </summary>
-public sealed class AudioCppProvider : IAudioProvider, IDisposable
+public sealed class AudioCppProvider : IAudioProvider, IStreamingTranscriber, IStreamingAudioSynthesizer, IDisposable
 {
     private static readonly Lazy<AudioCppProvider> SharedInstance = new(() => new AudioCppProvider(AudioCppEngine.Shared));
 
@@ -102,6 +102,51 @@ public sealed class AudioCppProvider : IAudioProvider, IDisposable
                 options[name] = value;
         return options;
     }
+
+    /// <summary>
+    /// 打开流式识别会话：模型家族须含 streaming 能力，否则抛 NotSupportedException 由会话回退整段。
+    /// </summary>
+    public async Task<IStreamingAsrSession> OpenAsync(StreamingAsrOptions options, CancellationToken cancellationToken)
+    {
+        AudioCppModelEntry model = string.IsNullOrEmpty(options.Model)
+            ? _engine.Models.Resolve(EAudioCppTask.Asr)
+            : FindModel(options.Model, EAudioCppTask.Asr);
+        AudioCppFamily? family = _engine.Models.GetFamily(model);
+        if (family == null || !family.Modes.Contains("streaming", StringComparer.OrdinalIgnoreCase))
+            throw new NotSupportedException($"模型 {model.Id} 不支持流式识别。");
+        OpenAiCompatibleAudioClient client = await GetClientAsync(model, cancellationToken).ConfigureAwait(false);
+        return await client.OpenLiveTranscriptionAsync(model.Id, options.SampleRateHz, options.Channels, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 流式合成一段文本：模型家族须含 streaming 能力；采样率按 M0 实测（audio.cpp 输出 48 kHz）返回。
+    /// </summary>
+    public async Task<AudioSynthesisResult> SynthesizeStreamingAsync(
+        AudioSynthesisRequest request, CancellationToken cancellationToken)
+    {
+        AudioCppModelEntry model = string.IsNullOrEmpty(request.Model)
+            ? _engine.Models.Resolve(EAudioCppTask.Tts, request.Language)
+            : FindModel(request.Model);
+        AudioCppFamily? family = _engine.Models.GetFamily(model);
+        if (family == null || !family.Modes.Contains("streaming", StringComparer.OrdinalIgnoreCase))
+            throw new NotSupportedException($"模型 {model.Id} 不支持流式合成。");
+
+        OpenAiCompatibleAudioClient client = await GetClientAsync(model, cancellationToken).ConfigureAwait(false);
+        string? voice = await _voices.ResolveAsync(model, request.Voice, client, cancellationToken).ConfigureAwait(false);
+        Dictionary<string, string> options = TunedOptions(model, family);
+        // voxcpm2 流式必须关掉 retry_badcase（spec 默认是 true，仅离线可用）
+        if (family.Family == "voxcpm2") options["retry_badcase"] = "false";
+        if (!string.IsNullOrWhiteSpace(request.Instruction) && family.InstructionOption is { } option)
+            options[option] = request.Instruction;
+
+        return await client.SynthesizeStreamingAsync(model.Id, request.Text, voice,
+            EAudioCppStreamFormat.Sse, StreamingOutputSampleRateHz, cancellationToken,
+            seed: null, speed: family.AcceptsSpeed ? request.Speed : null, options: options).ConfigureAwait(false);
+    }
+
+    /// <summary>audio.cpp 流式 TTS 输出采样率（M0 实测 48 kHz）</summary>
+    private const int StreamingOutputSampleRateHz = 48000;
 
     /// <summary>
     /// 当前合成模型的音色

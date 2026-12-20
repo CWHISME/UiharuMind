@@ -28,6 +28,7 @@ public sealed class ConversationReadAloud : IDisposable
     private readonly IReadAloudService _service;
     private readonly CharacterSpeechStyles? _styles;
     private readonly Func<bool>? _readsLive;
+    private readonly Func<bool>? _suppressed; //实时语音占用时抑制自动朗读
     private readonly List<LiveSpeechSource> _live = []; //边生成边念的气泡，落盘时据此认出已经念过的
     private readonly Queue<PendingSpeech> _pending = new(); //等着念的（自动朗读、智能体开口）
     private ConversationItemBase? _active; //上次标成在念的那一条
@@ -39,13 +40,15 @@ public sealed class ConversationReadAloud : IDisposable
     /// <param name="service">朗读服务</param>
     /// <param name="styles">角色的声音与自动朗读开关（念时现取，改了角色声音旧消息也跟着变）；null 一律用默认、不自动念</param>
     /// <param name="readsLive">此刻能不能边生成边念（会话正显示着、不是群壳）；null 不边生成边念，只念落盘的</param>
+    /// <param name="suppressed">实时语音占用时抑制自动朗读；null 不抑制</param>
     public ConversationReadAloud(ObservableCollection<ConversationItemBase> items, IReadAloudService service,
-        CharacterSpeechStyles? styles = null, Func<bool>? readsLive = null)
+        CharacterSpeechStyles? styles = null, Func<bool>? readsLive = null, Func<bool>? suppressed = null)
     {
         _items = items;
         _service = service;
         _styles = styles;
         _readsLive = readsLive;
+        _suppressed = suppressed;
         foreach (ConversationItemBase item in items) Attach(item);
         items.CollectionChanged += OnItemsChanged;
         service.StateChanged += OnStateChanged;
@@ -68,7 +71,7 @@ public sealed class ConversationReadAloud : IDisposable
     /// <param name="sessionCharacterId">会话的角色（群壳里按每条的发言人）</param>
     public void ReadNew(IEnumerable<ChatMessage> messages, string? sessionCharacterId)
     {
-        if (_styles == null) return;
+        if (_styles == null || _suppressed?.Invoke() == true) return;
         foreach (ChatMessage message in messages)
         {
             if (message.Role != ChatRole.Assistant || string.IsNullOrWhiteSpace(message.Text) ||
@@ -166,8 +169,8 @@ public sealed class ConversationReadAloud : IDisposable
     // 还没写完就进了集合的助手气泡就是正在流的（回放的都是收好尾才进来）
     private void ReadLive(TextConversationItem item)
     {
-        if (_styles == null || _readsLive?.Invoke() != true || item.IsDone || item.IsUser || item.IsNarration ||
-            !_styles.ReadsAloud(item.CharacterId)) return;
+        if (_styles == null || _suppressed?.Invoke() == true || _readsLive?.Invoke() != true || item.IsDone ||
+            item.IsUser || item.IsNarration || !_styles.ReadsAloud(item.CharacterId)) return;
         LiveSpeechSource live = new(item);
         _live.Add(live);
         if (_live.Count > MaxLive) _live.RemoveAt(0); //落盘没来的（中途失败）不一直留着

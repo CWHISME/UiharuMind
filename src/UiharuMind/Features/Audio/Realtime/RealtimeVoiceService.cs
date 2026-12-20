@@ -1,0 +1,193 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using UiharuMind.Core.AI.Audio;
+using UiharuMind.Core.Core.Instances;
+using UiharuMind.Core.Core.SimpleLog;
+using UiharuMind.Generated;
+using UiharuMind.Shared.Services;
+
+namespace UiharuMind.Features.Audio;
+
+/// <summary>
+/// 全局唯一的实时语音入口：闸门、确认、预热与就绪检查、启动/停止、对外状态事件。不直接做 VAD/播放。
+/// </summary>
+public sealed class RealtimeVoiceService : IRealtimeVoiceService
+{
+    private readonly IAudioCapture _capture;
+    private readonly IStreamingAudioPlayer _player;
+    private readonly AudioRouter _router;
+    private readonly IDictationService _dictation;
+    private readonly IReadAloudService _readAloud;
+    private readonly RealtimeVoiceGate _gate;
+    private readonly Func<IVadDetector> _vadFactory;
+    private readonly Func<IStreamingTranscriber?> _transcriberFactory;
+    private readonly Func<IStreamingAudioSynthesizer?> _synthesizerFactory;
+    private readonly Action<Action> _post;
+    private readonly RealtimeVoiceSettingConfig _settings;
+    private readonly SemaphoreSlim _gateLock = new(1, 1);
+
+    private RealtimeVoiceSession? _session;
+    private IDisposable? _crossProcessLease; // 跨进程独占：另一实例进入实时会被拒；崩溃时系统自动释放
+    private ERealtimeVoiceState _state = ERealtimeVoiceState.Idle;
+    private double _level;
+    private string _heardText = "";
+
+    /// <summary></summary>
+    public RealtimeVoiceService(
+        IAudioCapture capture, IStreamingAudioPlayer player, AudioRouter router,
+        IDictationService dictation, IReadAloudService readAloud, RealtimeVoiceGate gate,
+        Action<Action> post, Func<IVadDetector> vadFactory, Func<IStreamingTranscriber?> transcriberFactory,
+        Func<IStreamingAudioSynthesizer?> synthesizerFactory, RealtimeVoiceSettingConfig settings)
+    {
+        _capture = capture;
+        _player = player;
+        _router = router;
+        _dictation = dictation;
+        _readAloud = readAloud;
+        _gate = gate;
+        _post = post;
+        _vadFactory = vadFactory;
+        _transcriberFactory = transcriberFactory;
+        _synthesizerFactory = synthesizerFactory;
+        _settings = settings;
+    }
+
+    /// <summary>当前状态</summary>
+    public ERealtimeVoiceState State => _state;
+
+    /// <summary>是否正在进行</summary>
+    public bool IsActive => _gate.IsActive;
+
+    /// <summary>当前音量</summary>
+    public double Level => _level;
+
+    /// <summary>听到的文字</summary>
+    public string HeardText => _heardText;
+
+    /// <summary>状态变化</summary>
+    public event Action? StateChanged;
+
+    /// <summary>音量变化</summary>
+    public event Action<double>? LevelChanged;
+
+    /// <summary>字幕变化</summary>
+    public event Action<string>? TranscriptChanged;
+
+    /// <summary>首次降级的轻提示（简化 VAD / 整段识别 / 整句合成）</summary>
+    public event Action<string>? Notice;
+
+    /// <summary>能否启动实时</summary>
+    public bool CanStart(out string? reason)
+    {
+        if (_gate.IsActive) { reason = Loc.Text(LangKey.RealtimeAlreadyActive); return false; }
+        if (_dictation.State != EDictationState.Idle) { reason = Loc.Text(LangKey.RealtimeDictationBusy); return false; }
+        if (AudioCppEngine.Shared.Settings.MaxLoadedModels < 2)
+        {
+            reason = Loc.Text(LangKey.RealtimeNeedTwoModels);
+            return false;
+        }
+        reason = null;
+        return true;
+    }
+
+    /// <summary>启动实时会话</summary>
+    public async Task<RealtimeStartResult> StartAsync(IRealtimeVoiceBinding binding, CancellationToken cancellationToken)
+    {
+        await _gateLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (!CanStart(out string? reason)) return RealtimeStartResult.Fail(reason ?? Loc.Text(LangKey.RealtimeVoiceCannotStart));
+            // 宿主上下文检查（群聊/角色身份/生成中）——由 binding 实现，避免服务反向依赖 VM
+            if (!binding.CanStartVoice(out string? ctxReason))
+                return RealtimeStartResult.Fail(ctxReason ?? Loc.Text(LangKey.RealtimeVoiceCannotStart));
+            // 跨进程独占：另一共享同档案的实例已在实时，或本进程已有锁，都拒绝
+            IDisposable? lease = ExclusiveFileLock.TryAcquire(Path.Combine(AppInstance.RunDirectory, "realtime-voice.lock"));
+            if (lease == null)
+                return RealtimeStartResult.Fail(Loc.Text(LangKey.RealtimeVoiceOtherInstance));
+            _crossProcessLease = lease;
+
+            // 进入前停掉正在播的朗读/试听
+            _readAloud.Stop();
+
+            RealtimeVoiceSession session = new(
+                _capture, _player, _router, _vadFactory, _transcriberFactory, _synthesizerFactory,
+                _settings, binding, _post, OnSessionState, OnSessionLevel, OnSessionTranscript);
+            session.Notice += message => _post(() => Notice?.Invoke(message));
+            try
+            {
+                await session.StartAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                await session.DisposeAsync().ConfigureAwait(false);
+                _crossProcessLease?.Dispose();
+                _crossProcessLease = null;
+                Log.Warning($"Realtime voice start failed: {e.Message}");
+                return RealtimeStartResult.Fail(Loc.Text(LangKey.RealtimeStartFailed, e.Message));
+            }
+
+            _session = session;
+            _gate.Enter();
+            return RealtimeStartResult.Ok;
+        }
+        finally
+        {
+            _gateLock.Release();
+        }
+    }
+
+    /// <summary>停止实时会话（不取消仍在跑的 Agent 轮）</summary>
+    public async Task StopAsync()
+    {
+        await _gateLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            RealtimeVoiceSession? session = _session;
+            _session = null;
+            if (session != null)
+            {
+                await session.StopAsync().ConfigureAwait(false);
+                await session.DisposeAsync().ConfigureAwait(false);
+            }
+            _gate.Leave();
+            _crossProcessLease?.Dispose();
+            _crossProcessLease = null;
+            _state = ERealtimeVoiceState.Idle;
+            _post(() => StateChanged?.Invoke());
+        }
+        catch (Exception e)
+        {
+            Log.Warning($"Realtime voice stop failed: {e.Message}");
+        }
+        finally
+        {
+            _gateLock.Release();
+        }
+    }
+
+    /// <summary>手动立刻提交</summary>
+    public Task RequestCommit() => _session?.RequestCommitAsync() ?? Task.CompletedTask;
+
+    /// <summary>手动打断</summary>
+    public Task RequestInterrupt() => _session?.RequestInterruptAsync() ?? Task.CompletedTask;
+
+    private void OnSessionState(ERealtimeVoiceState state)
+    {
+        _state = state;
+        StateChanged?.Invoke();
+    }
+
+    private void OnSessionLevel(double level)
+    {
+        _level = level;
+        LevelChanged?.Invoke(level);
+    }
+
+    private void OnSessionTranscript(string text)
+    {
+        _heardText = text;
+        TranscriptChanged?.Invoke(text);
+    }
+}

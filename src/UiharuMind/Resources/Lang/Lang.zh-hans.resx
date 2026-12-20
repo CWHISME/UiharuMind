@@ -6756,4 +6756,121 @@
     <data name="UsageSessionClear" xml:space="preserve">
         <value>显示全部会话</value>
     </data>
+    <data name="RealtimeConfirmText" xml:space="preserve">
+        <value>长按已进入实时语音。开始时请保持环境安静；说话像平时聊天一样，停顿即可自动发送。要结束随时点一下麦克风或按 Esc。</value>
+    </data>
+    <data name="RealtimeConfirmTitle" xml:space="preserve">
+        <value>开始实时语音</value>
+    </data>
+    <data name="RealtimeMicTip" xml:space="preserve">
+        <value>点一下听写，长按开始实时语音对话</value>
+    </data>
+    <data name="RealtimeMicActiveTip" xml:space="preserve">
+        <value>实时语音进行中，点一下结束</value>
+    </data>
+    <data name="RealtimeStateIdle" xml:space="preserve">
+        <value>在听</value>
+    </data>
+    <data name="RealtimeStateListening" xml:space="preserve">
+        <value>在听</value>
+    </data>
+    <data name="RealtimeStateTranscribing" xml:space="preserve">
+        <value>识别收尾中</value>
+    </data>
+    <data name="RealtimeStateThinking" xml:space="preserve">
+        <value>在想</value>
+    </data>
+    <data name="RealtimeStateSpeaking" xml:space="preserve">
+        <value>在说</value>
+    </data>
+    <data name="RealtimeStateInterrupted" xml:space="preserve">
+        <value>已打断</value>
+    </data>
+    <data name="RealtimeNotHeard" xml:space="preserve">
+        <value>没听清，请再说一遍</value>
+    </data>
+    <data name="RealtimeStartFailed" xml:space="preserve">
+        <value>启动实时语音失败：{0}</value>
+    </data>
+    <data name="RealtimeDictationBusy" xml:space="preserve">
+        <value>请先结束听写</value>
+    </data>
+    <data name="RealtimeNeedTwoModels" xml:space="preserve">
+        <value>实时语音需要同时驻留识别与合成模型，请把引擎的『同时驻留模型数』调到至少 2</value>
+    </data>
+    <data name="RealtimeAlreadyActive" xml:space="preserve">
+        <value>实时语音已在运行</value>
+    </data>
+    <data name="RealtimeSent" xml:space="preserve">
+        <value>已发送：{0}</value>
+    </data>
+    <data name="RealtimeVoiceMicHoldTip" xml:space="preserve">
+        <value>长按进入实时语音对话</value>
+    </data>
+    <data name="RealtimeVoiceHeadphonesHint" xml:space="preserve">
+        <value>语音打断需要戴耳机，外放时不可用</value>
+    </data>
+    <data name="RealtimeVoiceUnsupportedGroup" xml:space="preserve">
+        <value>群会话暂不支持实时语音</value>
+    </data>
+    <data name="RealtimeVoiceUnsupportedSender" xml:space="preserve">
+        <value>以角色身份发送时暂不支持实时语音</value>
+    </data>
+    <data name="RealtimeVoiceBusy" xml:space="preserve">
+        <value>正在跑一轮或整理交接文档</value>
+    </data>
+    <data name="RealtimeVoiceLocalModelsMissing" xml:space="preserve">
+        <value>缺少本地识别/合成模型，请到语音模型页添加</value>
+    </data>
+    <data name="RealtimeVoiceApprovalPending" xml:space="preserve">
+        <value>等待你确认操作</value>
+    </data>
+    <data name="RealtimeVoiceApprovalPrompt" xml:space="preserve">
+        <value>有一个操作需要你确认一下</value>
+    </data>
+    <data name="RealtimeVoiceCommitNow" xml:space="preserve">
+        <value>立刻发送</value>
+    </data>
+    <data name="RealtimeVoiceInterrupt" xml:space="preserve">
+        <value>打断</value>
+    </data>
+    <data name="RealtimeVoiceStop" xml:space="preserve">
+        <value>结束实时语音对话</value>
+    </data>
+    <data name="RealtimeVoiceNoSpeakableReply" xml:space="preserve">
+        <value>没有可朗读的回复</value>
+    </data>
+    <data name="RealtimeVoiceBargeInUnavailable" xml:space="preserve">
+        <value>未开语音打断：戴耳机才可用</value>
+    </data>
+    <data name="RealtimeVoiceAsrFailed" xml:space="preserve">
+        <value>识别失败：{0}</value>
+    </data>
+    <data name="RealtimeVoiceTtsFailed" xml:space="preserve">
+        <value>合成失败：{0}</value>
+    </data>
+    <data name="RealtimeVoiceVadFallback" xml:space="preserve">
+        <value>未安装 Firered VAD，正在使用简化语音检测</value>
+    </data>
+    <data name="RealtimeVoiceAsrFallback" xml:space="preserve">
+        <value>流式识别不可用，已切回整段识别</value>
+    </data>
+    <data name="RealtimeVoiceTtsFallback" xml:space="preserve">
+        <value>流式合成不可用，已切回整句合成</value>
+    </data>
+    <data name="RealtimeVoiceVadProcessLost" xml:space="preserve">
+        <value>VAD 子进程异常，已重启或降级</value>
+    </data>
+    <data name="RealtimeVoiceDeviceLost" xml:space="preserve">
+        <value>音频设备已切换或断开，请重新开始</value>
+    </data>
+    <data name="RealtimeVoiceUnavailable" xml:space="preserve">
+        <value>实时语音不可用</value>
+    </data>
+    <data name="RealtimeVoiceCannotStart" xml:space="preserve">
+        <value>当前无法启动实时语音</value>
+    </data>
+    <data name="RealtimeVoiceOtherInstance" xml:space="preserve">
+        <value>另一个实例正在使用实时语音</value>
+    </data>
 </root>

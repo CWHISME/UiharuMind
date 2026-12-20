@@ -1,0 +1,164 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using UiharuMind.Features.Audio;
+using UiharuMind.App.Tests.TestDoubles;
+using UiharuMind.Core.Core;
+using UiharuMind.Core.AI.Audio;
+
+namespace UiharuMind.App.Tests.Audio;
+
+/// <summary>
+/// 组合麦克风：短按听写、长按确认后进实时、确认取消不启动、实时中退出。
+/// 假件都不碰 UI 线程与真实设备。
+/// </summary>
+public class ComposerMicViewDataTests
+{
+    private sealed class FakeTarget : IDictationTarget
+    {
+        public bool IsAvailable => true;
+        public void Insert(string text) { }
+    }
+
+    private sealed class FakeDictation : IDictationService
+    {
+        public EDictationState State { get; private set; }
+        public IDictationTarget? Target { get; private set; }
+        public IDictationTarget? FocusedTarget { get; private set; }
+        public float Level => 0;
+        public event Action? StateChanged;
+        public event Action? LevelChanged;
+        public int StartCount { get; private set; }
+        public int StopCount { get; private set; }
+
+        public void Focus(IDictationTarget target) => FocusedTarget = target;
+        public void Forget(IDictationTarget target) { }
+        public bool Start(IDictationTarget target)
+        {
+            StartCount++;
+            State = EDictationState.Recording;
+            Target = target;
+            StateChanged?.Invoke();
+            return true;
+        }
+        public Task StopAsync()
+        {
+            StopCount++;
+            State = EDictationState.Idle;
+            Target = null;
+            StateChanged?.Invoke();
+            return Task.CompletedTask;
+        }
+        public void Cancel()
+        {
+            State = EDictationState.Idle;
+            StateChanged?.Invoke();
+        }
+    }
+
+    private sealed class FakeRealtime : IRealtimeVoiceService
+    {
+        public ERealtimeVoiceState State { get; private set; } = ERealtimeVoiceState.Idle;
+        public bool IsActive { get; private set; }
+        public double Level => 0;
+        public string HeardText => "";
+        public event Action? StateChanged;
+        public event Action<double>? LevelChanged;
+        public event Action<string>? TranscriptChanged;
+        public event Action<string>? Notice;
+        public int StartCount { get; private set; }
+        public int StopCount { get; private set; }
+        public IRealtimeVoiceBinding? LastBinding { get; private set; }
+
+        public bool CanStart(out string? reason) { reason = null; return !IsActive; }
+        public Task<RealtimeStartResult> StartAsync(IRealtimeVoiceBinding binding, CancellationToken cancellationToken)
+        {
+            StartCount++;
+            LastBinding = binding;
+            IsActive = true;
+            State = ERealtimeVoiceState.Idle;
+            StateChanged?.Invoke();
+            return Task.FromResult(RealtimeStartResult.Ok);
+        }
+        public Task StopAsync()
+        {
+            StopCount++;
+            IsActive = false;
+            StateChanged?.Invoke();
+            return Task.CompletedTask;
+        }
+        public Task RequestCommit() => Task.CompletedTask;
+        public Task RequestInterrupt() => Task.CompletedTask;
+    }
+
+    private sealed class Harness
+    {
+        public FakeDictation Dictation { get; } = new();
+        public FakeRealtime Realtime { get; } = new();
+        public RecordingMessageService Messages { get; } = new();
+        public FakeRealtimeBinding Binding { get; } = new();
+        public ComposerDictationViewData DictationView { get; }
+        public ComposerMicViewData Mic { get; }
+
+        public Harness()
+        {
+            DictationView = new ComposerDictationViewData(Dictation, new FakeTarget(), () => SettingConfig.Current);
+            Mic = new ComposerMicViewData(DictationView, Realtime, Messages,
+                () => Binding, _ => Task.CompletedTask);
+        }
+    }
+
+    [Fact]
+    public async Task ShortPress_StartsDictation_WhenIdle()
+    {
+        Harness h = new();
+        await h.Mic.ToggleCommand.ExecuteAsync(null);
+        Assert.Equal(1, h.Dictation.StartCount);
+        Assert.Equal(0, h.Realtime.StartCount);
+    }
+
+    [Fact]
+    public async Task Hold_ConfirmCancel_DoesNotStart()
+    {
+        Harness h = new();
+        h.Messages.ConfirmResult = false;
+        await h.Mic.HoldCommand.ExecuteAsync(null);
+        Assert.Equal(0, h.Realtime.StartCount);
+        Assert.Equal(1, h.Messages.ConfirmCount);
+    }
+
+    [Fact]
+    public async Task Hold_ConfirmYes_StartsRealtime()
+    {
+        Harness h = new();
+        h.Messages.ConfirmResult = true;
+        await h.Mic.HoldCommand.ExecuteAsync(null);
+        Assert.Equal(1, h.Realtime.StartCount);
+        Assert.True(h.Mic.IsRealtime);
+    }
+
+    // P2-新5：群聊/角色身份/生成中被拒时，直接提示、不弹确认框、不启动
+    [Fact]
+    public async Task Hold_ContextRejected_DoesNotConfirmOrStart()
+    {
+        Harness h = new();
+        h.Binding.ContextAllowsStart = false;
+        h.Binding.ContextRejectReason = "群会话暂不支持实时语音";
+
+        await h.Mic.HoldCommand.ExecuteAsync(null);
+
+        Assert.Equal(0, h.Messages.ConfirmCount);
+        Assert.Equal(0, h.Realtime.StartCount);
+    }
+
+    [Fact]
+    public async Task ShortPress_WhileRealtime_Stops()
+    {
+        Harness h = new();
+        h.Messages.ConfirmResult = true;
+        await h.Mic.HoldCommand.ExecuteAsync(null); // 先进实时
+        await h.Mic.ToggleCommand.ExecuteAsync(null); // 短按退出
+        Assert.Equal(1, h.Realtime.StopCount);
+        Assert.False(h.Mic.IsRealtime);
+    }
+}

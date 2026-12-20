@@ -121,11 +121,12 @@ public sealed class AudioCppEngine : IDisposable
                                   ?? throw new LocalEngineNotReadyException();
 
         bool stale;
-        lock (_gate) stale = _launchedModels.Count > 0 && !_launchedModels.Contains(model);
+        lock (_gate) stale = _launchedModels.Count > 0 && !_launchedModels.Any(x => x.Id == model.Id);
         if (stale) _host.Stop();
 
-        // 启动项（线程、驻留数…）改了，指纹跟着变，宿主下次用时换进程
-        string launchKey = $"{version.Name}\n{BuildServerOptions(version.Name, _settings, Voices?.Directory)}";
+        // 启动项与模型集合（含 Mode）变了，指纹跟着变，宿主下次用时换进程
+        string launchKey = $"{version.Name}\n{BuildServerOptions(version.Name, _settings, Voices?.Directory)}\n" +
+                           string.Join("\n", Models.GetModelsForLaunch().Select(x => $"{x.Id}:{x.Task}:{x.Mode}"));
         return await _host.GetBaseUriAsync(launchKey, false, cancellationToken).ConfigureAwait(false);
     }
 
@@ -169,7 +170,7 @@ public sealed class AudioCppEngine : IDisposable
     private LocalServerLaunch CreateLaunch()
     {
         AudioCppVersion version = Distribution.CurrentVersion ?? throw new LocalEngineNotReadyException();
-        IReadOnlyList<AudioCppModelEntry> models = Models.GetModels(true);
+        IReadOnlyList<AudioCppModelEntry> models = Models.GetModelsForLaunch();
         lock (_gate) _launchedModels = models;
 
         string exe = version.GetExecutable(AudioCppVersionManager.ExecutableName);

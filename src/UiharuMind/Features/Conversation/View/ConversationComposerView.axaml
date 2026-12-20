@@ -6,6 +6,8 @@
              xmlns:composer="clr-namespace:UiharuMind.Features.Conversation.Composer"
              xmlns:view="clr-namespace:UiharuMind.Features.Conversation.View"
              xmlns:controls="clr-namespace:UiharuMind.Shared.Controls"
+             xmlns:audio="clr-namespace:UiharuMind.Features.Audio"
+             xmlns:loc="clr-namespace:UiharuMind.Shared.Markup"
              mc:Ignorable="d" d:DesignWidth="760" d:DesignHeight="640"
              x:Class="UiharuMind.Features.Conversation.View.ConversationComposerView"
              x:DataType="conv:ConversationViewModel">
@@ -27,6 +29,35 @@
             <StackPanel Grid.Row="0">
                 <view:ComposerAttachmentChips DataContext="{Binding Tray}" />
                 <view:ComposerStatusStrips />
+
+                <!-- 实时语音状态条：仅在实时会话运行时出现。状态 + 音量 + 打断/立刻发送/结束 + 字幕两行 -->
+                <Border Padding="8,6" Margin="0,2,0,0" CornerRadius="8"
+                        Background="{DynamicResource SemiBlue0}"
+                        BorderBrush="{DynamicResource SemiBlue2}" BorderThickness="1"
+                        IsVisible="{Binding Realtime.IsActive}">
+                    <StackPanel Spacing="4">
+                        <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="8"
+                              VerticalAlignment="Center">
+                            <TextBlock Grid.Column="0" Text="●" Foreground="MediumSeaGreen" FontSize="12"
+                                       VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="1" Text="{Binding Realtime.StateText}" FontWeight="Medium"
+                                       VerticalAlignment="Center" />
+                            <ProgressBar Grid.Column="2" Height="4" MinHeight="4" MinWidth="0" Maximum="1"
+                                         Value="{Binding Realtime.Level}" VerticalAlignment="Center" />
+                            <Button Grid.Column="3" Content="{loc:Loc RealtimeVoiceCommitNow}" Padding="6,2" FontSize="11"
+                                    Command="{Binding Realtime.CommitCommand}" IsVisible="{Binding Realtime.CanCommit}" />
+                            <Button Grid.Column="4" Content="{loc:Loc RealtimeVoiceInterrupt}" Padding="6,2" FontSize="11"
+                                    Command="{Binding Realtime.InterruptCommand}" IsVisible="{Binding Realtime.CanInterrupt}" />
+                            <Button Grid.Column="5" Content="{loc:Loc RealtimeVoiceStop}" Padding="6,2" FontSize="11"
+                                    Command="{Binding Realtime.StopCommand}" />
+                        </Grid>
+                        <TextBlock Text="{Binding Realtime.HeardText}" FontSize="11" TextTrimming="CharacterEllipsis"
+                                   Foreground="{DynamicResource SemiGrey6}" MaxLines="2" />
+                        <TextBlock Text="{Binding Realtime.NoticeText}" FontSize="10"
+                                   Foreground="{DynamicResource SemiOrange5}" IsVisible="{Binding Realtime.HasNotice}"
+                                   TextTrimming="CharacterEllipsis" MaxLines="1" />
+                    </StackPanel>
+                </Border>
             </StackPanel>
 
             <!-- 宿主注入:输入框上方区域 -->
@@ -74,6 +105,7 @@
             <TextBox Grid.Row="3" Name="InputBox" Classes="composer-input"
                      Text="{Binding InputText, Mode=TwoWay}"
                      AcceptsReturn="True"
+                     IsEnabled="{Binding !Realtime.IsActive}"
                      PlaceholderText="{Binding InputPlaceholder}">
                 <TextBox.KeyBindings>
                     <KeyBinding Command="{Binding SendMessageCommand}" Gesture="Ctrl+Enter" />
@@ -83,7 +115,8 @@
                 </TextBox.KeyBindings>
             </TextBox>
 
-            <view:ComposerToolRow Grid.Row="4" Name="ToolRow" />
+            <view:ComposerToolRow Grid.Row="4" Name="ToolRow"
+                                   IsEnabled="{Binding !Realtime.IsActive}" />
         </Grid>
     </Border>
 </UserControl>

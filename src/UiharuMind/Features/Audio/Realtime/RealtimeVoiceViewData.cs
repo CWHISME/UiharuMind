@@ -1,0 +1,119 @@
+using System;
+using System.Threading.Tasks;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using UiharuMind.Generated;
+using UiharuMind.Shared.Services;
+
+namespace UiharuMind.Features.Audio;
+
+/// <summary>实时语音状态条的绑定数据：状态文案、音量、字幕、提交/打断/结束按钮</summary>
+public partial class RealtimeVoiceViewData : ObservableObject, IDisposable
+{
+    private readonly IRealtimeVoiceService _service;
+    private readonly Func<bool>? _approvalProvider;
+
+    /// <summary></summary>
+    public RealtimeVoiceViewData(IRealtimeVoiceService service, Func<bool>? approvalProvider = null)
+    {
+        _service = service;
+        _approvalProvider = approvalProvider;
+        _service.StateChanged += OnChanged;
+        _service.LevelChanged += OnLevel;
+        _service.TranscriptChanged += OnTranscript;
+        _service.Notice += OnNotice;
+        UpdateState();
+    }
+
+    /// <summary>会话是否在运行</summary>
+    public bool IsActive => _service.IsActive;
+
+    /// <summary>状态文案</summary>
+    public string StateText { get; private set; } = "";
+
+    /// <summary>音量（0..1）</summary>
+    public double Level { get; private set; }
+
+    /// <summary>听到的文字/提示</summary>
+    public string HeardText => _service.HeardText;
+
+    /// <summary>首次降级提示（简化 VAD / 整段识别 / 整句合成），只在状态条小字显示</summary>
+    public string NoticeText { get; private set; } = "";
+
+    /// <summary>是否有降级提示</summary>
+    public bool HasNotice => NoticeText.Length > 0;
+
+    /// <summary>能否手动提交（仅 Listening）</summary>
+    public bool CanCommit => _service.State == ERealtimeVoiceState.Listening;
+
+    /// <summary>能否打断（Thinking/Speaking）</summary>
+    public bool CanInterrupt => _service.State is ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking;
+
+    /// <summary>立刻提交</summary>
+    [RelayCommand(CanExecute = nameof(CanCommit))]
+    private async Task Commit() => await _service.RequestCommit();
+
+    /// <summary>打断</summary>
+    [RelayCommand(CanExecute = nameof(CanInterrupt))]
+    private async Task Interrupt() => await _service.RequestInterrupt();
+
+    /// <summary>结束实时</summary>
+    [RelayCommand]
+    private async Task Stop() => await _service.StopAsync();
+
+    private void OnChanged()
+    {
+        UpdateState();
+        OnPropertyChanged(nameof(IsActive));
+        OnPropertyChanged(nameof(CanCommit));
+        OnPropertyChanged(nameof(CanInterrupt));
+        CommitCommand.NotifyCanExecuteChanged();
+        InterruptCommand.NotifyCanExecuteChanged();
+    }
+
+    private void UpdateState()
+    {
+        // 审批待决优先于其它状态（方案 11.3：切为"等待你确认操作"）
+        if (_approvalProvider?.Invoke() == true)
+        {
+            StateText = Loc.Text(LangKey.RealtimeVoiceApprovalPending);
+            OnPropertyChanged(nameof(StateText));
+            return;
+        }
+        StateText = _service.State switch
+        {
+            ERealtimeVoiceState.Idle => Loc.Text(LangKey.RealtimeStateIdle),
+            ERealtimeVoiceState.Listening => Loc.Text(LangKey.RealtimeStateListening),
+            ERealtimeVoiceState.Transcribing => Loc.Text(LangKey.RealtimeStateTranscribing),
+            ERealtimeVoiceState.Thinking => Loc.Text(LangKey.RealtimeStateThinking),
+            ERealtimeVoiceState.Speaking => Loc.Text(LangKey.RealtimeStateSpeaking),
+            ERealtimeVoiceState.Interrupted => Loc.Text(LangKey.RealtimeStateInterrupted),
+            _ => ""
+        };
+        OnPropertyChanged(nameof(StateText));
+    }
+
+    private void OnLevel(double level)
+    {
+        Level = level;
+        OnPropertyChanged(nameof(Level));
+    }
+
+    private void OnTranscript(string text) => OnPropertyChanged(nameof(HeardText));
+
+    private void OnNotice(string text)
+    {
+        NoticeText = text;
+        OnPropertyChanged(nameof(NoticeText));
+        OnPropertyChanged(nameof(HasNotice));
+    }
+
+    /// <summary>释放</summary>
+    public void Dispose()
+    {
+        _service.StateChanged -= OnChanged;
+        _service.LevelChanged -= OnLevel;
+        _service.TranscriptChanged -= OnTranscript;
+        _service.Notice -= OnNotice;
+    }
+}

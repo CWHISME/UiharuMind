@@ -16,7 +16,7 @@ namespace UiharuMind.Features.Conversation.Turn;
 internal sealed class LiveSpeechSource : IDisposable
 {
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private int _consumed; //已经交出去的原文长度
+    private readonly SpeechChunkCursor _cursor = new(); //分句游标，与实时读句共用
     private bool _abandoned;
 
     /// <param name="item">正在流的助手气泡</param>
@@ -56,18 +56,14 @@ internal sealed class LiveSpeechSource : IDisposable
         while (!_abandoned)
         {
             Task changed = _changed.Task;
-            string text = Item.Message;
-            bool done = Item.IsDone;
-            int ready = done ? text.Length : SpeechText.CompleteLength(text, _consumed);
-            if (ready > _consumed)
+            IReadOnlyList<string> chunks = _cursor.Read(Item.Message, Item.IsDone);
+            if (chunks.Count > 0)
             {
-                string piece = text[_consumed..ready];
-                _consumed = ready;
-                foreach (string chunk in SpeechText.Split(SpeechText.Clean(piece))) yield return chunk;
+                foreach (string chunk in chunks) yield return chunk;
                 continue;
             }
 
-            if (done) yield break;
+            if (Item.IsDone) yield break;
             await changed.WaitAsync(cancellationToken);
         }
     }

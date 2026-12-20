@@ -8,12 +8,14 @@
  ****************************************************************************/
 
 using System;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Microsoft.Extensions.DependencyInjection;
 using UiharuMind.Core.Core;
 using UiharuMind.Features.Audio;
+using UiharuMind.Shared.Services;
 using UiharuMind.Features.Conversation;
 
 namespace UiharuMind.Features.Conversation.View;
@@ -29,6 +31,7 @@ public partial class ComposerToolRow : UserControl
 {
     private TextBoxDictationTarget? _dictationTarget;
     private ComposerDictationViewData? _dictation;
+    private IDisposable? _mic; //绑定内容：听写视图数据，或组合后的麦克风视图数据
     private TextBox? _inputBox;
 
     /// <summary>
@@ -69,14 +72,34 @@ public partial class ComposerToolRow : UserControl
         if (App.Services?.GetService<IDictationService>() is not { } service) return;
         _dictationTarget = new TextBoxDictationTarget(InputBox, service);
         _dictation = new ComposerDictationViewData(service, _dictationTarget, () => SettingConfig.Current);
-        DictationButton.Content = _dictation;
+        _mic = _dictation;
+
+        // 实时语音服务与消息服务都在容器里、VM 提供绑定工厂时，换成组合后的麦克风入口
+        IRealtimeVoiceService? realtime = App.Services?.GetService<IRealtimeVoiceService>();
+        IMessageService? messages = App.Services?.GetService<IMessageService>();
+        ConversationViewModel? vm = DataContext as ConversationViewModel;
+        if (realtime != null && messages != null && vm != null)
+        {
+            _mic = new ComposerMicViewData(_dictation, realtime, messages,
+                () => vm.CreateRealtimeBinding(),
+                result =>
+                {
+                    messages.ShowNotification(result.Reason ?? UiharuMind.Shared.Services.Loc.Text(
+                        UiharuMind.Generated.LangKey.RealtimeStartFailed, ""), severity: MessageSeverity.Warning);
+                    return Task.CompletedTask;
+                });
+        }
+
+        DictationButton.Content = _mic;
         DictationButton.IsVisible = true;
     }
 
     private void DetachDictation()
     {
-        _dictation?.Dispose();
+        _mic?.Dispose();
+        if (!ReferenceEquals(_mic, _dictation)) _dictation?.Dispose();
         _dictationTarget?.Dispose();
+        _mic = null;
         _dictation = null;
         _dictationTarget = null;
         DictationButton.Content = null;

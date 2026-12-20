@@ -14,6 +14,8 @@ using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using System.IO;
 using System.Linq;
+using Microsoft.Extensions.DependencyInjection;
+using UiharuMind.Features.Audio;
 
 namespace UiharuMind.Features.Conversation;
 
@@ -83,6 +85,17 @@ public partial class ConversationView : UserControl
 
     private void OnViewKeyDown(object? sender, KeyEventArgs e)
     {
+        // 实时语音进行中按 Esc 退出（只停听与念，不取消仍在跑的 Agent 轮）
+        if (e.Key == Key.Escape)
+        {
+            IRealtimeVoiceService? realtime = App.Services?.GetService<IRealtimeVoiceService>();
+            if (realtime?.IsActive == true)
+            {
+                _ = realtime.StopAsync();
+                e.Handled = true;
+                return;
+            }
+        }
         if (e.Key != Key.F || (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Meta)) == 0) return;
         if (DataContext is not ConversationViewModel vm) return;
 
