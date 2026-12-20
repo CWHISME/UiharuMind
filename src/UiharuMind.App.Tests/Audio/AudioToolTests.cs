@@ -170,7 +170,7 @@ public class AudioToolTests : IDisposable
     {
         TaskCompletionSource<SpeechFile> pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
         string output = Path.Combine(_root, "late.wav");
-        AudioToolViewData tool = Create(synthesize: (_, _, _, _) => pending.Task);
+        AudioToolViewData tool = Create(synthesize: (_, _, _, _, _) => pending.Task);
         tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Synthesize);
         tool.SpeakText = "你好";
 
@@ -203,7 +203,7 @@ public class AudioToolTests : IDisposable
     [Fact]
     public async Task Failure_ShowsNotification_AndLeavesStatusClean()
     {
-        AudioToolViewData tool = Create(transcribe: (_, _, _, _) =>
+        AudioToolViewData tool = Create(transcribe: (_, _, _, _, _) =>
             Task.FromException<Transcript>(new IOException("disk on fire")));
         tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Transcribe);
         await tool.PickAudioCommand.ExecuteAsync(null);
@@ -227,7 +227,7 @@ public class AudioToolTests : IDisposable
         int calls = 0;
         string target = Path.Combine(_root, "spoken.wav");
         AudioToolViewData tool = Create(
-            synthesize: (_, _, path, _) =>
+            synthesize: (_, _, path, _, _) =>
             {
                 calls++;
                 File.WriteAllBytes(path, WavEncoder.Encode(new float[24000], 24000, 1));
@@ -251,7 +251,7 @@ public class AudioToolTests : IDisposable
     public async Task Stop_DropsInFlightResult()
     {
         TaskCompletionSource<SpeechFile> pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        AudioToolViewData tool = Create(synthesize: (_, _, _, _) => pending.Task);
+        AudioToolViewData tool = Create(synthesize: (_, _, _, _, _) => pending.Task);
         tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Synthesize);
         tool.SpeakText = "你好";
 
@@ -271,7 +271,7 @@ public class AudioToolTests : IDisposable
         AudioToolModelOption service = new("service:edge", null, "edge");
         AudioToolModelOption? seen = null;
         AudioToolViewData tool = Create(
-            transcribe: (_, _, model, _) =>
+            transcribe: (_, _, model, _, _) =>
             {
                 seen = model;
                 return Task.FromResult(new Transcript([], TimeSpan.Zero, false));
@@ -341,13 +341,15 @@ public class AudioToolTests : IDisposable
     }
 
     private AudioToolViewData Create(
-        Func<string, bool, AudioToolModelOption?, CancellationToken, Task<Transcript>>? transcribe = null,
-        Func<string, SpeechStyle?, string, CancellationToken, Task<SpeechFile>>? synthesize = null,
+        Func<string, bool, AudioToolModelOption?, IProgress<AudioWorkProgress>, CancellationToken, Task<Transcript>>?
+            transcribe = null,
+        Func<string, SpeechStyle?, string, IProgress<AudioWorkProgress>, CancellationToken, Task<SpeechFile>>?
+            synthesize = null,
         string? textTarget = null, string? audioTarget = null, string? textFileContent = null,
         IReadOnlyList<AudioToolModelOption>? ttsModels = null, IReadOnlyList<AudioToolModelOption>? asrModels = null,
         AudioToolPreview? preview = null) =>
         new(
-            transcribe ?? ((path, subtitles, _, _) =>
+            transcribe ?? ((path, subtitles, _, _, _) =>
             {
                 _transcribed.Add((path, subtitles));
                 return Task.FromResult(new Transcript(
@@ -356,7 +358,7 @@ public class AudioToolTests : IDisposable
                     new TranscriptSegment(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), "第二句")
                 ], TimeSpan.FromSeconds(4), false));
             }),
-            synthesize ?? ((text, style, path, _) =>
+            synthesize ?? ((text, style, path, _, _) =>
             {
                 _synthesized.Add((text, style, path));
                 File.WriteAllBytes(path, WavEncoder.Encode(new float[24000], 24000, 1));
@@ -372,6 +374,77 @@ public class AudioToolTests : IDisposable
             ["小雨", "alba"],
             Path.Combine(_root, "preview"),
             _messages, ttsModels, asrModels, preview);
+
+    [Fact]
+    public async Task Synthesize_ReportsProgress_ThenClearsIt()
+    {
+        TaskCompletionSource<SpeechFile> gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        AudioToolViewData tool = Create(synthesize: (_, _, path, progress, _) =>
+        {
+            progress?.Report(new AudioWorkProgress(1, 3, "1 / 3"));
+            progress?.Report(new AudioWorkProgress(2, 3, "2 / 3"));
+            return gate.Task; //挂起，好在「合成中」检查界面状态
+        });
+        tool.SpeakText = "你好";
+
+        Task running = tool.SynthesizeCommand.ExecuteAsync(null);
+        // Progress<T> 把回调调度到捕获的上下文，异步到达；等它落地
+        SpinWait.SpinUntil(() => tool.ProgressDetail == "2 / 3", TimeSpan.FromSeconds(2));
+        Assert.Equal("2 / 3", tool.ProgressDetail);
+        Assert.Equal(3, tool.ProgressMaximum);
+        Assert.Equal(2, tool.ProgressValue);
+        Assert.False(tool.ProgressIndeterminate); //合成知道总句数，用确定进度条
+
+        gate.SetResult(new SpeechFile("/tmp/done.wav", TimeSpan.FromSeconds(0.1)));
+        await running;
+        Assert.Equal("", tool.ProgressDetail); //跑完清零
+        Assert.Equal(0, tool.ProgressValue);
+    }
+
+    [Fact]
+    public async Task SynthesizeAndSave_ReportsProgress_WhenItActuallySynthesizes()
+    {
+        TaskCompletionSource<SpeechFile> gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        AudioToolViewData tool = Create(synthesize: (_, _, path, progress, _) =>
+        {
+            progress?.Report(new AudioWorkProgress(1, 2, "1 / 2"));
+            return gate.Task;
+        });
+        tool.SpeakText = "你好"; //没有现成结果，这条会真合成
+
+        Task running = tool.SynthesizeAndSaveCommand.ExecuteAsync(null);
+        SpinWait.SpinUntil(() => tool.ProgressDetail == "1 / 2", TimeSpan.FromSeconds(2));
+        Assert.Equal("1 / 2", tool.ProgressDetail);
+        Assert.Equal(2, tool.ProgressMaximum);
+
+        gate.SetResult(new SpeechFile(Path.Combine(_root, "saved.wav"), TimeSpan.FromSeconds(0.1)));
+        await running;
+        Assert.Equal("", tool.ProgressDetail);
+    }
+
+    [Fact]
+    public async Task Transcribe_ReportsIndeterminateProgress_ThenClearsIt()
+    {
+        TaskCompletionSource<Transcript> gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        AudioToolViewData tool = Create(transcribe: (_, _, _, progress, _) =>
+        {
+            progress?.Report(new AudioWorkProgress(65, 0, "01:05 · 3 段")); //总量未知
+            return gate.Task;
+        });
+        tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Transcribe);
+        await tool.PickAudioCommand.ExecuteAsync(null);
+
+        Task running = tool.TranscribeCommand.ExecuteAsync(null);
+        SpinWait.SpinUntil(() => tool.ProgressDetail == "01:05 · 3 段", TimeSpan.FromSeconds(2));
+        Assert.Equal("01:05 · 3 段", tool.ProgressDetail);
+        Assert.True(tool.ProgressIndeterminate); //转写不知道总时长，用不确定进度条
+        Assert.Equal(0, tool.ProgressMaximum);
+
+        gate.SetResult(new Transcript([], TimeSpan.Zero, false));
+        await running;
+        Assert.Equal("", tool.ProgressDetail);
+        Assert.False(tool.ProgressIndeterminate);
+    }
 
     [Fact]
     public async Task PreviewVoice_UsesSelectedVoice_AndStopOnSecondTap()
@@ -423,8 +496,8 @@ public class AudioToolTests : IDisposable
         TaskCompletionSource<SpeechFile> pendingSynth = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<Transcript> pendingTrans = new(TaskCreationOptions.RunContinuationsAsynchronously);
         AudioToolViewData tool = Create(
-            synthesize: (_, _, _, _) => pendingSynth.Task,
-            transcribe: (_, _, _, _) => pendingTrans.Task);
+            synthesize: (_, _, _, _, _) => pendingSynth.Task,
+            transcribe: (_, _, _, _, _) => pendingTrans.Task);
         tool.SpeakText = "你好";
         Task synth = tool.SynthesizeCommand.ExecuteAsync(null);
 

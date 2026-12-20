@@ -19,7 +19,8 @@ namespace UiharuMind.Features.Models.AudioModels.AudioTool;
 /// </summary>
 public partial class AudioTranscribeModel : ObservableObject, IDisposable
 {
-    private readonly Func<string, bool, AudioToolModelOption?, CancellationToken, Task<Transcript>> _transcribe;
+    private readonly Func<string, bool, AudioToolModelOption?, IProgress<AudioWorkProgress>?, CancellationToken,
+        Task<Transcript>> _transcribe;
     private readonly Func<Task<string?>> _pickAudio;
     private readonly Func<string, Task<string?>> _saveText;
     private readonly IMessageService _messages;
@@ -35,7 +36,8 @@ public partial class AudioTranscribeModel : ObservableObject, IDisposable
     /// <param name="asrModelOptions">识别模型候选，已含「默认」项</param>
     /// <param name="messages">提示</param>
     public AudioTranscribeModel(
-        Func<string, bool, AudioToolModelOption?, CancellationToken, Task<Transcript>> transcribe,
+        Func<string, bool, AudioToolModelOption?, IProgress<AudioWorkProgress>?, CancellationToken, Task<Transcript>>
+            transcribe,
         Func<Task<string?>> pickAudio,
         Func<string, Task<string?>> saveText,
         IReadOnlyList<AudioToolModelOption> asrModelOptions,
@@ -69,6 +71,10 @@ public partial class AudioTranscribeModel : ObservableObject, IDisposable
     private string _transcriptText = "";
 
     [ObservableProperty] private string _statusText = "";
+    [ObservableProperty] private string _progressDetail = "";
+    [ObservableProperty] private double _progressValue;
+    [ObservableProperty] private double _progressMaximum;
+    [ObservableProperty] private bool _progressIndeterminate;
 
     public bool HasTranscript => TranscriptText.Length > 0;
 
@@ -114,6 +120,7 @@ public partial class AudioTranscribeModel : ObservableObject, IDisposable
         string stem = Path.GetFileNameWithoutExtension(path) is { Length: > 0 } value ? value : "transcript";
         string? target = await _saveText(stem + ".txt");
         if (target == null) return;
+        Progress<AudioWorkProgress> progress = new(OnProgress);
         await _queue.RunAsync(async token =>
         {
             if (_transcript is { } known && _transcribedFrom == path && _transcribedWithSubtitles == subtitles &&
@@ -123,7 +130,7 @@ public partial class AudioTranscribeModel : ObservableObject, IDisposable
             }
             else
             {
-                Transcript result = await _transcribe(path, subtitles, SelectedAsrModel, token);
+                Transcript result = await _transcribe(path, subtitles, SelectedAsrModel, progress, token);
                 if (token.IsCancellationRequested) return;
                 await WriteTranscript(result, result.Text, target, token);
             }
@@ -138,9 +145,10 @@ public partial class AudioTranscribeModel : ObservableObject, IDisposable
     {
         string path = AudioPath;
         bool subtitles = Subtitles;
+        Progress<AudioWorkProgress> progress = new(OnProgress);
         await _queue.RunAsync(async token =>
         {
-            Transcript result = await _transcribe(path, subtitles, SelectedAsrModel, token);
+            Transcript result = await _transcribe(path, subtitles, SelectedAsrModel, progress, token);
             // 输入已经换过就不落界面：结果是给旧输入的，落在新输入上只会误导
             if (token.IsCancellationRequested || path != AudioPath || subtitles != Subtitles) return;
             _transcript = result;
@@ -182,10 +190,30 @@ public partial class AudioTranscribeModel : ObservableObject, IDisposable
                 cancellationToken);
     }
 
+    private void OnProgress(AudioWorkProgress value)
+    {
+        ProgressDetail = value.Detail;
+        ProgressIndeterminate = value.Total == 0;
+        ProgressMaximum = value.Total;
+        ProgressValue = value.Done;
+    }
+
     private void OnQueueStateChanged()
     {
         OnPropertyChanged(nameof(IsWorking));
         if (_queue.IsWorking) StatusText = Loc.Text(LangKey.AudioToolWorking);
-        else if (StatusText == Loc.Text(LangKey.AudioToolWorking)) StatusText = "";
+        else
+        {
+            if (StatusText == Loc.Text(LangKey.AudioToolWorking)) StatusText = "";
+            ClearProgress(); //这单跑完（或被停），进度条收起
+        }
+    }
+
+    private void ClearProgress()
+    {
+        ProgressDetail = "";
+        ProgressValue = 0;
+        ProgressMaximum = 0;
+        ProgressIndeterminate = false;
     }
 }

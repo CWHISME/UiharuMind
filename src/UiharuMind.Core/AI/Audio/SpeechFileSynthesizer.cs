@@ -42,22 +42,24 @@ public sealed class SpeechFileSynthesizer
     /// <param name="style">声音；null 用默认</param>
     /// <param name="path">存到哪（.wav）</param>
     /// <param name="cancellationToken">取消</param>
+    /// <param name="progress">逐句进度；null 不上报</param>
     /// <returns>存好的文件</returns>
     /// <exception cref="ArgumentException">没有可念的字</exception>
     public async Task<SpeechFile> SynthesizeAsync(string text, SpeechStyle? style, string path,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, IProgress<AudioWorkProgress>? progress = null)
     {
         string clean = SpeechText.Clean(text);
         IReadOnlyList<string> chunks = SpeechText.Split(clean);
         if (chunks.Count == 0) throw new ArgumentException("Nothing to speak.", nameof(text));
 
+        progress?.Report(new AudioWorkProgress(0, chunks.Count, "0 / " + chunks.Count));
         IAudioProvider tts = _resolve(style?.Provider);
         AudioSynthesisRequest request = new("", style?.Voice, style?.Speed is { } speed and not 1f ? speed : null,
             style?.Model, SpeechText.DetectLanguage(clean), style?.Instruction);
         List<float> samples = [];
-        foreach (string chunk in chunks)
+        for (int i = 0; i < chunks.Count; i++)
         {
-            AudioSynthesisResult result = await tts.SynthesizeAsync(request with { Text = chunk }, cancellationToken)
+            AudioSynthesisResult result = await tts.SynthesizeAsync(request with { Text = chunks[i] }, cancellationToken)
                 .ConfigureAwait(false);
             float[] pcm;
             await using (result.Audio)
@@ -67,6 +69,7 @@ public sealed class SpeechFileSynthesizer
 
             if (samples.Count > 0) samples.AddRange(new float[GapSamples]);
             samples.AddRange(pcm);
+            progress?.Report(new AudioWorkProgress(i + 1, chunks.Count, (i + 1) + " / " + chunks.Count));
         }
 
         // 末尾补一段静音：末个字往往正好发在最后一个采样上，不留白会听起来像被切掉

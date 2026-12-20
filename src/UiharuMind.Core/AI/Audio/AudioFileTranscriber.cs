@@ -81,9 +81,11 @@ public sealed class AudioFileTranscriber
     /// <param name="path">音频文件（wav / mp3 / flac）</param>
     /// <param name="subtitles">切成字幕长短的段</param>
     /// <param name="cancellationToken">取消</param>
+    /// <param name="progress">逐段进度；总量事先未知，Done 报已处理的音频秒数</param>
     /// <returns>结果</returns>
     /// <exception cref="NotSupportedException">格式解不了</exception>
-    public async Task<Transcript> TranscribeAsync(string path, bool subtitles, CancellationToken cancellationToken)
+    public async Task<Transcript> TranscribeAsync(string path, bool subtitles, CancellationToken cancellationToken,
+        IProgress<AudioWorkProgress>? progress = null)
     {
         using IAudioFileReader reader = _openReader(path, SampleRate);
         IAudioProvider asr = _asr();
@@ -134,6 +136,10 @@ public sealed class AudioFileTranscriber
                 {
                     offset += processed;
                     pending.RemoveRange(0, processed);
+                    // 流式读取事先不知道总时长，报已处理秒数；界面用不确定进度条配这段文字
+                    TimeSpan done = At(offset);
+                    progress?.Report(new AudioWorkProgress((int)done.TotalSeconds, 0,
+                        $"{done:mm\\:ss} · {segments.Count} 段"));
                 }
             }
 

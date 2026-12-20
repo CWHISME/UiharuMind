@@ -29,7 +29,8 @@ public sealed record AudioToolPreview(Func<object, string, SpeechStyle?, Task<bo
 /// </summary>
 public partial class AudioSynthesizeModel : ObservableObject, IDisposable
 {
-    private readonly Func<string, SpeechStyle?, string, CancellationToken, Task<SpeechFile>> _synthesize;
+    private readonly Func<string, SpeechStyle?, string, IProgress<AudioWorkProgress>?, CancellationToken,
+        Task<SpeechFile>> _synthesize;
     private readonly Func<Task<string?>> _pickText;
     private readonly Func<string, Task<string?>> _saveAudio;
     private readonly IMessageService _messages;
@@ -52,7 +53,7 @@ public partial class AudioSynthesizeModel : ObservableObject, IDisposable
     /// <param name="messages">提示</param>
     /// <param name="preview">音色试听；null 不显示试听按钮</param>
     public AudioSynthesizeModel(
-        Func<string, SpeechStyle?, string, CancellationToken, Task<SpeechFile>> synthesize,
+        Func<string, SpeechStyle?, string, IProgress<AudioWorkProgress>?, CancellationToken, Task<SpeechFile>> synthesize,
         Func<Task<string?>> pickText,
         Func<string, Task<string?>> saveAudio,
         IAudioPlayer player,
@@ -111,6 +112,10 @@ public partial class AudioSynthesizeModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isPlaying;
     [ObservableProperty] private bool _isPreviewingVoice;
     [ObservableProperty] private string _statusText = "";
+    [ObservableProperty] private string _progressDetail = "";
+    [ObservableProperty] private double _progressValue;
+    [ObservableProperty] private double _progressMaximum;
+    [ObservableProperty] private bool _progressIndeterminate;
 
     public bool HasResult => ResultPath != null;
 
@@ -161,15 +166,16 @@ public partial class AudioSynthesizeModel : ObservableObject, IDisposable
         SpeechStyle style = BuildStyle();
         string? target = await _saveAudio(Loc.Text(LangKey.AudioToolResultName));
         if (target == null) return;
+        Progress<AudioWorkProgress> progress = new(OnProgress);
         await _queue.RunAsync(async token =>
         {
             if (ResultPath is { } fresh && _synthesizedFrom == text)
             {
-                File.Copy(fresh, target, true);
+                File.Copy(fresh, target, true); //复用现成结果，瞬时完成，不用进度
             }
             else
             {
-                await _synthesize(text, style, target, token);
+                await _synthesize(text, style, target, progress, token);
             }
 
             if (token.IsCancellationRequested) return;
@@ -183,11 +189,12 @@ public partial class AudioSynthesizeModel : ObservableObject, IDisposable
         string text = SpeakText;
         SpeechStyle style = BuildStyle();
         AudioToolClip? landed = null;
+        Progress<AudioWorkProgress> progress = new(OnProgress);
         await _queue.RunAsync(async token =>
         {
             Directory.CreateDirectory(_outputDirectory);
             string name = $"speech-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.wav";
-            SpeechFile file = await _synthesize(text, style, Path.Combine(_outputDirectory, name), token);
+            SpeechFile file = await _synthesize(text, style, Path.Combine(_outputDirectory, name), progress, token);
             if (token.IsCancellationRequested || text != SpeakText) return;
             AudioToolClip clip = new()
             {
@@ -206,6 +213,14 @@ public partial class AudioSynthesizeModel : ObservableObject, IDisposable
         }, LangKey.AudioToolSynthesizeFailed);
         // 自动放一遍放在活外：播放器放完才返回，进队列会把后面排队的活堵住
         if (landed != null) _ = PlayClip(landed);
+    }
+
+    private void OnProgress(AudioWorkProgress value)
+    {
+        ProgressDetail = value.Detail;
+        ProgressIndeterminate = value.Total == 0;
+        ProgressMaximum = value.Total;
+        ProgressValue = value.Done;
     }
 
     [RelayCommand(CanExecute = nameof(CanSaveAudio))]
@@ -297,6 +312,13 @@ public partial class AudioSynthesizeModel : ObservableObject, IDisposable
     {
         OnPropertyChanged(nameof(IsWorking));
         if (_queue.IsWorking) StatusText = Loc.Text(LangKey.AudioToolWorking);
-        else if (StatusText == Loc.Text(LangKey.AudioToolWorking)) StatusText = "";
+        else
+        {
+            if (StatusText == Loc.Text(LangKey.AudioToolWorking)) StatusText = "";
+            ProgressDetail = "";
+            ProgressValue = 0;
+            ProgressMaximum = 0;
+            ProgressIndeterminate = false;
+        }
     }
 }

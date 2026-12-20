@@ -124,13 +124,44 @@ public class AudioToolWindowTests : IDisposable
         });
     }
 
-    private static AudioToolViewData CreateData(AudioToolPreview? preview = null) => new(
-        (_, _, _, _) => Task.FromResult(new Transcript([], TimeSpan.Zero, false)),
-        (_, _, path, _) =>
+    /// <summary>
+    /// 合成中进度条与状态同屏：合成按句报已知总数，进度条该是确定型
+    /// </summary>
+    [Fact]
+    public void ShowsProgress_WhileSynthesizing()
+    {
+        HeadlessUi.RunAsync(async () =>
         {
+            TaskCompletionSource<SpeechFile> gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            AudioToolViewData data = CreateData(synthesizeGate: () => gate.Task);
+            _window = new AudioToolWindow { DataContext = data };
+            _window.Show();
+
+            data.SpeakText = "你好";
+            Task running = data.SynthesizeCommand.ExecuteAsync(null);
+            SpinWait.SpinUntil(() => data.ProgressDetail == "2 / 3", TimeSpan.FromSeconds(2));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(3, data.ProgressMaximum);
+            Assert.Equal(2, data.ProgressValue);
+            Assert.True(data.IsWorking);
+            Capture("audio-tool-progress");
+
+            gate.SetResult(new SpeechFile(Path.Combine(Path.GetTempPath(), "progress-done.wav"),
+                TimeSpan.FromSeconds(0.1)));
+            await running;
+        });
+    }
+
+    private static AudioToolViewData CreateData(AudioToolPreview? preview = null,
+        Func<Task<SpeechFile>>? synthesizeGate = null) => new(
+        (_, _, _, _, _) => Task.FromResult(new Transcript([], TimeSpan.Zero, false)),
+        (_, _, path, progress, _) =>
+        {
+            progress?.Report(new AudioWorkProgress(2, 3, "2 / 3"));
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllBytes(path, UiharuMind.Core.AI.Audio.WavEncoder.Encode(new float[2400], 24000, 1));
-            return Task.FromResult(new SpeechFile(path, TimeSpan.FromSeconds(0.1)));
+            return synthesizeGate?.Invoke()
+                   ?? Task.FromResult(new SpeechFile(path, TimeSpan.FromSeconds(0.1)));
         },
         new RecordingAudioPlayer(),
         new AudioToolActions(

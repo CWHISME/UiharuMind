@@ -50,13 +50,14 @@ public partial class AudioToolWindow : UiharuWindowBase
     private void CreateData(AudioServices audio)
     {
         AudioToolViewData data = new(
-            async (path, subtitles, model, token) =>
+            async (path, subtitles, model, progress, token) =>
             {
                 IAudioProvider provider = AudioRouter.Shared.Resolve(EAudioCapability.Asr, model?.Provider);
                 return await new AudioFileTranscriber(() => provider, model: model?.Model)
-                    .TranscribeAsync(path, subtitles, token);
+                    .TranscribeAsync(path, subtitles, token, progress);
             },
-            (text, style, path, token) => SpeechFileSynthesizer.Shared.SynthesizeAsync(text, style, path, token),
+            (text, style, path, progress, token) =>
+                SpeechFileSynthesizer.Shared.SynthesizeAsync(text, style, path, token, progress),
             audio.Player,
             new AudioToolActions(
                 async () => (await App.FilesService.SelectFilesAsync(this, Loc.Text(LangKey.AudioToolAudioFile),

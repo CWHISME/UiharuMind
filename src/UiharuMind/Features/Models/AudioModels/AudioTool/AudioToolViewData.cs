@@ -89,8 +89,11 @@ public partial class AudioToolViewData : ObservableObject, IDisposable
     /// <param name="ttsModelOptions">可选合成模型（本地模型 + 在线服务）；null 只剩「默认」</param>
     /// <param name="asrModelOptions">可选识别模型（本地模型 + 在线服务）；null 只剩「默认」</param>
     /// <param name="preview">音色试听；null 不显示试听按钮</param>
-    public AudioToolViewData(Func<string, bool, AudioToolModelOption?, CancellationToken, Task<Transcript>> transcribe,
-        Func<string, SpeechStyle?, string, CancellationToken, Task<SpeechFile>> synthesize, IAudioPlayer player,
+    public AudioToolViewData(
+        Func<string, bool, AudioToolModelOption?, IProgress<AudioWorkProgress>?, CancellationToken, Task<Transcript>>
+            transcribe,
+        Func<string, SpeechStyle?, string, IProgress<AudioWorkProgress>?, CancellationToken, Task<SpeechFile>>
+            synthesize, IAudioPlayer player,
         AudioToolActions actions, IReadOnlyList<string> voiceOptions, string outputDirectory,
         IMessageService messages, IReadOnlyList<AudioToolModelOption>? ttsModelOptions = null,
         IReadOnlyList<AudioToolModelOption>? asrModelOptions = null, AudioToolPreview? preview = null)
@@ -130,6 +133,23 @@ public partial class AudioToolViewData : ObservableObject, IDisposable
     public string StatusText => IsSynthesizeMode ? _synthesize.StatusText : _transcribe.StatusText;
 
     public bool IsWorking => IsSynthesizeMode ? _synthesize.IsWorking : _transcribe.IsWorking;
+
+    // 进度跟随当前页签（与状态栏同一套）
+    public string ProgressDetail => IsSynthesizeMode ? _synthesize.ProgressDetail : _transcribe.ProgressDetail;
+
+    public double ProgressValue => IsSynthesizeMode ? _synthesize.ProgressValue : _transcribe.ProgressValue;
+
+    public double ProgressMaximum => IsSynthesizeMode ? _synthesize.ProgressMaximum : _transcribe.ProgressMaximum;
+
+    public bool ProgressIndeterminate =>
+        IsSynthesizeMode ? _synthesize.ProgressIndeterminate : _transcribe.ProgressIndeterminate;
+
+    /// <summary>
+    /// 状态栏文字：跑动中把「处理中…」与进度并在一条，免得同一个意思分两行说两遍
+    /// </summary>
+    public string StatusDisplay => IsWorking && ProgressDetail.Length > 0
+        ? StatusText + " · " + ProgressDetail
+        : StatusText;
 
     /// <summary>真关窗（应用退出、LRU 清缓存）才停两边的活；普通关窗只是隐藏，活照跑</summary>
     public void Dispose()
@@ -274,5 +294,11 @@ public partial class AudioToolViewData : ObservableObject, IDisposable
     }
 
     // 子模型的属性通知直接往外转；同名属性在界面上看到的就是对应页签那一套
-    private void OnChildChanged(object? sender, PropertyChangedEventArgs e) => OnPropertyChanged(e.PropertyName);
+    private void OnChildChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        OnPropertyChanged(e.PropertyName);
+        // 这两个变了，合并出来的状态文字也得跟着变
+        if (e.PropertyName is nameof(AudioSynthesizeModel.ProgressDetail) or nameof(AudioSynthesizeModel.StatusText))
+            OnPropertyChanged(nameof(StatusDisplay));
+    }
 }
