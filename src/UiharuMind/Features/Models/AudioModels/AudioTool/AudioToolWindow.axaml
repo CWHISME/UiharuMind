@@ -1,0 +1,178 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:tool="clr-namespace:UiharuMind.Features.Models.AudioModels.AudioTool"
+        xmlns:controls="clr-namespace:UiharuMind.Shared.Controls"
+        xmlns:loc="clr-namespace:UiharuMind.Shared.Markup"
+        mc:Ignorable="d" d:DesignWidth="680" d:DesignHeight="500"
+        x:Class="UiharuMind.Features.Models.AudioModels.AudioTool.AudioToolWindow"
+        x:DataType="tool:AudioToolViewData"
+        Width="680"
+        Height="500"
+        MinWidth="520"
+        MinHeight="400"
+        WindowStartupLocation="CenterOwner"
+        Title="{loc:Loc AudioToolTitle}">
+
+    <Grid RowDefinitions="Auto,*,Auto" Background="{DynamicResource SemiGrey0}">
+        <!-- 头部：模式切换 -->
+        <Border Padding="18,12" BorderBrush="{DynamicResource SemiGrey2}" BorderThickness="0,0,0,1">
+            <StackPanel Spacing="10">
+                <TextBlock Text="{loc:Loc AudioToolHint}" Classes="muted" TextWrapping="Wrap" />
+                <ListBox Classes="segmented" ItemsSource="{Binding Modes}" SelectedItem="{Binding SelectedModeOption}">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="tool:AudioToolModeOption">
+                            <TextBlock Text="{Binding Title}" FontSize="13" />
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </StackPanel>
+        </Border>
+
+        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+            <Panel>
+                <!-- 语音转文字 -->
+                <StackPanel Margin="18,14" Spacing="12" IsVisible="{Binding IsTranscribeMode}">
+                    <Border Classes="result-panel" Padding="14" CornerRadius="8">
+                        <StackPanel Spacing="12">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Command="{Binding PickAudioCommand}"
+                                        IsEnabled="{Binding !IsWorking}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <controls:ThemedSvgIcon Width="14" Height="14" IconName="folder-open" />
+                                        <TextBlock Text="{loc:Loc AudioToolPickAudio}" />
+                                    </StackPanel>
+                                </Button>
+                                <TextBlock Text="{Binding AudioPath}" Classes="muted" VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding AudioPath}" />
+                            </DockPanel>
+                            <CheckBox IsChecked="{Binding Subtitles}" Content="{loc:Loc AudioToolSubtitles}"
+                                      IsEnabled="{Binding !IsWorking}" />
+                            <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
+                                <Button Classes="Primary" Command="{Binding TranscribeCommand}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <controls:ThemedSvgIcon Width="15" Height="15" IconName="audio-lines" />
+                                        <TextBlock Text="{loc:Loc AudioToolStartTranscribe}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Command="{Binding TranscribeAndSaveCommand}" IsEnabled="{Binding !IsWorking}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <controls:ThemedSvgIcon Width="15" Height="15" IconName="save" />
+                                        <TextBlock Text="{loc:Loc AudioToolTranscribeSave}" />
+                                    </StackPanel>
+                                </Button>
+                            </WrapPanel>
+                            <TextBlock Text="{loc:Loc AudioToolTranscribeTip}" Classes="muted" FontSize="12"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Classes="result-panel" Padding="14" CornerRadius="8" IsVisible="{Binding HasTranscript}">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="{loc:Loc AudioToolTranscriptResult}" FontWeight="SemiBold" FontSize="13" />
+                            <!-- 转写长音频的结果可能几十万字，TextBox 会卡死；LongTextView 按行虚拟化 -->
+                            <controls:LongTextView Text="{Binding TranscriptText}" IsEditable="{Binding !IsWorking}"
+                                                   IsToolbarVisible="False" ShowLineNumbers="False" WordWrap="True"
+                                                   MinHeight="160" />
+                        </StackPanel>
+                    </Border>
+                    <TextBlock Text="{loc:Loc AudioToolTranscriptEmpty}" Classes="muted" TextWrapping="Wrap"
+                               IsVisible="{Binding !HasTranscript}" />
+                </StackPanel>
+
+                <!-- 文字转语音 -->
+                <StackPanel Margin="18,14" Spacing="12" IsVisible="{Binding IsSynthesizeMode}">
+                    <Border Classes="result-panel" Padding="14" CornerRadius="8">
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="{loc:Loc AudioToolSpeakHint}" Classes="muted" TextWrapping="Wrap" />
+                            <Button HorizontalAlignment="Right" Command="{Binding PickTextCommand}"
+                                    IsEnabled="{Binding !IsWorking}">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <controls:ThemedSvgIcon Width="14" Height="14" IconName="folder-open" />
+                                    <TextBlock Text="{loc:Loc AudioToolPickTextFile}" />
+                                </StackPanel>
+                            </Button>
+                            <!-- 上传的长文本可能几十万字，TextBox 没有文本虚拟化会卡死；LongTextView 按行虚拟化 -->
+                            <TextBlock Text="{loc:Loc AudioToolSpeakPlaceholder}" Classes="muted" FontSize="12" />
+                            <controls:LongTextView Text="{Binding SpeakText}" IsEditable="{Binding !IsWorking}"
+                                                   IsToolbarVisible="False" ShowLineNumbers="False" WordWrap="True"
+                                                   MinHeight="110" />
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Left" Text="{loc:Loc AudioVoice}" VerticalAlignment="Center"
+                                           Margin="0,0,8,0" />
+                                <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Voices}"
+                                          SelectedItem="{Binding SelectedVoice}" IsEnabled="{Binding !IsWorking}"
+                                          DisplayMemberBinding="{Binding DisplayName, DataType=tool:AudioToolVoiceOption}" />
+                            </DockPanel>
+                            <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
+                                <Button Classes="Primary" Command="{Binding SynthesizeCommand}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <controls:ThemedSvgIcon Width="15" Height="15" IconName="mic" />
+                                        <TextBlock Text="{loc:Loc AudioToolStartSynthesize}" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Command="{Binding SynthesizeAndSaveCommand}" IsEnabled="{Binding !IsWorking}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <controls:ThemedSvgIcon Width="15" Height="15" IconName="save" />
+                                        <TextBlock Text="{loc:Loc AudioToolSynthesizeSave}" />
+                                    </StackPanel>
+                                </Button>
+                            </WrapPanel>
+                            <TextBlock Text="{loc:Loc AudioToolSynthesizeTip}" Classes="muted" FontSize="12"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Classes="result-panel" Padding="14" CornerRadius="8" IsVisible="{Binding HasResult}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" VerticalAlignment="Center">
+                            <Panel Grid.Column="0" Width="28" Height="28">
+                                <ThemedIconButton Classes="row-action" CornerRadius="6" IconName="play"
+                                                  ToolTip.Tip="{loc:Loc AudioPreviewTip}" IsVisible="{Binding !IsPlaying}"
+                                                  Command="{Binding PlayCommand}" />
+                                <ThemedIconButton Classes="row-action" CornerRadius="6" IconName="stop" CurrentColor="Red"
+                                                  ToolTip.Tip="{loc:Loc AudioPreviewStopTip}" IsVisible="{Binding IsPlaying}"
+                                                  Command="{Binding PlayCommand}" />
+                            </Panel>
+                            <StackPanel Grid.Column="1" Spacing="2">
+                                <TextBlock Text="{loc:Loc AudioToolResultTitle}" FontWeight="SemiBold" FontSize="13" />
+                                <TextBlock Text="{Binding ResultName}" Classes="muted" FontSize="12"
+                                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ResultPath}" />
+                            </StackPanel>
+                            <TextBlock Grid.Column="2" Text="{Binding ResultDurationText}" Classes="muted"
+                                       VerticalAlignment="Center" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+            </Panel>
+        </ScrollViewer>
+
+        <!-- 状态与另存 -->
+        <Border Grid.Row="2" Padding="14" BorderBrush="{DynamicResource SemiGrey2}" BorderThickness="0,1,0,0">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <TextBlock Text="{Binding StatusText}" Classes="muted" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusText}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                    <Button Content="{loc:Loc AudioToolStop}" Command="{Binding StopCommand}"
+                            IsVisible="{Binding IsWorking}" />
+                    <Button Command="{Binding SaveTextCommand}" IsVisible="{Binding IsTranscribeMode}"
+                            IsEnabled="{Binding CanSaveText}">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <controls:ThemedSvgIcon Width="14" Height="14" IconName="save" />
+                            <TextBlock Text="{loc:Loc AudioToolSaveText}" />
+                        </StackPanel>
+                    </Button>
+                    <Button Command="{Binding SaveAudioCommand}" IsVisible="{Binding IsSynthesizeMode}"
+                            IsEnabled="{Binding CanSaveAudio}">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <controls:ThemedSvgIcon Width="14" Height="14" IconName="save" />
+                            <TextBlock Text="{loc:Loc AudioToolSaveAudio}" />
+                        </StackPanel>
+                    </Button>
+                    <ThemedIconButton Classes="row-action" CornerRadius="6" IconName="folder-open"
+                                      ToolTip.Tip="{loc:Loc ShowInExplorer}" Command="{Binding OpenFolderCommand}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

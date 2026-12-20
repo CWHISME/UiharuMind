@@ -33,6 +33,7 @@ public partial class AudioModelListViewData : ObservableObject
     private readonly Func<string, CancellationToken, Task<IReadOnlyList<string>>> _listVoices;
     private readonly IReadAloudService _readAloud;
     private readonly Action<string> _openFolder;
+    private readonly Action _openTool;
     private readonly Action _goToMarket;
     private readonly Func<AudioModelOptionsViewData, Task>? _openOptions;
     private readonly Dictionary<EAudioCapability, string?> _defaultModels = new(); //引擎会用的本地模型（选了的，没选就第一个）
@@ -49,6 +50,7 @@ public partial class AudioModelListViewData : ObservableObject
     /// <param name="listVoices">列某个合成模型的音色（会按需拉起引擎）</param>
     /// <param name="readAloud">试听（与消息朗读同一路：点试听会立刻停掉正在念的消息）</param>
     /// <param name="openFolder">打开目录</param>
+    /// <param name="openTool">打开音频工具窗口（转文字、转语音）</param>
     /// <param name="goToMarket">去「获取模型」的语音分类</param>
     /// <param name="openEngineSettings">去设置里的「本地模型（语音）」</param>
     /// <param name="voices">音色库；null 不显示</param>
@@ -57,9 +59,9 @@ public partial class AudioModelListViewData : ObservableObject
     /// <param name="openOptions">打开某个模型的参数窗；null 不显示参数按钮</param>
     public AudioModelListViewData(IMessageService messageService, AudioCppEngine engine, AudioCppPackageStore store,
         Func<string, CancellationToken, Task<IReadOnlyList<string>>> listVoices, IReadAloudService readAloud,
-        Action<string> openFolder, Action goToMarket, Action openEngineSettings, VoiceLibraryViewData? voices = null,
-        AudioServiceListViewData? online = null, AudioPreferencesViewData? preferences = null,
-        Func<AudioModelOptionsViewData, Task>? openOptions = null)
+        Action<string> openFolder, Action openTool, Action goToMarket, Action openEngineSettings,
+        VoiceLibraryViewData? voices = null, AudioServiceListViewData? online = null,
+        AudioPreferencesViewData? preferences = null, Func<AudioModelOptionsViewData, Task>? openOptions = null)
     {
         _openOptions = openOptions;
         Preferences = preferences;
@@ -74,6 +76,7 @@ public partial class AudioModelListViewData : ObservableObject
         _store = store;
         _listVoices = listVoices;
         _openFolder = openFolder;
+        _openTool = openTool;
         _goToMarket = goToMarket;
         EngineStatus = new EngineStatusData(engine.Runtime,
             new EngineStatusTexts(LangKey.AudioEngineStatusStarting, LangKey.AudioEngineStatusStopped,
@@ -359,6 +362,12 @@ public partial class AudioModelListViewData : ObservableObject
 
     [RelayCommand]
     private Task Refresh() => RefreshAsync();
+
+    /// <summary>
+    /// 打开音频工具窗口：音频转文字、文字转语音
+    /// </summary>
+    [RelayCommand]
+    private void OpenTool() => _openTool();
 
     [RelayCommand]
     private void GoToMarket() => _goToMarket();

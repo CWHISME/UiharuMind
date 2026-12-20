@@ -93,6 +93,57 @@ public static class SoundFlowAudioFile
     }
 
     /// <summary>
+    /// 打开音频文件做流式读取（wav / mp3 / flac），转成指定采样率的单声道。
+    /// 一次只读一块，长音频不必整段进内存
+    /// </summary>
+    /// <param name="path">文件</param>
+    /// <param name="sampleRate">要的采样率</param>
+    /// <returns>逐块读取器；用完 Dispose</returns>
+    /// <exception cref="NotSupportedException">格式不认识或解不开</exception>
+    public static IAudioFileReader OpenReader(string path, int sampleRate)
+    {
+        string format = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+        if (!Extensions.Contains(format)) throw new NotSupportedException($"Unsupported audio format '{format}'.");
+
+        FileStream stream = File.OpenRead(path);
+        try
+        {
+            ISoundDecoder decoder = SoundFlowRuntime.Engine.CreateDecoder(stream, format, SoundFlowRuntime.FloatFormat(sampleRate, 1));
+            return new AudioStreamReader(stream, decoder);
+        }
+        catch (Exception e) when (e is NotSupportedException or AudioDeviceException)
+        {
+            stream.Dispose();
+            throw;
+        }
+        catch (Exception e)
+        {
+            stream.Dispose();
+            throw new NotSupportedException($"Cannot decode '{path}': {e.Message}", e);
+        }
+    }
+
+    private sealed class AudioStreamReader : IAudioFileReader
+    {
+        private readonly FileStream _stream;
+        private readonly ISoundDecoder _decoder;
+
+        public AudioStreamReader(FileStream stream, ISoundDecoder decoder)
+        {
+            _stream = stream;
+            _decoder = decoder;
+        }
+
+        public int Read(float[] buffer) => _decoder.Decode(buffer);
+
+        public void Dispose()
+        {
+            _decoder.Dispose();
+            _stream.Dispose();
+        }
+    }
+
+    /// <summary>
     /// 把一段合成结果整段解码成单声道浮点采样（按需重采样）
     /// </summary>
     /// <param name="audio">合成结果（流读完即可，释放仍归调用方）</param>

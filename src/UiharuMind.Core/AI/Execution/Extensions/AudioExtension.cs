@@ -26,7 +26,8 @@ public sealed class AudioExtension : BuiltinExtension
     public override string Name => BuiltinExtensions.Audio;
 
     public override string Guide =>
-        "synthesize 用角色的声音把文字合成 WAV 文件（不出声播放）；" +
+        "synthesize 用角色的声音把文字合成 WAV 文件（不出声播放）：长文本整段传入即可，" +
+        "内部自动切段、合成一个文件，别自己拆成多次调用；" +
         "transcribe 把音频文件转成文字，可选带 SRT 字幕。结果保存在草稿目录下。";
 
     public override string Summary => "用角色的声音配音成音频文件；把音频转写成文字或字幕";

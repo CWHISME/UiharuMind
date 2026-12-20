@@ -236,7 +236,8 @@ public class AudioModelTabsTests : IDisposable
             VoiceLibrary library = new(Path.Combine(audio.ModelRoot, "..", "voices"));
             library.Save("小雨", WavEncoder.Encode(new float[24000 * 6], 24000, 1), VoiceReferenceText.Chinese[0]);
             VoiceLibraryViewData voices = new(library, audio.Settings, _messages, _player,
-                () => Task.FromResult<VoiceSample?>(null), _openedFolders.Add, action => action());
+                () => Task.FromResult<VoiceSample?>(null), _ => Task.FromResult<string?>(null),
+                _openedFolders.Add, action => action());
             ModelPageData data = Open(audio, voices);
             data.ShowAudioModels();
             AudioModelListViewData list = data.AudioModels!;
@@ -321,7 +322,7 @@ public class AudioModelTabsTests : IDisposable
             string root = Path.Combine(Path.GetTempPath(), $"uiharu-voice-window-{Guid.NewGuid():N}");
             VoiceCreateViewData form = new(new VoiceCreateContext(new VoiceLibrary(root), _player, new FakeAudioRecorder(),
                 _messages, [new VoiceDrawModel("vox", "VoxCPM")],
-                (_, _, _) => Task.FromResult(new VoiceDraft(WavEncoder.Encode(new float[24000 * 7], 24000, 1),
+                (_, _, _, _) => Task.FromResult(new VoiceDraft(WavEncoder.Encode(new float[24000 * 7], 24000, 1),
                     VoiceReferenceText.Chinese[0])),
                 null, _ => throw new NotSupportedException(), (_, _) => { }, action => action()));
             await form.DrawCommand.ExecuteAsync(null);
@@ -362,8 +363,8 @@ public class AudioModelTabsTests : IDisposable
                 [new GgufMarketData(context, gguf), new AudioMarketData(context, services)]);
         }, queue, createAudioModels: page => new AudioModelListViewData(_messages, audio.Engine, audio.Store,
             (_, _) => Task.FromResult<IReadOnlyList<string>>([]),
-            new ReadAloudService(_ => _synthesizer, _player, _messages), _openedFolders.Add,
-            page.ShowAudioDownloads, () => { }, voices, online, new AudioPreferencesViewData(new AudioSettingConfig { ReadAloudSpeed = 1.3f })));
+                new ReadAloudService(_ => _synthesizer, _player, _messages), _openedFolders.Add, () => { },
+                page.ShowAudioDownloads, () => { }, voices, online, new AudioPreferencesViewData(new AudioSettingConfig { ReadAloudSpeed = 1.3f })));
         _window = new Window { Width = 1000, Height = 680, Content = new ModelPage { DataContext = data } };
         _window.Show();
         Dispatcher.UIThread.RunJobs();

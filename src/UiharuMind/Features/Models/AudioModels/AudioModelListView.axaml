@@ -73,7 +73,16 @@
         <pages:ModelFolderBar DockPanel.Dock="Top" Margin="0,0,0,12" Path="{Binding ModelsDirectory}"
                                OpenCommand="{Binding OpenFolderCommand}" RefreshCommand="{Binding RefreshCommand}"
                                GetModelsCommand="{Binding GoToMarketCommand}"
-                               AddRemoteCommand="{Binding AddServiceCommand}" />
+                               AddRemoteCommand="{Binding AddServiceCommand}">
+            <pages:ModelFolderBar.Actions>
+                <Button Command="{Binding OpenToolCommand}">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <controls:ThemedSvgIcon Width="14" Height="14" IconName="mic" />
+                        <TextBlock Text="{loc:Loc AudioToolOpen}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </pages:ModelFolderBar.Actions>
+        </pages:ModelFolderBar>
 
         <!-- 引擎状态：装没装、在不在跑、加载了几个、多久自动卸载（三个已装模型页签同一条） -->
         <pages:EngineStatusStrip DockPanel.Dock="Top" Margin="0,0,0,12" Status="{Binding EngineStatus}" />

@@ -74,7 +74,8 @@ public sealed class TranscribeAudioToolTests : IDisposable
         string workspace = Path.Combine(_root, "workspace");
         Directory.CreateDirectory(workspace);
         if (create) await File.WriteAllBytesAsync(Path.Combine(workspace, file), [0], TestContext.Current.CancellationToken);
-        AudioFileTranscriber transcriber = new(() => new CountingAsr(_sentLengths), (_, _, _) => (audio, false));
+        AudioFileTranscriber transcriber = new(() => new CountingAsr(_sentLengths),
+            (_, _) => new MemoryAudioFileReader(audio));
         AIFunction tool = (AIFunction)TranscribeAudioTool.Create(new AgentPathResolver(workspace, Path.Combine(_root, "draft")),
             transcriber);
         return (await tool.InvokeAsync(new AIFunctionArguments { ["path"] = file, ["subtitles"] = subtitles },
@@ -85,6 +86,71 @@ public sealed class TranscribeAudioToolTests : IDisposable
         Enumerable.Range(0, (int)(seconds * Rate)).Select(i => 0.3f * MathF.Sin(2 * MathF.PI * 200 * i / Rate)).ToArray();
 
     private static float[] Silence(double seconds) => new float[(int)(seconds * Rate)];
+
+    [Fact]
+    public async Task LongAudio_StreamsInWindows_WithContinuousTimeline()
+    {
+        List<float> audio = [];
+        for (int i = 0; i < 8; i++)
+        {
+            audio.AddRange(Speech(4));
+            if (i < 7) audio.AddRange(Silence(1));
+        }
+
+        List<int> sent = [];
+        AudioFileTranscriber transcriber = new(() => new CountingAsr(sent),
+            (_, _) => new MemoryAudioFileReader(audio.ToArray()), TimeSpan.FromSeconds(5));
+
+        Transcript result = await transcriber.TranscribeAsync("long.wav", false, TestContext.Current.CancellationToken);
+
+        Assert.True(sent.Count >= 3); //超过一窗，分了多批识别
+        Assert.Equal(TimeSpan.FromSeconds(39), result.Duration);
+        Assert.NotEmpty(result.Segments);
+        for (int i = 1; i < result.Segments.Count; i++)
+            Assert.True(result.Segments[i].Start >= result.Segments[i - 1].End); //跨窗不倒退、不重复
+        Assert.True(result.Segments[^1].End <= result.Duration);
+    }
+
+    [Fact]
+    public async Task ContinuousSpeech_WithSmallWindow_StillProgresses()
+    {
+        // 全是语音、没有静音可下刀：段长卡在 maxLength=30s，窗口比它小，
+        // 每个候选段的 End 都越过重叠边界。不能让待处理区无限涨，也不能丢文本。
+        float[] audio = Speech(40);
+        List<int> sent = [];
+        AudioFileTranscriber transcriber = new(() => new CountingAsr(sent),
+            (_, _) => new MemoryAudioFileReader(audio), TimeSpan.FromSeconds(5));
+
+        Transcript result = await transcriber.TranscribeAsync("continuous.wav", false, TestContext.Current.CancellationToken);
+
+        Assert.True(sent.Count >= 3); //确实按窗口推进了，没有卡在第一窗
+        Assert.Equal(TimeSpan.FromSeconds(40), result.Duration);
+        Assert.Equal(sent.Count, result.Segments.Count); //每段都识别了，没丢
+    }
+
+    // 把一段内存音频当作文件读，读空为止
+    private sealed class MemoryAudioFileReader : IAudioFileReader
+    {
+        private readonly float[] _samples;
+        private int _position;
+
+        public MemoryAudioFileReader(float[] samples)
+        {
+            _samples = samples;
+        }
+
+        public int Read(float[] buffer)
+        {
+            int count = Math.Min(buffer.Length, _samples.Length - _position);
+            _samples.AsSpan(_position, count).CopyTo(buffer);
+            _position += count;
+            return count;
+        }
+
+        public void Dispose()
+        {
+        }
+    }
 
     // 第几次识别就回「第 N 段」
     private sealed class CountingAsr(List<int> sent) : IAudioProvider

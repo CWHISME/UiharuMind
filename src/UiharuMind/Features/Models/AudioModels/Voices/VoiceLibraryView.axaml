@@ -56,6 +56,10 @@
                                                       Command="{Binding $parent[ItemsControl].((voices:VoiceLibraryViewData)DataContext).PlayCommand}"
                                                       CommandParameter="{Binding}" />
                                 </Panel>
+                                <ThemedIconButton Classes="row-action" CornerRadius="6" IconName="pencil"
+                                                  ToolTip.Tip="{loc:Loc VoiceRenameTip}"
+                                                  Command="{Binding $parent[ItemsControl].((voices:VoiceLibraryViewData)DataContext).RenameCommand}"
+                                                  CommandParameter="{Binding}" />
                                 <ThemedIconButton Classes="row-action" CornerRadius="6" IconName="trash-2"
                                                   ToolTip.Tip="{loc:Loc Delete}"
                                                   Command="{Binding $parent[ItemsControl].((voices:VoiceLibraryViewData)DataContext).DeleteCommand}"

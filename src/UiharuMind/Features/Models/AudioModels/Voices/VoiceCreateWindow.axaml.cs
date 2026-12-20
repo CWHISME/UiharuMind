@@ -52,7 +52,7 @@ public partial class VoiceCreateWindow : Window
     {
         AudioCppSettingConfig settings = AudioCppEngine.Shared.Settings;
         return new VoiceCreateContext(library, audio.Player, audio.Recorder, messages, drawModels,
-            (model, seed, token) => audio.LocalProvider().DrawVoiceAsync(model, seed, token),
+            (model, seed, text, token) => audio.LocalProvider().DrawVoiceAsync(model, seed, token, text),
             hasAsr
                 ? async (wav, token) => (await audio.LocalProvider()
                     .TranscribeAsync(new AudioTranscriptionRequest(new MemoryStream(wav, false), EAudioFormat.Wav), token)).Text

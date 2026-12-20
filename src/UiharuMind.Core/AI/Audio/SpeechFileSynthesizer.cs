@@ -19,6 +19,7 @@ public sealed class SpeechFileSynthesizer
     public const int SampleRate = 24000;
 
     private static readonly int GapSamples = SampleRate * 15 / 100; //句间停顿 0.15 秒
+    private static readonly int TailSamples = SampleRate / 4; //结尾留白 0.25 秒：末字常在音素处被硬截，留白让它收得干净
 
     private readonly Func<string?, IAudioProvider> _resolve;
 
@@ -67,6 +68,9 @@ public sealed class SpeechFileSynthesizer
             if (samples.Count > 0) samples.AddRange(new float[GapSamples]);
             samples.AddRange(pcm);
         }
+
+        // 末尾补一段静音：末个字往往正好发在最后一个采样上，不留白会听起来像被切掉
+        samples.AddRange(new float[TailSamples]);
 
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
         await File.WriteAllBytesAsync(path, WavEncoder.Encode(samples.ToArray(), SampleRate, 1), cancellationToken)

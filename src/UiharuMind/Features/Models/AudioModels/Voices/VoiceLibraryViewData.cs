@@ -47,17 +47,20 @@ public partial class VoiceLibraryViewData : ObservableObject
     private readonly IMessageService _messages;
     private readonly VoiceClipPlayer _clips;
     private readonly Func<Task<VoiceSample?>> _openCreator;
+    private readonly Func<string, Task<string?>> _askRename; //改名：当前名字 → 新名字；取消为 null
     private readonly Action<string> _openFolder;
 
     /// <param name="library">音色库</param>
-    /// <param name="settings">语音引擎设置（删音色时清掉各模型对它的选择）</param>
+    /// <param name="settings">语音引擎设置（删、改音色时同步各模型对它的选择）</param>
     /// <param name="messages">确认与提示</param>
     /// <param name="player">试听</param>
     /// <param name="openCreator">打开「添加音色」→ 存好的音色，取消为 null</param>
+    /// <param name="askRename">问新名字：当前名字 → 新名字；取消为 null</param>
     /// <param name="openFolder">打开目录</param>
     /// <param name="post">切回界面线程（音色可能在后台生成）</param>
     public VoiceLibraryViewData(VoiceLibrary library, AudioCppSettingConfig settings, IMessageService messages,
-        IAudioPlayer player, Func<Task<VoiceSample?>> openCreator, Action<string> openFolder, Action<Action> post)
+        IAudioPlayer player, Func<Task<VoiceSample?>> openCreator, Func<string, Task<string?>> askRename,
+        Action<string> openFolder, Action<Action> post)
     {
         _library = library;
         _settings = settings;
@@ -65,6 +68,7 @@ public partial class VoiceLibraryViewData : ObservableObject
         _clips = new VoiceClipPlayer(player);
         _clips.Changed += OnClipsChanged;
         _openCreator = openCreator;
+        _askRename = askRename;
         _openFolder = openFolder;
         library.Changed += () => post(Refresh);
     }
@@ -120,6 +124,45 @@ public partial class VoiceLibraryViewData : ObservableObject
             _messages.ShowNotification(e is IOException or UnauthorizedAccessException ? e.Message : AudioErrorText.Describe(e),
                 severity: MessageSeverity.Error);
         }
+    }
+
+    /// <summary>
+    /// 改名：wav 与参考文字一起搬，选了它的模型跟着换
+    /// </summary>
+    [RelayCommand]
+    private async Task Rename(VoiceItemData item)
+    {
+        if (ReferenceEquals(_clips.Owner, item)) _clips.Stop();
+        string? input = await _askRename(item.Name);
+        if (input == null) return;
+
+        string requested = VoiceLibrary.NormalizeName(input) ?? "";
+        if (requested.Length == 0)
+        {
+            _messages.ShowNotification(Loc.Text(LangKey.VoiceNameInvalid), severity: MessageSeverity.Warning);
+            return;
+        }
+        if (string.Equals(requested, item.Name, StringComparison.Ordinal)) return;
+        if (string.Equals(requested, item.Name, StringComparison.OrdinalIgnoreCase) || _library.Contains(requested))
+        {
+            _messages.ShowNotification(Loc.Text(LangKey.VoiceNameTaken), severity: MessageSeverity.Warning);
+            return;
+        }
+
+        try
+        {
+            _library.Rename(item.Name, requested);
+        }
+        catch (IOException e)
+        {
+            _messages.ShowNotification(e.Message, severity: MessageSeverity.Error);
+            return;
+        }
+
+        List<string> users = _settings.TtsVoices.Where(x => x.Value == item.Name).Select(x => x.Key).ToList();
+        foreach (string model in users) _settings.TtsVoices[model] = requested;
+        if (users.Count > 0) _settings.Save();
+        // library.Rename 会触发 Changed，构造里已订阅它刷新，这里不必再刷一遍
     }
 
     // 删掉后，选了它的模型回到「默认」

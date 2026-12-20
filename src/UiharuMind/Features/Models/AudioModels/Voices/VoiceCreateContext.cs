@@ -22,7 +22,7 @@ public sealed record VoiceDrawModel(string Id, string DisplayName);
 /// <param name="Recorder">录音</param>
 /// <param name="Messages">提示</param>
 /// <param name="DrawModels">能抽卡的模型</param>
-/// <param name="Draw">抽卡：模型 id、随机种子 → 抽到的音色</param>
+/// <param name="Draw">抽卡：模型 id、随机种子、自定义参考句（空为随机） → 抽到的音色</param>
 /// <param name="Transcribe">把参考音频识别成文字；本机没有识别模型为 null</param>
 /// <param name="ReadFile">读一个音频文件，转成参考音频的格式</param>
 /// <param name="UseForModel">把音色设成某个模型的音色：模型 id、音色名</param>
@@ -33,7 +33,7 @@ public sealed record VoiceCreateContext(
     IAudioRecorder Recorder,
     IMessageService Messages,
     IReadOnlyList<VoiceDrawModel> DrawModels,
-    Func<string, int, CancellationToken, Task<VoiceDraft>> Draw,
+    Func<string, int, string?, CancellationToken, Task<VoiceDraft>> Draw,
     Func<byte[], CancellationToken, Task<string>>? Transcribe,
     Func<string, AudioRecording> ReadFile,
     Action<string, string> UseForModel,

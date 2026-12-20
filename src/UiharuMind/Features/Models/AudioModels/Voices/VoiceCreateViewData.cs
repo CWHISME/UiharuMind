@@ -123,6 +123,8 @@ public partial class VoiceCreateViewData : ObservableObject
     [NotifyPropertyChangedFor(nameof(NameError), nameof(HasNameError), nameof(CanSave))]
     private string _name = "";
 
+    [ObservableProperty] private string _drawText = ""; //抽卡时指定念的句子；空为随种子挑
+
     /// <param name="context">要用到的服务</param>
     public VoiceCreateViewData(VoiceCreateContext context)
     {
@@ -286,7 +288,7 @@ public partial class VoiceCreateViewData : ObservableObject
         if (value != _autoName) _autoName = "";
     }
 
-    // 抽一张：随机种子决定声音，新的排最前并选中、自动放一遍
+    // 抽一张：随机种子决定声音，文字可指定，新的排最前并选中、自动放一遍
     [RelayCommand]
     private async Task Draw()
     {
@@ -295,7 +297,8 @@ public partial class VoiceCreateViewData : ObservableObject
         _work ??= new CancellationTokenSource();
         try
         {
-            VoiceDraft draft = await _context.Draw(model.Id, Random.Shared.Next(1, int.MaxValue), _work.Token);
+            VoiceDraft draft = await _context.Draw(model.Id, Random.Shared.Next(1, int.MaxValue),
+                string.IsNullOrWhiteSpace(DrawText) ? null : DrawText.Trim(), _work.Token);
             VoiceDrawItem item = new(++_drawCount, model, draft);
             Draws.Insert(0, item);
             SelectedDraw = item;

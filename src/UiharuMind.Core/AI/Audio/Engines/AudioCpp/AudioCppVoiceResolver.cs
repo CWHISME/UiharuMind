@@ -66,12 +66,18 @@ internal sealed class AudioCppVoiceResolver
     }
 
     /// <summary>
-    /// 抽一个音色：不给参考音频，随种子换一句参考句、换一个种子念
+    /// 抽一个音色：不给参考音频，随种子换一句参考句、换一个种子念；指定了文字就照它念
     /// </summary>
+    /// <param name="model">模型</param>
+    /// <param name="seed">随机种子</param>
+    /// <param name="client">合成客户端</param>
+    /// <param name="cancellationToken">取消</param>
+    /// <param name="text">指定念的句子；为空按种子从参考句库里挑</param>
     public async Task<VoiceDraft> DrawAsync(AudioCppModelEntry model, int seed,
-        OpenAiCompatibleAudioClient client, CancellationToken cancellationToken)
+        OpenAiCompatibleAudioClient client, CancellationToken cancellationToken, string? text = null)
     {
-        string text = VoiceReferenceText.ForDraw(_engine.Models.GetFamily(model)?.Languages ?? [], seed);
+        if (string.IsNullOrWhiteSpace(text))
+            text = VoiceReferenceText.ForDraw(_engine.Models.GetFamily(model)?.Languages ?? [], seed);
         byte[] wav = await SynthesizeAsync(model, text, seed, client, cancellationToken).ConfigureAwait(false);
         return new VoiceDraft(wav, text);
     }

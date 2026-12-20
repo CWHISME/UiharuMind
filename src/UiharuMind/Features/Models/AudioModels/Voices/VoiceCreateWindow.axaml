@@ -61,6 +61,11 @@
                     <TextBlock Text="{loc:Loc VoiceDrawHint}" Classes="muted" TextWrapping="Wrap" />
                     <TextBlock Text="{loc:Loc VoiceDrawNoModel}" Classes="warning" TextWrapping="Wrap"
                                IsVisible="{Binding !CanDraw}" />
+                    <StackPanel Spacing="6" IsVisible="{Binding CanDraw}">
+                        <TextBlock Text="{loc:Loc VoiceDrawTextHint}" />
+                        <TextBox Text="{Binding DrawText}" PlaceholderText="{loc:Loc VoiceDrawTextWatermark}"
+                                 AcceptsReturn="False" TextWrapping="Wrap" IsEnabled="{Binding !IsDrawing}" />
+                    </StackPanel>
                     <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding CanDraw}">
                         <ComboBox MinWidth="220" ItemsSource="{Binding DrawModels}" SelectedItem="{Binding SelectedDrawModel}"
                                   DisplayMemberBinding="{Binding DisplayName, DataType=voices:VoiceDrawModel}" IsEnabled="{Binding !IsDrawing}" />

@@ -35,6 +35,7 @@ using UiharuMind.Core.AI.Models;
 using UiharuMind.Core.Configs;
 using UiharuMind.Core.Core.SimpleLog;
 using UiharuMind.Features.Models.AudioModels;
+using UiharuMind.Features.Models.AudioModels.AudioTool;
 using UiharuMind.Features.Audio;
 using UiharuMind.Features.Models.Downloads;
 using UiharuMind.Features.Models.Downloads.Audio;
@@ -152,6 +153,7 @@ public partial class ModelPageData : PageDataBase
                 () => VoiceCreateWindow.ShowWindow(UIManager.GetRootWindow(),
                     VoiceCreateWindow.CreateContext(library, audio, page._messageService, list?.DrawModels ?? [],
                         list?.HasAsrModels == true)),
+                current => UIManager.ShowStringEditWindow(current, title: Loc.Text(LangKey.RenameTitle)),
                 path => App.FilesService.OpenFolder(path), action => Dispatcher.UIThread.Post(action))
             : null;
         AudioServiceListViewData online = new(audio.Router(), AudioServiceSettingConfig.Current, audio.ReadAloud,
@@ -159,7 +161,8 @@ public partial class ModelPageData : PageDataBase
                 source, takenNames, audio.Player, page._messageService));
         list = new AudioModelListViewData(page._messageService, engine, AudioCppPackageStore.Shared,
             (model, token) => audio.LocalProvider().GetVoicesAsync(model, token), audio.ReadAloud,
-            path => App.FilesService.OpenFolder(path), page.ShowAudioDownloads,
+            path => App.FilesService.OpenFolder(path),
+            () => AudioToolWindow.ShowWindow(UIManager.GetRootWindow(), audio), page.ShowAudioDownloads,
             () => UIManager.ShowWindow<SettingsWindow>(window => window.ShowAudioEngineSettings()), voices, online,
             new AudioPreferencesViewData(AudioSettingConfig.Current),
             options => AudioModelOptionsWindow.ShowWindow(UIManager.GetRootWindow(), options));

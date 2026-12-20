@@ -1109,6 +1109,7 @@ _Avoid_: 播放（那是播放器的事）、TTS（那是技术）
 逐句合成拼成一个 24 kHz WAV 存进草稿目录的 `audio` 下，不出声；模型变不了的语速在文件里补。实现在 `SpeechFileSynthesizer`。
 「转写」能力（`EnableTranscription`，默认关）：`TranscribeAudio` 工具用听写的默认识别把音频文件转成文字，可出 SRT；
 按停顿切段逐段识别（`SpeechSegmenter`，够了下限遇到 0.3 秒停顿就切），段的起止就是字幕时间轴，与用哪家识别无关。
+音频按窗口流式读（`IAudioFileReader`，默认 5 分钟一窗、留 1/30 重叠给切段），时间戳跨窗累加；长音频不整段进内存、没有时长上限。
 全文存进草稿目录的 `transcripts` 下，结果只回摘录。实现在 `AudioFileTranscriber`。
 类型：`SpeechStyle`、`CharacterSpeechStyles`
 _Avoid_: 角色音色（音色只是其中一项）

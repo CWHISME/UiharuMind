@@ -5166,6 +5166,105 @@
     <data name="AudioPreviewStopTip" xml:space="preserve">
         <value>停止试听</value>
     </data>
+    <data name="AudioToolOpen" xml:space="preserve">
+        <value>音频工具</value>
+    </data>
+    <data name="AudioToolTitle" xml:space="preserve">
+        <value>音频工具</value>
+    </data>
+    <data name="AudioToolHint" xml:space="preserve">
+        <value>把音频转成文字，或把文字合成语音。结果可以先预览，再另存成文件。</value>
+    </data>
+    <data name="AudioToolTranscribeMode" xml:space="preserve">
+        <value>语音转文字</value>
+    </data>
+    <data name="AudioToolSynthesizeMode" xml:space="preserve">
+        <value>文字转语音</value>
+    </data>
+    <data name="AudioToolPickAudio" xml:space="preserve">
+        <value>选音频文件</value>
+    </data>
+    <data name="AudioToolAudioFile" xml:space="preserve">
+        <value>音频文件（wav / mp3 / flac）</value>
+    </data>
+    <data name="AudioToolSubtitles" xml:space="preserve">
+        <value>同时生成 SRT 字幕</value>
+    </data>
+    <data name="AudioToolStartTranscribe" xml:space="preserve">
+        <value>开始转写</value>
+    </data>
+    <data name="AudioToolTranscribeTip" xml:space="preserve">
+        <value>用听写默认的识别服务，长音频会分段处理，没有时长限制。</value>
+    </data>
+    <data name="AudioToolTranscriptEmpty" xml:space="preserve">
+        <value>转好的文字会显示在这里，可以改过再保存。</value>
+    </data>
+    <data name="AudioToolSpeakHint" xml:space="preserve">
+        <value>和智能体配音用同一套合成，念完自动放一遍，满意再另存。</value>
+    </data>
+    <data name="AudioToolSpeakPlaceholder" xml:space="preserve">
+        <value>输入要合成的文字</value>
+    </data>
+    <data name="AudioToolPickTextFile" xml:space="preserve">
+        <value>选文本文件</value>
+    </data>
+    <data name="AudioToolTextFile" xml:space="preserve">
+        <value>文本文件</value>
+    </data>
+    <data name="AudioToolTextFileInvalid" xml:space="preserve">
+        <value>「{0}」不是可识别的文本文件。</value>
+    </data>
+    <data name="AudioToolVoicePlaceholder" xml:space="preserve">
+        <value>音色名，留空用默认</value>
+    </data>
+    <data name="AudioToolStartSynthesize" xml:space="preserve">
+        <value>开始合成</value>
+    </data>
+    <data name="AudioToolSynthesizeTip" xml:space="preserve">
+        <value>用朗读默认的语音合成服务；长文本一次传入即可，没有时长限制。</value>
+    </data>
+    <data name="AudioToolTranscribed" xml:space="preserve">
+        <value>转写完成：{0} 秒</value>
+    </data>
+    <data name="AudioToolSynthesized" xml:space="preserve">
+        <value>合成完成：{0} 秒</value>
+    </data>
+    <data name="AudioToolWorking" xml:space="preserve">
+        <value>处理中…</value>
+    </data>
+    <data name="AudioToolTranscribeFailed" xml:space="preserve">
+        <value>转写失败：{0}</value>
+    </data>
+    <data name="AudioToolSynthesizeFailed" xml:space="preserve">
+        <value>合成失败：{0}</value>
+    </data>
+    <data name="AudioToolTranscribeSave" xml:space="preserve">
+        <value>转写并保存</value>
+    </data>
+    <data name="AudioToolSynthesizeSave" xml:space="preserve">
+        <value>合成并保存</value>
+    </data>
+    <data name="AudioToolTranscriptResult" xml:space="preserve">
+        <value>转写结果（可直接修改后保存）</value>
+    </data>
+    <data name="AudioToolResultTitle" xml:space="preserve">
+        <value>合成结果</value>
+    </data>
+    <data name="AudioToolResultName" xml:space="preserve">
+        <value>合成语音.wav</value>
+    </data>
+    <data name="AudioToolSaveText" xml:space="preserve">
+        <value>保存文本</value>
+    </data>
+    <data name="AudioToolSaveAudio" xml:space="preserve">
+        <value>保存音频</value>
+    </data>
+    <data name="AudioToolSaved" xml:space="preserve">
+        <value>已保存：{0}</value>
+    </data>
+    <data name="AudioToolStop" xml:space="preserve">
+        <value>停止</value>
+    </data>
     <data name="AudioErrorNoEngine" xml:space="preserve">
         <value>还没有安装 audio.cpp，到设置的「本地模型（语音）」里安装。</value>
     </data>
@@ -5307,6 +5406,9 @@
     <data name="VoicePlayReferenceTip" xml:space="preserve">
         <value>听参考音频</value>
     </data>
+    <data name="VoiceRenameTip" xml:space="preserve">
+        <value>修改名字</value>
+    </data>
     <data name="VoiceDeleteConfirm" xml:space="preserve">
         <value>删除音色「{0}」？选了它的模型会改回默认音色。</value>
     </data>
@@ -5330,6 +5432,12 @@
     </data>
     <data name="VoiceDrawHint" xml:space="preserve">
         <value>让模型不带参考随机念一句，每一抽都是不同的声音。满意哪一个就存下来，它会成为这个模型的音色。</value>
+    </data>
+    <data name="VoiceDrawTextHint" xml:space="preserve">
+        <value>想让模型念什么（可选）。留空则每一抽随机换一句参考句。</value>
+    </data>
+    <data name="VoiceDrawTextWatermark" xml:space="preserve">
+        <value>自定义参考句，留空则随机</value>
     </data>
     <data name="VoiceDrawNoModel" xml:space="preserve">
         <value>本机没有能抽卡的模型：需要会克隆、又没有自带音色的语音合成模型，如 VoxCPM。</value>

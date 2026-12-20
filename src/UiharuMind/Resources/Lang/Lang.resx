@@ -5171,6 +5171,105 @@ Enable it?</value>
     <data name="AudioPreviewStopTip" xml:space="preserve">
         <value>Stop preview</value>
     </data>
+    <data name="AudioToolOpen" xml:space="preserve">
+        <value>Audio tools</value>
+    </data>
+    <data name="AudioToolTitle" xml:space="preserve">
+        <value>Audio tools</value>
+    </data>
+    <data name="AudioToolHint" xml:space="preserve">
+        <value>Transcribe audio to text, or synthesize text to speech. Preview the result first, then save it to a file.</value>
+    </data>
+    <data name="AudioToolTranscribeMode" xml:space="preserve">
+        <value>Speech to text</value>
+    </data>
+    <data name="AudioToolSynthesizeMode" xml:space="preserve">
+        <value>Text to speech</value>
+    </data>
+    <data name="AudioToolPickAudio" xml:space="preserve">
+        <value>Choose audio</value>
+    </data>
+    <data name="AudioToolAudioFile" xml:space="preserve">
+        <value>Audio files (wav / mp3 / flac)</value>
+    </data>
+    <data name="AudioToolSubtitles" xml:space="preserve">
+        <value>Also generate SRT subtitles</value>
+    </data>
+    <data name="AudioToolStartTranscribe" xml:space="preserve">
+        <value>Transcribe</value>
+    </data>
+    <data name="AudioToolTranscribeTip" xml:space="preserve">
+        <value>Uses the default transcription service. Long audio is processed in segments, with no duration limit.</value>
+    </data>
+    <data name="AudioToolTranscriptEmpty" xml:space="preserve">
+        <value>The transcript shows up here. You can edit it before saving.</value>
+    </data>
+    <data name="AudioToolSpeakHint" xml:space="preserve">
+        <value>Uses the same synthesis as agent dubbing. It plays automatically; save it if you like it.</value>
+    </data>
+    <data name="AudioToolSpeakPlaceholder" xml:space="preserve">
+        <value>Type the text to synthesize</value>
+    </data>
+    <data name="AudioToolPickTextFile" xml:space="preserve">
+        <value>Choose text file</value>
+    </data>
+    <data name="AudioToolTextFile" xml:space="preserve">
+        <value>Text files</value>
+    </data>
+    <data name="AudioToolTextFileInvalid" xml:space="preserve">
+        <value>"{0}" is not a recognized text file.</value>
+    </data>
+    <data name="AudioToolVoicePlaceholder" xml:space="preserve">
+        <value>Voice name, leave empty for default</value>
+    </data>
+    <data name="AudioToolStartSynthesize" xml:space="preserve">
+        <value>Synthesize</value>
+    </data>
+    <data name="AudioToolSynthesizeTip" xml:space="preserve">
+        <value>Uses the default speech synthesis service. Long text is fine in one go — no duration limit.</value>
+    </data>
+    <data name="AudioToolTranscribed" xml:space="preserve">
+        <value>Transcribed {0} seconds</value>
+    </data>
+    <data name="AudioToolSynthesized" xml:space="preserve">
+        <value>Synthesized {0} seconds</value>
+    </data>
+    <data name="AudioToolWorking" xml:space="preserve">
+        <value>Working…</value>
+    </data>
+    <data name="AudioToolTranscribeFailed" xml:space="preserve">
+        <value>Transcription failed: {0}</value>
+    </data>
+    <data name="AudioToolSynthesizeFailed" xml:space="preserve">
+        <value>Synthesis failed: {0}</value>
+    </data>
+    <data name="AudioToolTranscribeSave" xml:space="preserve">
+        <value>Transcribe &amp; save</value>
+    </data>
+    <data name="AudioToolSynthesizeSave" xml:space="preserve">
+        <value>Synthesize &amp; save</value>
+    </data>
+    <data name="AudioToolTranscriptResult" xml:space="preserve">
+        <value>Transcript (editable before saving)</value>
+    </data>
+    <data name="AudioToolResultTitle" xml:space="preserve">
+        <value>Synthesized audio</value>
+    </data>
+    <data name="AudioToolResultName" xml:space="preserve">
+        <value>speech.wav</value>
+    </data>
+    <data name="AudioToolSaveText" xml:space="preserve">
+        <value>Save text</value>
+    </data>
+    <data name="AudioToolSaveAudio" xml:space="preserve">
+        <value>Save audio</value>
+    </data>
+    <data name="AudioToolSaved" xml:space="preserve">
+        <value>Saved: {0}</value>
+    </data>
+    <data name="AudioToolStop" xml:space="preserve">
+        <value>Stop</value>
+    </data>
     <data name="AudioErrorNoEngine" xml:space="preserve">
         <value>audio.cpp is not installed. Install it under Local Models (Voice) in settings.</value>
     </data>
@@ -5312,6 +5411,9 @@ Enable it?</value>
     <data name="VoicePlayReferenceTip" xml:space="preserve">
         <value>Play the reference audio</value>
     </data>
+    <data name="VoiceRenameTip" xml:space="preserve">
+        <value>Rename</value>
+    </data>
     <data name="VoiceDeleteConfirm" xml:space="preserve">
         <value>Delete the voice "{0}"? Models using it will go back to their default voice.</value>
     </data>
@@ -5335,6 +5437,12 @@ Enable it?</value>
     </data>
     <data name="VoiceDrawHint" xml:space="preserve">
         <value>The model reads a sentence with no reference, so every draw is a different voice. Save the one you like and it becomes this model's voice.</value>
+    </data>
+    <data name="VoiceDrawTextHint" xml:space="preserve">
+        <value>What should the model read? (optional) Leave empty to pick a random sentence for each draw.</value>
+    </data>
+    <data name="VoiceDrawTextWatermark" xml:space="preserve">
+        <value>Custom reference sentence, leave empty for random</value>
     </data>
     <data name="VoiceDrawNoModel" xml:space="preserve">
         <value>No installed model can draw voices. You need a speech model that clones and has no built-in voices, such as VoxCPM.</value>

@@ -46,7 +46,7 @@ public sealed class SynthesizeSpeechToolTests : IDisposable
         TimeSpan duration = WavEncoder.GetDuration(await File.ReadAllBytesAsync(file, TestContext.Current.CancellationToken))!.Value;
         int sentences = _requests.Count;
         Assert.True(sentences >= 2);
-        Assert.Equal(sentences + (sentences - 1) * 0.15, duration.TotalSeconds, 0.05); //每段一秒，段间停 0.15 秒
+        Assert.Equal(sentences + (sentences - 1) * 0.15 + 0.25, duration.TotalSeconds, 0.05); //每段一秒，段间停 0.15 秒，末尾留白 0.25 秒
     }
 
     [Fact]
@@ -61,7 +61,7 @@ public sealed class SynthesizeSpeechToolTests : IDisposable
         Assert.Equal(2f, request.Speed);
         string file = Assert.Single(Directory.GetFiles(Path.Combine(_root, "draft", SynthesizeSpeechTool.AudioFolder)));
         TimeSpan duration = WavEncoder.GetDuration(await File.ReadAllBytesAsync(file, TestContext.Current.CancellationToken))!.Value;
-        Assert.Equal(0.5, duration.TotalSeconds, 0.08); //一秒的音频按两倍速补成半秒
+        Assert.Equal(0.5 + 0.25, duration.TotalSeconds, 0.08); //一秒的音频按两倍速补成半秒，末尾留白 0.25 秒
     }
 
     [Fact]
@@ -73,6 +73,19 @@ public sealed class SynthesizeSpeechToolTests : IDisposable
         Assert.Contains("Alice", result);
         Assert.DoesNotContain("Me", result); //没设声音的不列
         Assert.Empty(_requests);
+    }
+
+    [Fact]
+    public void Description_TellsAgentToPassWholeText()
+    {
+        SpeechFileSynthesizer synthesizer = new(provider => new SineProvider(provider, this));
+        AIFunction tool = (AIFunction)SynthesizeSpeechTool.Create(
+            new AgentPathResolver(Path.Combine(_root, "workspace"), Path.Combine(_root, "draft")), _self, synthesizer,
+            () => [_self, _alice]);
+
+        string description = tool.Description ?? "";
+        Assert.Contains("整段文字一次传入即可", description);
+        Assert.Contains("不要自己把长文本拆成多段", description);
     }
 
     private async Task<string> Invoke(AIFunctionArguments arguments)

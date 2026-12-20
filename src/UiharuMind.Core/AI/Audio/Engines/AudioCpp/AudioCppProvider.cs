@@ -129,12 +129,14 @@ public sealed class AudioCppProvider : IAudioProvider, IDisposable
     /// <param name="modelId">会克隆的合成模型</param>
     /// <param name="seed">随机种子：换一个就是另一个声音，同一个种子抽出来的一样</param>
     /// <param name="cancellationToken">取消</param>
+    /// <param name="text">想让它念的句子；为空按种子从参考句库里挑</param>
     /// <returns>抽到的音色</returns>
-    public async Task<VoiceDraft> DrawVoiceAsync(string modelId, int seed, CancellationToken cancellationToken)
+    public async Task<VoiceDraft> DrawVoiceAsync(string modelId, int seed, CancellationToken cancellationToken,
+        string? text = null)
     {
         AudioCppModelEntry model = FindModel(modelId);
         OpenAiCompatibleAudioClient client = await GetClientAsync(model, cancellationToken).ConfigureAwait(false);
-        return await _voices.DrawAsync(model, seed, client, cancellationToken).ConfigureAwait(false);
+        return await _voices.DrawAsync(model, seed, client, cancellationToken, text).ConfigureAwait(false);
     }
 
     private async Task<IReadOnlyList<string>> GetVoicesAsync(AudioCppModelEntry model, CancellationToken cancellationToken)

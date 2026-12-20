@@ -39,7 +39,7 @@ public static class TranscribeAudioTool
                 await TranscribeAsync(paths, transcriber, path, subtitles, cancellationToken).ConfigureAwait(false),
             ToolName,
             "把音频文件中的语音转写成文字，可选带 SRT 字幕。" +
-            $"最多处理 {AudioFileTranscriber.MaxDuration.TotalMinutes:0} 分钟。" +
+            "长音频会按窗口分段处理，没有时长限制。" +
             "视频请先提取音频（如 ffmpeg -i in.mp4 -vn -ac 1 out.wav）。");
     }
 
@@ -70,8 +70,6 @@ public static class TranscribeAudioTool
         string textFile = AgentOutputLayout.Unique(directory, stem, ".txt");
         await File.WriteAllTextAsync(textFile, text, cancellationToken).ConfigureAwait(false);
         StringBuilder result = new($"已转写 {transcript.Duration.TotalSeconds:0} 秒音频。\n");
-        if (transcript.Truncated)
-            result.Append($"只转写了前 {AudioFileTranscriber.MaxDuration.TotalMinutes:0} 分钟。\n");
         result.Append("文本: ").Append(paths.ToPortable(textFile)).Append('\n');
         if (subtitles)
         {

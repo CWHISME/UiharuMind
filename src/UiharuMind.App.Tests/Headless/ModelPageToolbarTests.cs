@@ -127,7 +127,7 @@ public class ModelPageToolbarTests : IDisposable
             createImageActions: _ => ImageModelListActions.None with { ModelRoot = models, OpenFolder = _ => { } },
             createAudioModels: page => new AudioModelListViewData(_messages, audio.Engine, audio.Store,
                 (_, _) => Task.FromResult<IReadOnlyList<string>>([]),
-                new ReadAloudService(_ => _synthesizer, _player, _messages), _ => { },
+                new ReadAloudService(_ => _synthesizer, _player, _messages), _ => { }, () => { },
                 page.ShowAudioDownloads, () => { }, null, online,
                 new AudioPreferencesViewData(new AudioSettingConfig())));
         _window = new Window { Width = 1000, Height = 680, Content = new ModelPage { DataContext = data } };

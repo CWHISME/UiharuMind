@@ -127,6 +127,49 @@ public sealed class VoiceLibrary
     }
 
     /// <summary>
+    /// 给音色改名：wav 文件和参考文字一起搬，其他音色不动
+    /// </summary>
+    /// <param name="oldName">现名（库里的名字）</param>
+    /// <param name="newName">新名（已整理）</param>
+    /// <exception cref="ArgumentException">新名不合法</exception>
+    /// <exception cref="FileNotFoundException">没有这个音色</exception>
+    /// <exception cref="IOException">新名已被占用</exception>
+    public void Rename(string oldName, string newName)
+    {
+        if (NormalizeName(oldName) != oldName) throw new ArgumentException($"Invalid voice name '{oldName}'.", nameof(oldName));
+        if (NormalizeName(newName) != newName) throw new ArgumentException($"Invalid voice name '{newName}'.", nameof(newName));
+        lock (_gate)
+        {
+            if (!Contains(oldName)) throw new FileNotFoundException($"Voice '{oldName}' does not exist.", oldName);
+            if (string.Equals(oldName, newName, StringComparison.Ordinal)) return;
+            // 音色名是文件名，Windows 上大小写不敏感，大小写之差也算重名
+            if (string.Equals(oldName, newName, StringComparison.OrdinalIgnoreCase) || Contains(newName))
+                throw new IOException($"Voice '{newName}' already exists.");
+
+            // 先改文字映射（内部是临时文件原子替换），再搬 wav；wav 搬失败就回滚文字，免得两边对不上
+            Dictionary<string, string> transcripts = ReadTranscripts();
+            string text = transcripts.GetValueOrDefault(oldName, "");
+            transcripts.Remove(oldName);
+            transcripts[newName] = text;
+            WriteTranscripts(transcripts);
+            try
+            {
+                File.Move(WavPath(oldName), WavPath(newName));
+            }
+            catch
+            {
+                Dictionary<string, string> rollback = ReadTranscripts();
+                rollback.Remove(newName);
+                rollback[oldName] = text;
+                WriteTranscripts(rollback);
+                throw;
+            }
+        }
+
+        Changed?.Invoke();
+    }
+
+    /// <summary>
     /// 删掉一个音色
     /// </summary>
     /// <param name="name">音色名</param>

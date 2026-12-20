@@ -65,6 +65,28 @@ public class AudioCppVoiceTests : IDisposable
     }
 
     [Fact]
+    public void Rename_MovesWavAndTranscript_AndRejectsTakenNames()
+    {
+        int changes = 0;
+        _library.Changed += () => changes++;
+        _library.Save("小雨", [1, 2, 3], "第一行\n第二行");
+        _library.Save("alba", [4], "hello");
+
+        _library.Rename("小雨", "小雪");
+
+        Assert.False(File.Exists(Path.Combine(_library.Directory, "小雨.wav")));
+        Assert.Equal([1, 2, 3], File.ReadAllBytes(Path.Combine(_library.Directory, "小雪.wav")));
+        Assert.Equal(["alba|hello", "小雪|第一行 第二行"],
+            File.ReadAllLines(Path.Combine(_library.Directory, VoiceLibrary.TranscriptFileName)));
+        Assert.Equal("第一行 第二行", _library.List().Single(x => x.Name == "小雪").Transcript);
+        Assert.Equal(3, changes); //两次 Save + 一次 Rename
+
+        Assert.Throws<IOException>(() => _library.Rename("小雪", "alba"));
+        Assert.Throws<FileNotFoundException>(() => _library.Rename("不存在", "x"));
+        Assert.Throws<ArgumentException>(() => _library.Rename("小雪", ".."));
+    }
+
+    [Fact]
     public void ReferenceText_DrawPool_FollowsModelLanguages()
     {
         Assert.All(Enumerable.Range(0, 20), seed =>
@@ -126,6 +148,10 @@ public class AudioCppVoiceTests : IDisposable
 
         Assert.Equal(VoiceReferenceText.ForDraw(["zh", "en"], 7), draft.Transcript);
         Assert.Equal("vox:auto:seed=7:" + draft.Transcript, System.Text.Encoding.UTF8.GetString(draft.Wav));
+
+        VoiceDraft custom = await provider.DrawVoiceAsync("vox", 7, CancellationToken.None, "自定义参考句");
+        Assert.Equal("自定义参考句", custom.Transcript);
+        Assert.Equal("vox:auto:seed=7:自定义参考句", System.Text.Encoding.UTF8.GetString(custom.Wav));
         Assert.Empty(_library.List()); //抽到的只是草稿，存不存由用户定
     }
 

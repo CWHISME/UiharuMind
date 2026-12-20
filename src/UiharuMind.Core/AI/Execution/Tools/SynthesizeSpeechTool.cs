@@ -35,7 +35,8 @@ public static class SynthesizeSpeechTool
         Func<IEnumerable<CharacterData>> characters)
     {
         return ToolJson.CreateFunction(
-            async ([Description("要合成的文字（纯文本；不识别 Markdown 标记）。")]
+            async ([Description("要合成的完整文字。可以很长，也可以带 Markdown；" +
+                                 "工具会自动清掉记号并按句切段，无需预先拆分。")]
                     string text,
                     [Description("使用哪个角色的朗读声音。省略则用你自己的声音。")]
                     string? voice = null,
@@ -48,7 +49,10 @@ public static class SynthesizeSpeechTool
                     .ConfigureAwait(false),
             ToolName,
             "把文字用某个角色的声音合成为语音音频文件（WAV），比如用于配音。" +
-            "不会出声播放。多角色配音时逐句调用一次、自行拼接文件。");
+            "整段文字一次传入即可：工具内部会自动按句切段、逐段合成，再拼成一个 WAV，" +
+            "不要自己把长文本拆成多段来多次调用。" +
+            "只有需要切换不同角色或声音时才分段多次调用，并自行拼接文件。" +
+            "不会出声播放。");
     }
 
     /// <summary>
