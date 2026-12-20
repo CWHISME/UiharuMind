@@ -138,18 +138,18 @@ public class AudioToolTests : IDisposable
     }
 
     [Fact]
-    public async Task PickText_LoadsFileContent_AndClearsPreviousResult()
+    public async Task PickText_LoadsFileContent_KeepsHistory_ButStopsReusingOldResult()
     {
         AudioToolViewData tool = Create(textFileContent: "从文件读来的文字。");
         tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Synthesize);
         tool.SpeakText = "旧文字";
         await tool.SynthesizeCommand.ExecuteAsync(null);
-        Assert.True(tool.HasResult);
+        Assert.Single(tool.Clips);
 
         await tool.PickTextCommand.ExecuteAsync(null);
 
         Assert.Equal("从文件读来的文字。", tool.SpeakText);
-        Assert.False(tool.HasResult); //换了文件，上一次的合成结果作废
+        Assert.Single(tool.Clips); //换了文件，旧结果仍留在历史里，不覆盖不丢弃
         Assert.Equal("", tool.StatusText);
     }
 
@@ -166,7 +166,7 @@ public class AudioToolTests : IDisposable
     }
 
     [Fact]
-    public async Task SwitchingMode_DiscardsInFlightResult()
+    public async Task SwitchingMode_KeepsInFlightWork()
     {
         TaskCompletionSource<SpeechFile> pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
         string output = Path.Combine(_root, "late.wav");
@@ -175,12 +175,12 @@ public class AudioToolTests : IDisposable
         tool.SpeakText = "你好";
 
         Task running = tool.SynthesizeCommand.ExecuteAsync(null);
-        tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Transcribe); //切走，代际作废
-        pending.SetResult(new SpeechFile(output, TimeSpan.FromSeconds(1))); //底层不理取消，照常返回
+        tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Transcribe); //切走不取消
+        pending.SetResult(new SpeechFile(output, TimeSpan.FromSeconds(1)));
         await running;
 
-        Assert.Null(tool.ResultPath); //过期结果没写进界面
-        Assert.False(tool.IsPlaying);
+        // 在途的活照跑，结果落回合成页签；切出去看看别的不叫「取消」
+        Assert.Equal(output, tool.ResultPath);
     }
 
     [Fact]
@@ -203,7 +203,7 @@ public class AudioToolTests : IDisposable
     [Fact]
     public async Task Failure_ShowsNotification_AndLeavesStatusClean()
     {
-        AudioToolViewData tool = Create(transcribe: (_, _, _) =>
+        AudioToolViewData tool = Create(transcribe: (_, _, _, _) =>
             Task.FromException<Transcript>(new IOException("disk on fire")));
         tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Transcribe);
         await tool.PickAudioCommand.ExecuteAsync(null);
@@ -214,12 +214,140 @@ public class AudioToolTests : IDisposable
         Assert.False(tool.IsWorking);
     }
 
+    /// <summary>
+    /// 「开始合成」还在跑就点「合成并保存」：前一单不取消，后一单排队等它出结果、直接存那份，
+    /// 不重合成一遍——先预览再落盘是这条工具最常见的路径
+    /// </summary>
+    [Fact]
+    public async Task SynthesizeAndSave_WhilePreviewInFlight_KeepsAndReusesIt()
+    {
+        TaskCompletionSource<SpeechFile> pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        string previewPath = Path.Combine(_root, "preview.wav");
+        File.WriteAllBytes(previewPath, WavEncoder.Encode(new float[24000], 24000, 1));
+        int calls = 0;
+        string target = Path.Combine(_root, "spoken.wav");
+        AudioToolViewData tool = Create(
+            synthesize: (_, _, path, _) =>
+            {
+                calls++;
+                File.WriteAllBytes(path, WavEncoder.Encode(new float[24000], 24000, 1));
+                return calls == 1 ? pending.Task : Task.FromResult(new SpeechFile(path, TimeSpan.FromSeconds(1)));
+            },
+            audioTarget: target);
+        tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Synthesize);
+        tool.SpeakText = "你好";
+
+        Task preview = tool.SynthesizeCommand.ExecuteAsync(null);
+        Task save = tool.SynthesizeAndSaveCommand.ExecuteAsync(null); //排队，不顶掉前一单
+        pending.SetResult(new SpeechFile(previewPath, TimeSpan.FromSeconds(1)));
+        await Task.WhenAll(preview, save);
+
+        Assert.Equal(1, calls); //只合成一次：保存那单复用预览结果
+        Assert.Equal(previewPath, tool.ResultPath); //前一单的结果还在
+        Assert.True(File.Exists(target)); //存出去了
+    }
+
+    [Fact]
+    public async Task Stop_DropsInFlightResult()
+    {
+        TaskCompletionSource<SpeechFile> pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        AudioToolViewData tool = Create(synthesize: (_, _, _, _) => pending.Task);
+        tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Synthesize);
+        tool.SpeakText = "你好";
+
+        Task running = tool.SynthesizeCommand.ExecuteAsync(null);
+        tool.StopCommand.Execute(null);
+        pending.SetResult(new SpeechFile(Path.Combine(_root, "late.wav"), TimeSpan.FromSeconds(1))); //底层不理取消，照常返回
+        await running;
+
+        Assert.Null(tool.ResultPath); //点了停就不落界面——取消只此一处
+        Assert.False(tool.IsWorking);
+    }
+
+    [Fact]
+    public async Task SelectedModel_FlowsToSynthesisAndTranscription()
+    {
+        AudioToolModelOption local = new("AudioCpp", "vox-1", "vox-1");
+        AudioToolModelOption service = new("service:edge", null, "edge");
+        AudioToolModelOption? seen = null;
+        AudioToolViewData tool = Create(
+            transcribe: (_, _, model, _) =>
+            {
+                seen = model;
+                return Task.FromResult(new Transcript([], TimeSpan.Zero, false));
+            },
+            ttsModels: [local, service], asrModels: [service]);
+        Assert.Equal(3, tool.TtsModels.Count); //第一项是「默认」
+        Assert.Equal(Loc.Text(LangKey.AudioVoiceDefault), tool.TtsModels[0].DisplayName);
+
+        tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Synthesize);
+        tool.SelectedTtsModel = local;
+        tool.SpeakText = "你好";
+        await tool.SynthesizeCommand.ExecuteAsync(null);
+        (_, SpeechStyle? style, _) = Assert.Single(_synthesized);
+        // 本地模型要指到本地引擎：不指的话按路由默认可能落到在线服务，模型 id 就白带了
+        Assert.Equal("AudioCpp", style?.Provider);
+        Assert.Equal("vox-1", style?.Model);
+
+        tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Transcribe);
+        tool.SelectedAsrModel = service;
+        await tool.PickAudioCommand.ExecuteAsync(null);
+        await tool.TranscribeCommand.ExecuteAsync(null);
+        Assert.Same(service, seen); //识别单带着选好的模型进底层
+    }
+
+    [Fact]
+    public void ApplyTextAndApplyAudio_ReplaceInputs_KeepSynthesisHistory()
+    {
+        AudioToolViewData tool = Create();
+        tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Synthesize);
+        tool.SpeakText = "旧文字";
+        tool.ResultPath = "/tmp/old.wav";
+        tool.ApplyText("拖进来的新文字"); //拖文件进窗走的也是这
+        Assert.Equal("拖进来的新文字", tool.SpeakText);
+        Assert.True(tool.HasResult); //合成历史保留，换输入不再把它清掉
+
+        tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Transcribe);
+        tool.TranscriptText = "旧转写";
+        tool.ApplyAudio("/music/dropped.mp3");
+        Assert.Equal("/music/dropped.mp3", tool.AudioPath);
+        Assert.False(tool.HasTranscript); //转写仍是单结果，换文件就作废
+    }
+
+    [Fact]
+    public async Task SynthesizeTwice_KeepsBothClips_NewestFirst_EachPlayableAndSavable()
+    {
+        AudioToolViewData tool = Create();
+        tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Synthesize);
+
+        tool.SpeakText = "第一句";
+        await tool.SynthesizeCommand.ExecuteAsync(null);
+        string firstPath = tool.ResultPath!;
+
+        tool.SpeakText = "第二句";
+        await tool.SynthesizeCommand.ExecuteAsync(null);
+        string secondPath = tool.ResultPath!;
+
+        Assert.Equal(2, tool.Clips.Count);
+        Assert.Equal(secondPath, tool.Clips[0].Path); //最新在最前
+        Assert.Equal(firstPath, tool.Clips[1].Path);
+        Assert.Equal("第二句", tool.Clips[0].SourceText);
+        Assert.Equal("第一句", tool.Clips[1].SourceText);
+        Assert.Equal(secondPath, tool.ResultPath); //快捷引用指向最新
+
+        // 旧的那条仍可单独另存
+        await tool.SaveClipCommand.ExecuteAsync(tool.Clips[1]);
+        Assert.Equal(File.ReadAllBytes(firstPath), File.ReadAllBytes(Path.Combine(_root, "out.wav")));
+    }
+
     private AudioToolViewData Create(
-        Func<string, bool, CancellationToken, Task<Transcript>>? transcribe = null,
+        Func<string, bool, AudioToolModelOption?, CancellationToken, Task<Transcript>>? transcribe = null,
         Func<string, SpeechStyle?, string, CancellationToken, Task<SpeechFile>>? synthesize = null,
-        string? textTarget = null, string? audioTarget = null, string? textFileContent = null) =>
+        string? textTarget = null, string? audioTarget = null, string? textFileContent = null,
+        IReadOnlyList<AudioToolModelOption>? ttsModels = null, IReadOnlyList<AudioToolModelOption>? asrModels = null,
+        AudioToolPreview? preview = null) =>
         new(
-            transcribe ?? ((path, subtitles, _) =>
+            transcribe ?? ((path, subtitles, _, _) =>
             {
                 _transcribed.Add((path, subtitles));
                 return Task.FromResult(new Transcript(
@@ -243,5 +371,77 @@ public class AudioToolTests : IDisposable
                 _ => { }),
             ["小雨", "alba"],
             Path.Combine(_root, "preview"),
-            _messages);
+            _messages, ttsModels, asrModels, preview);
+
+    [Fact]
+    public async Task PreviewVoice_UsesSelectedVoice_AndStopOnSecondTap()
+    {
+        List<(object Owner, string Text, SpeechStyle? Style)> previews = [];
+        TaskCompletionSource<bool> playing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        AudioToolPreview preview = new(
+            (owner, text, style) =>
+            {
+                previews.Add((owner, text, style));
+                return playing.Task; //朗读是播完才返回，保持「正在播」
+            },
+            () => { });
+        AudioToolViewData tool = Create(preview: preview);
+        tool.SelectedVoice = tool.Voices.Single(x => x.Id == "小雨");
+
+        _ = tool.PreviewVoiceCommand.ExecuteAsync(null);
+        Assert.Single(previews);
+        Assert.Equal("小雨", previews[0].Style?.Voice);
+        Assert.Same(tool.SelectedVoice, previews[0].Owner); //同一音色再点是停
+        Assert.True(tool.IsPreviewingVoice);
+
+        _ = tool.PreviewVoiceCommand.ExecuteAsync(null);
+        Assert.Equal(2, previews.Count);
+        Assert.False(tool.IsPreviewingVoice);
+        playing.SetResult(true);
+    }
+
+    [Fact]
+    public async Task ChangingVoice_StopsPreviousPreview()
+    {
+        int stops = 0;
+        TaskCompletionSource<bool> playing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        AudioToolPreview preview = new((_, _, _) => playing.Task, () => stops++);
+        AudioToolViewData tool = Create(preview: preview);
+
+        _ = tool.PreviewVoiceCommand.ExecuteAsync(null); //默认音色试听中
+        Assert.True(tool.IsPreviewingVoice);
+        tool.SelectedVoice = tool.Voices.Single(x => x.Id == "alba");
+
+        Assert.Equal(1, stops); //换了音色，旧的那段立刻停
+        Assert.False(tool.IsPreviewingVoice);
+        playing.SetResult(true);
+    }
+
+    [Fact]
+    public async Task Tabs_KeepSeparateQueues_StopOnlyAffectsCurrentTab()
+    {
+        TaskCompletionSource<SpeechFile> pendingSynth = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<Transcript> pendingTrans = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        AudioToolViewData tool = Create(
+            synthesize: (_, _, _, _) => pendingSynth.Task,
+            transcribe: (_, _, _, _) => pendingTrans.Task);
+        tool.SpeakText = "你好";
+        Task synth = tool.SynthesizeCommand.ExecuteAsync(null);
+
+        tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Transcribe);
+        tool.AudioPath = "/music/talk.mp3";
+        Task trans = tool.TranscribeCommand.ExecuteAsync(null);
+        Assert.True(tool.IsWorking);
+
+        tool.StopCommand.Execute(null); //停在转写页，只取消转写这一单
+        pendingTrans.SetException(new OperationCanceledException());
+        pendingSynth.SetResult(new SpeechFile("/tmp/keep.wav", TimeSpan.FromSeconds(1)));
+        await Task.WhenAll(synth, trans);
+
+        Assert.Equal("/tmp/keep.wav", tool.ResultPath); //合成那单照常落结果
+        Assert.Equal("", tool.TranscriptText); //转写那单被停，没落结果
+
+        tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Synthesize);
+        Assert.False(tool.IsWorking);
+    }
 }

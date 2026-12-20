@@ -5217,6 +5217,9 @@
     <data name="AudioToolVoicePlaceholder" xml:space="preserve">
         <value>音色名，留空用默认</value>
     </data>
+    <data name="AudioToolModel" xml:space="preserve">
+        <value>模型</value>
+    </data>
     <data name="AudioToolStartSynthesize" xml:space="preserve">
         <value>开始合成</value>
     </data>

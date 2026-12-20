@@ -5222,6 +5222,9 @@ Enable it?</value>
     <data name="AudioToolVoicePlaceholder" xml:space="preserve">
         <value>Voice name, leave empty for default</value>
     </data>
+    <data name="AudioToolModel" xml:space="preserve">
+        <value>Model</value>
+    </data>
     <data name="AudioToolStartSynthesize" xml:space="preserve">
         <value>Synthesize</value>
     </data>

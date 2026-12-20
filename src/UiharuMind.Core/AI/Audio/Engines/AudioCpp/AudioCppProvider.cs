@@ -69,7 +69,9 @@ public sealed class AudioCppProvider : IAudioProvider, IDisposable
     public async Task<AudioTranscriptionResult> TranscribeAsync(
         AudioTranscriptionRequest request, CancellationToken cancellationToken)
     {
-        AudioCppModelEntry model = _engine.Models.Resolve(EAudioCppTask.Asr);
+        AudioCppModelEntry model = string.IsNullOrEmpty(request.Model)
+            ? _engine.Models.Resolve(EAudioCppTask.Asr)
+            : FindModel(request.Model, EAudioCppTask.Asr);
         OpenAiCompatibleAudioClient client = await GetClientAsync(model, cancellationToken).ConfigureAwait(false);
         Dictionary<string, string> options = TunedOptions(model, _engine.Models.GetFamily(model));
         if (options.Count == 0)
@@ -118,10 +120,10 @@ public sealed class AudioCppProvider : IAudioProvider, IDisposable
         GetVoicesAsync(FindModel(modelId), cancellationToken);
 
     // 缓存里没有就重扫一次（可能刚下完）
-    private AudioCppModelEntry FindModel(string modelId) =>
+    private AudioCppModelEntry FindModel(string modelId, EAudioCppTask task = EAudioCppTask.Tts) =>
         _engine.Models.GetModels().FirstOrDefault(x => x.Id == modelId) ??
         _engine.Models.GetModels(true).FirstOrDefault(x => x.Id == modelId) ??
-        throw new AudioModelMissingException(EAudioCppTask.Tts);
+        throw new AudioModelMissingException(task);
 
     /// <summary>
     /// 抽一个音色：让模型不带参考音频、用随机种子念一句参考句。满意就存进音色库，之后照它克隆，声音就固定了

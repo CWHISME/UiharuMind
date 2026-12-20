@@ -1,4 +1,5 @@
 using System.Linq;
+using System.Text;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
@@ -26,24 +27,7 @@ public class AudioToolWindowTests : IDisposable
     {
         HeadlessUi.RunAsync(async () =>
         {
-            AudioToolViewData data = new(
-                (_, _, _) => Task.FromResult(new Transcript([], TimeSpan.Zero, false)),
-                (_, _, path, _) =>
-                {
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    File.WriteAllBytes(path, UiharuMind.Core.AI.Audio.WavEncoder.Encode(new float[2400], 24000, 1));
-                    return Task.FromResult(new SpeechFile(path, TimeSpan.FromSeconds(0.1)));
-                },
-                new RecordingAudioPlayer(),
-                new AudioToolActions(
-                    () => Task.FromResult<string?>("talk.wav"),
-                    () => Task.FromResult<string?>("从文件读来的文字。"),
-                    _ => Task.FromResult<string?>(null),
-                    _ => Task.FromResult<string?>(null),
-                    _ => { }),
-                [],
-                Path.Combine(Path.GetTempPath(), "uiharu-audio-tool-headless"),
-                new RecordingMessageService());
+            AudioToolViewData data = CreateData();
 
             _window = new AudioToolWindow { DataContext = data };
             _window.Show();
@@ -59,10 +43,13 @@ public class AudioToolWindowTests : IDisposable
             Dispatcher.UIThread.RunJobs();
             Assert.Equal("从文件读来的文字。", data.SpeakText);
 
-            // 造一个合成结果，确认结果卡片显示的是文件名而不是临时目录全路径
+            // 连造两个合成结果：两条都留在列表里，最新在最上，各自可试听/另存
             data.SpeakText = "你好";
             await data.SynthesizeCommand.ExecuteAsync(null);
+            data.SpeakText = "今天天气不错";
+            await data.SynthesizeCommand.ExecuteAsync(null);
             Dispatcher.UIThread.RunJobs();
+            Assert.Equal(2, data.Clips.Count);
             Assert.True(data.HasResult);
             Capture("audio-tool-synthesize-result");
 
@@ -74,6 +61,88 @@ public class AudioToolWindowTests : IDisposable
             Capture("audio-tool-transcribe");
         });
     }
+
+    /// <summary>
+    /// 大文本（选文件后填入正文）必须仍被窗口高度约束住，LongTextView 才能按行虚拟化。
+    /// 若外层再套 ScrollViewer 或只给 MinHeight，控件会拿到无限测量高度、把几十万行全量排版 → 卡死。
+    /// 这条断言守住「编辑器的高度来自窗口，而不是来自正文」这个不变量。
+    /// </summary>
+    [Fact]
+    public void LargeText_EditorHeightIsBoundedByWindow()
+    {
+        HeadlessUi.Run(() =>
+        {
+            AudioToolViewData data = CreateData();
+            // 造一份"大文件"：3 万行，足以让无虚拟化的排版慢到不可用
+            StringBuilder big = new();
+            for (int i = 0; i < 30_000; i++) big.Append("这是第 ").Append(i).Append(" 行的朗读文本。\n");
+            data.SpeakText = big.ToString();
+
+            _window = new AudioToolWindow { DataContext = data };
+            _window.Show();
+            Dispatcher.UIThread.RunJobs();
+            _window.UpdateLayout();
+
+            // 当前可见的合成页编辑器：高度必须远小于正文全量高度，说明 viewport 有限、虚拟化生效
+            LongTextView editor = _window.GetVisualDescendants().OfType<LongTextView>()
+                .First(v => v.IsVisible && v.Bounds.Height > 0);
+            Assert.True(editor.Bounds.Height < _window.Height,
+                $"编辑器高 {editor.Bounds.Height}，应受窗口（{_window.Height}）约束，而非被正文撑开");
+        });
+    }
+
+    /// <summary>
+    /// 音色试听的 play / stop 两个 icon 必须互斥：以前 play 绑的是「有没有试听服务」常为真，
+    /// 试听时两个叠在一块。点一下后只该剩 stop
+    /// </summary>
+    [Fact]
+    public void PreviewIcon_SwitchesToStop_WhilePreviewing()
+    {
+        HeadlessUi.Run(() =>
+        {
+            TaskCompletionSource<bool> playing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            AudioToolViewData data = CreateData(
+                preview: new AudioToolPreview((_, _, _) => playing.Task, () => { }));
+            _window = new AudioToolWindow { DataContext = data };
+            _window.Show();
+            Dispatcher.UIThread.RunJobs();
+
+            ThemedIconButton play = _window.GetVisualDescendants().OfType<ThemedIconButton>()
+                .Single(x => x.IconName == "play" && ReferenceEquals(x.Command, data.PreviewVoiceCommand));
+            ThemedIconButton stop = _window.GetVisualDescendants().OfType<ThemedIconButton>()
+                .Single(x => x.IconName == "stop" && ReferenceEquals(x.Command, data.PreviewVoiceCommand));
+            Assert.True(play.IsVisible);
+            Assert.False(stop.IsVisible);
+
+            _ = data.PreviewVoiceCommand.ExecuteAsync(null);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(play.IsVisible);
+            Assert.True(stop.IsVisible); //试听中只显示停止
+            Capture("audio-tool-previewing");
+
+            playing.SetResult(true);
+        });
+    }
+
+    private static AudioToolViewData CreateData(AudioToolPreview? preview = null) => new(
+        (_, _, _, _) => Task.FromResult(new Transcript([], TimeSpan.Zero, false)),
+        (_, _, path, _) =>
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, UiharuMind.Core.AI.Audio.WavEncoder.Encode(new float[2400], 24000, 1));
+            return Task.FromResult(new SpeechFile(path, TimeSpan.FromSeconds(0.1)));
+        },
+        new RecordingAudioPlayer(),
+        new AudioToolActions(
+            () => Task.FromResult<string?>("talk.wav"),
+            () => Task.FromResult<string?>("从文件读来的文字。"),
+            _ => Task.FromResult<string?>(null),
+            _ => Task.FromResult<string?>(null),
+            _ => { }),
+        [],
+        Path.Combine(Path.GetTempPath(), "uiharu-audio-tool-headless"),
+        new RecordingMessageService(),
+        preview: preview ?? new AudioToolPreview((_, _, _) => Task.FromResult(true), () => { }));
 
     private void Capture(string name)
     {

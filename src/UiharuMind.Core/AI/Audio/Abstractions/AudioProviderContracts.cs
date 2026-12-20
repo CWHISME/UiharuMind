@@ -56,7 +56,10 @@ public sealed record AudioSynthesisResult(Stream Audio, EAudioFormat Format, int
     float PlaybackSpeed = 1f);
 
 /// <summary>一次听写请求：音频流 + 格式。流由调用方负责释放</summary>
-public sealed record AudioTranscriptionRequest(Stream Audio, EAudioFormat Format);
+/// <param name="Audio">音频流</param>
+/// <param name="Format">格式</param>
+/// <param name="Model">provider 自己的模型 id（试听某个非默认模型时用）；空 = provider 当前的默认</param>
+public sealed record AudioTranscriptionRequest(Stream Audio, EAudioFormat Format, string? Model = null);
 
 /// <summary>一次听写结果</summary>
 public sealed record AudioTranscriptionResult(string Text);

@@ -52,17 +52,20 @@ public sealed class AudioFileTranscriber
 
     private readonly Func<IAudioProvider> _asr;
     private readonly Func<string, int, IAudioFileReader> _openReader;
+    private readonly string? _model; //provider 自己的模型 id；null 用 provider 默认
     private readonly TimeSpan _window;
     private readonly TimeSpan _overlap; //窗长的 1/30：默认 5 分钟即 10 秒
 
     /// <param name="asr">识别用的 provider（每次现取）</param>
     /// <param name="openReader">打开流式读取器；null 用 SoundFlow</param>
     /// <param name="window">每窗多长；null 为 5 分钟（测试可用小值）</param>
+    /// <param name="model">provider 自己的模型 id；null 用 provider 当前的默认</param>
     public AudioFileTranscriber(Func<IAudioProvider> asr,
-        Func<string, int, IAudioFileReader>? openReader = null, TimeSpan? window = null)
+        Func<string, int, IAudioFileReader>? openReader = null, TimeSpan? window = null, string? model = null)
     {
         _asr = asr;
         _openReader = openReader ?? SoundFlowAudioFile.OpenReader;
+        _model = model;
         _window = window ?? WindowDuration;
         _overlap = _window / 30;
     }
@@ -118,7 +121,7 @@ public sealed class AudioFileTranscriber
 
                     using MemoryStream wav = new(WavEncoder.Encode(samples.AsSpan(span.Start, span.Length), SampleRate, 1), false);
                     AudioTranscriptionResult result = await asr.TranscribeAsync(
-                        new AudioTranscriptionRequest(wav, EAudioFormat.Wav), cancellationToken).ConfigureAwait(false);
+                        new AudioTranscriptionRequest(wav, EAudioFormat.Wav, _model), cancellationToken).ConfigureAwait(false);
                     string text = result.Text.Trim();
                     if (text.Length > 0)
                         segments.Add(new TranscriptSegment(At(offset + span.Start), At(offset + span.End), text));

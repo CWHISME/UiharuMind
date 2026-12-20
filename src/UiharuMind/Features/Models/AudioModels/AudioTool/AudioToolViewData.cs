@@ -1,15 +1,12 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
+using System.ComponentModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using UiharuMind.Core.AI.Audio;
-using UiharuMind.Core.AI.Execution;
-using UiharuMind.Features.Audio;
-using UiharuMind.Features.Models.AudioModels.Voices;
 using UiharuMind.Generated;
 using UiharuMind.Shared.Services;
 
@@ -42,10 +39,19 @@ public sealed record AudioToolModeOption(EAudioToolMode Mode, string Title);
 public sealed record AudioToolVoiceOption(string Id, string DisplayName);
 
 /// <summary>
+/// 模型下拉里的一项：Provider 与 Model 都为空表示「默认」（用哪个跟应用设置走）；
+/// 本地模型两个都填（Provider 指到本地引擎），在线服务只填 Provider
+/// </summary>
+/// <param name="Provider">用哪个：本地引擎 id 或在线服务 id；null 跟默认</param>
+/// <param name="Model">本地模型 id；null 由引擎按语种挑</param>
+/// <param name="DisplayName">显示名</param>
+public sealed record AudioToolModelOption(string? Provider, string? Model, string DisplayName);
+
+/// <summary>
 /// 音频工具里要走界面的动作，由组装入口备齐
 /// </summary>
 /// <param name="PickAudio">挑一个音频文件；取消为 null</param>
-/// <param name="PickTextFile">挑一个文本文件并按内容探测编码读出正文；取消或不是文本为 null</param>
+/// <param name="PickTextFile">挑一个文本文件并按编码探测读出正文；取消或不是文本为 null</param>
 /// <param name="SaveText">存文本，参数是建议文件名；返回路径，取消为 null</param>
 /// <param name="SaveAudio">存音频，参数是建议文件名；返回路径，取消为 null</param>
 /// <param name="OpenFolder">打开目录</param>
@@ -57,99 +63,50 @@ public sealed record AudioToolActions(
     Action<string> OpenFolder);
 
 /// <summary>
-/// 音频工具：把音频转成文字，或把文字合成语音。两条路都走 AudioExtension 用的那套服务，
-/// 结果先在窗里预览，再另存成文件
+/// 音频工具的外壳：只管页签切换、界面动作与生命周期。合成、转写各有独立数据层模型，
+/// 自己的队列、取消、结果互不干扰；切页签和关窗口都不会动在途的活
 /// </summary>
 public partial class AudioToolViewData : ObservableObject, IDisposable
 {
-    private readonly Func<string, bool, CancellationToken, Task<Transcript>> _transcribe;
-    private readonly Func<string, SpeechStyle?, string, CancellationToken, Task<SpeechFile>> _synthesize;
-    private readonly AudioToolActions _actions;
-    private readonly IMessageService _messages;
-    private readonly VoiceClipPlayer _clips;
-    private readonly object _previewOwner = new(); //试听合成结果的播放归属
+    private readonly AudioSynthesizeModel _synthesize;
+    private readonly AudioTranscribeModel _transcribe;
+    private readonly Action<string> _openFolder;
     private readonly string _outputDirectory;
-    private CancellationTokenSource? _work; //转写、合成这些后台活，关窗时取消
-    private int _generation; //代际号：取消后在途回调即便照常返回也丢弃
-    private Transcript? _transcript;
-    private byte[]? _previewWav;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsTranscribeMode), nameof(IsSynthesizeMode), nameof(SelectedModeOption))]
+    [NotifyPropertyChangedFor(nameof(IsTranscribeMode), nameof(IsSynthesizeMode), nameof(SelectedModeOption),
+        nameof(IsWorking), nameof(StatusText))]
     private EAudioToolMode _mode = EAudioToolMode.Synthesize; //默认停在第一个页签：文字转语音
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanTranscribe))]
-    [NotifyCanExecuteChangedFor(nameof(TranscribeCommand), nameof(TranscribeAndSaveCommand))]
-    private string _audioPath = "";
-
-    [ObservableProperty] private bool _subtitles;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasTranscript), nameof(CanSaveText))]
-    [NotifyCanExecuteChangedFor(nameof(SaveTextCommand))]
-    private string _transcriptText = "";
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanSynthesize))]
-    [NotifyCanExecuteChangedFor(nameof(SynthesizeCommand), nameof(SynthesizeAndSaveCommand))]
-    private string _speakText = "";
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanTranscribe), nameof(CanSynthesize))]
-    [NotifyCanExecuteChangedFor(nameof(TranscribeCommand), nameof(TranscribeAndSaveCommand), nameof(SynthesizeCommand),
-        nameof(SynthesizeAndSaveCommand), nameof(SaveTextCommand), nameof(SaveAudioCommand))]
-    private bool _isWorking;
-
-    [ObservableProperty] private string _statusText = "";
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(HasResult), nameof(CanSaveAudio), nameof(ResultName))]
-    [NotifyCanExecuteChangedFor(nameof(SaveAudioCommand))]
-    private string? _resultPath;
-
-    [ObservableProperty] private string _resultDurationText = "";
-    [ObservableProperty] private bool _isPlaying;
-
     /// <summary>构造音频工具的数据，所有服务与系统调用都由组装入口备齐</summary>
-    /// <param name="transcribe">转写：文件、要不要字幕时间轴、取消 → 结果</param>
+    /// <param name="transcribe">转写：文件、要不要字幕时间轴、选了哪个模型、取消 → 结果</param>
     /// <param name="synthesize">合成：文字、声音、存到哪、取消 → 结果</param>
-    /// <param name="player">试听合成结果</param>
+    /// <param name="player">放合成结果</param>
     /// <param name="actions">界面上挑文件、存文件、开目录的动作</param>
     /// <param name="voiceOptions">可选音色（音色库 + 模型页配过的）；空为默认</param>
     /// <param name="outputDirectory">合成结果先落在这，用户另存才成资产</param>
     /// <param name="messages">提示</param>
-    public AudioToolViewData(Func<string, bool, CancellationToken, Task<Transcript>> transcribe,
+    /// <param name="ttsModelOptions">可选合成模型（本地模型 + 在线服务）；null 只剩「默认」</param>
+    /// <param name="asrModelOptions">可选识别模型（本地模型 + 在线服务）；null 只剩「默认」</param>
+    /// <param name="preview">音色试听；null 不显示试听按钮</param>
+    public AudioToolViewData(Func<string, bool, AudioToolModelOption?, CancellationToken, Task<Transcript>> transcribe,
         Func<string, SpeechStyle?, string, CancellationToken, Task<SpeechFile>> synthesize, IAudioPlayer player,
         AudioToolActions actions, IReadOnlyList<string> voiceOptions, string outputDirectory,
-        IMessageService messages)
+        IMessageService messages, IReadOnlyList<AudioToolModelOption>? ttsModelOptions = null,
+        IReadOnlyList<AudioToolModelOption>? asrModelOptions = null, AudioToolPreview? preview = null)
     {
-        _transcribe = transcribe;
-        _synthesize = synthesize;
-        _actions = actions;
+        _openFolder = actions.OpenFolder;
         _outputDirectory = outputDirectory;
-        _messages = messages;
-        _clips = new VoiceClipPlayer(player);
-        _clips.Changed += OnClipsChanged;
-        Voices =
-        [
-            new AudioToolVoiceOption("", Loc.Text(LangKey.AudioVoiceDefault)),
-            .. voiceOptions.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal)
-                .Select(x => new AudioToolVoiceOption(x, x))
-        ];
-        _selectedVoice = Voices[0];
+        AudioToolModelOption defaultModel = new(null, null, Loc.Text(LangKey.AudioVoiceDefault));
+        _synthesize = new AudioSynthesizeModel(synthesize, actions.PickTextFile, actions.SaveAudio, player,
+            voiceOptions, [defaultModel, .. ttsModelOptions ?? []], outputDirectory, messages, preview);
+        _transcribe = new AudioTranscribeModel(transcribe, actions.PickAudio, actions.SaveText,
+            [defaultModel, .. asrModelOptions ?? []], messages);
+        _synthesize.PropertyChanged += OnChildChanged;
+        _transcribe.PropertyChanged += OnChildChanged;
     }
 
-    /// <summary>
-    /// 音色候选：第一项是「默认」，后面是音色库和模型已配音色
-    /// </summary>
-    public IReadOnlyList<AudioToolVoiceOption> Voices { get; }
-
-    [ObservableProperty] private AudioToolVoiceOption _selectedVoice;
-
-    /// <summary>
-    /// 模式切换
-    /// </summary>
+    /// <summary>模式切换</summary>
     public IReadOnlyList<AudioToolModeOption> Modes { get; } =
     [
         new(EAudioToolMode.Synthesize, Loc.Text(LangKey.AudioToolSynthesizeMode)),
@@ -169,226 +126,153 @@ public partial class AudioToolViewData : ObservableObject, IDisposable
 
     public bool IsSynthesizeMode => Mode == EAudioToolMode.Synthesize;
 
-    public bool HasTranscript => TranscriptText.Length > 0;
+    // 状态栏跟随当前页签：两个子模型各报各的，互不覆盖
+    public string StatusText => IsSynthesizeMode ? _synthesize.StatusText : _transcribe.StatusText;
 
-    public bool HasResult => ResultPath != null;
+    public bool IsWorking => IsSynthesizeMode ? _synthesize.IsWorking : _transcribe.IsWorking;
 
-    /// <summary>结果卡片上显示的名字：友好标签，完整路径放提示里</summary>
-    public string ResultName => ResultPath == null ? "" : Loc.Text(LangKey.AudioToolResultName);
-
-    public bool CanTranscribe => AudioPath.Length > 0 && !IsWorking;
-
-    public bool CanSynthesize => SpeakText.Trim().Length > 0 && !IsWorking;
-
-    public bool CanSaveText => HasTranscript && !IsWorking;
-
-    public bool CanSaveAudio => ResultPath != null && !IsWorking;
-
-    partial void OnModeChanged(EAudioToolMode value)
-    {
-        _generation++; //在途结果作废，即便底层不理 cancel 也不写进新模式的界面
-        _work?.Cancel();
-        _clips.Stop();
-    }
-
-    /// <summary>
-    /// 关窗：停试听、取消后台活
-    /// </summary>
+    /// <summary>真关窗（应用退出、LRU 清缓存）才停两边的活；普通关窗只是隐藏，活照跑</summary>
     public void Dispose()
     {
-        _work?.Cancel();
-        _clips.Stop();
-        _clips.Changed -= OnClipsChanged;
+        _synthesize.PropertyChanged -= OnChildChanged;
+        _transcribe.PropertyChanged -= OnChildChanged;
+        _synthesize.Dispose();
+        _transcribe.Dispose();
     }
 
-    [RelayCommand]
-    private async Task PickAudio()
+    /// <summary>用一个音频文件当转写输入（拖进来也走这），作废转写页上一次结果</summary>
+    /// <param name="path">音频文件</param>
+    public void ApplyAudio(string path) => _transcribe.ApplyAudio(path);
+
+    /// <summary>用一段文字当合成输入（拖文本文件进来也走这），作废合成页上一次结果</summary>
+    /// <param name="text">要合成的文字</param>
+    public void ApplyText(string text) => _synthesize.ApplyText(text);
+
+    // -------- 合成页：属性与命令转发给独立的数据层模型 --------
+    public IReadOnlyList<AudioToolVoiceOption> Voices => _synthesize.Voices;
+
+    public AudioToolVoiceOption SelectedVoice
     {
-        if (IsWorking) return;
-        string? path = await _actions.PickAudio();
-        if (path == null) return;
-        AudioPath = path;
-        _transcript = null;
-        TranscriptText = "";
-        StatusText = "";
+        get => _synthesize.SelectedVoice;
+        set => _synthesize.SelectedVoice = value;
     }
 
-    // 挑文本文件：内容由组装入口按编码探测读出，不看后缀；换文件就作废上一次的结果
-    [RelayCommand]
-    private async Task PickText()
+    public IReadOnlyList<AudioToolModelOption> TtsModels => _synthesize.TtsModels;
+
+    public AudioToolModelOption SelectedTtsModel
     {
-        if (IsWorking) return;
-        string? text = await _actions.PickTextFile();
-        if (text == null) return;
-        SpeakText = text;
-        ResultPath = null;
-        ResultDurationText = "";
-        _previewWav = null;
-        StatusText = "";
+        get => _synthesize.SelectedTtsModel;
+        set => _synthesize.SelectedTtsModel = value;
     }
 
-    // 先问存哪再转写，一步到位落盘；不做预览
-    [RelayCommand(CanExecute = nameof(CanTranscribe))]
-    private async Task TranscribeAndSave()
+    public string SpeakText
     {
-        if (!CanTranscribe) return;
-        string stem = Path.GetFileNameWithoutExtension(AudioPath) is { Length: > 0 } value ? value : "transcript";
-        string? target = await _actions.SaveText(stem + ".txt");
-        if (target == null) return;
-        await Run(async (token, generation) =>
-        {
-            Transcript result = await _transcribe(AudioPath, Subtitles, token);
-            if (token.IsCancellationRequested || generation != _generation) return;
-            await WriteTranscript(result, result.Text, target, token);
-            if (token.IsCancellationRequested || generation != _generation) return;
-            StatusText = Loc.Text(LangKey.AudioToolSaved, target);
-        }, LangKey.AudioToolTranscribeFailed);
+        get => _synthesize.SpeakText;
+        set => _synthesize.SpeakText = value;
     }
 
-    [RelayCommand(CanExecute = nameof(CanTranscribe))]
-    private async Task Transcribe() => await Run(async (token, generation) =>
-    {
-        Transcript result = await _transcribe(AudioPath, Subtitles, token);
-        if (token.IsCancellationRequested || generation != _generation) return;
-        _transcript = result;
-        TranscriptText = result.Text;
-        StatusText = Loc.Text(LangKey.AudioToolTranscribed, result.Duration.TotalSeconds.ToString("0.0"));
-    }, LangKey.AudioToolTranscribeFailed);
+    /// <summary>合成结果列表，最新在最前；每条可独立试听、另存</summary>
+    public System.Collections.ObjectModel.ObservableCollection<AudioToolClip> Clips => _synthesize.Clips;
 
-    // 先问存哪再合成，一步到位落盘；不做预览、不占临时目录
-    [RelayCommand(CanExecute = nameof(CanSynthesize))]
-    private async Task SynthesizeAndSave()
+    public string? ResultPath
     {
-        if (!CanSynthesize) return;
-        string? target = await _actions.SaveAudio(Path.GetFileNameWithoutExtension(SpeakText) + ".wav");
-        if (target == null) return;
-        SpeechStyle style = new() { Voice = string.IsNullOrWhiteSpace(SelectedVoice?.Id) ? null : SelectedVoice.Id.Trim() };
-        await Run(async (token, generation) =>
-        {
-            SpeechFile file = await _synthesize(SpeakText, style, target, token);
-            if (token.IsCancellationRequested || generation != _generation) return;
-            StatusText = Loc.Text(LangKey.AudioToolSaved, target);
-        }, LangKey.AudioToolSynthesizeFailed);
+        get => _synthesize.ResultPath;
+        set => _synthesize.ResultPath = value;
     }
 
-    [RelayCommand(CanExecute = nameof(CanSynthesize))]
-    private async Task Synthesize() => await Run(async (token, generation) =>
+    public string ResultDurationText
     {
-        Directory.CreateDirectory(_outputDirectory);
-        string name = $"speech-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.wav";
-        SpeechStyle style = new() { Voice = string.IsNullOrWhiteSpace(SelectedVoice?.Id) ? null : SelectedVoice.Id.Trim() };
-        SpeechFile file = await _synthesize(SpeakText, style, Path.Combine(_outputDirectory, name), token);
-        if (token.IsCancellationRequested || generation != _generation) return;
-        ResultPath = file.Path;
-        ResultDurationText = Loc.Text(LangKey.VoiceSeconds, file.Duration.TotalSeconds.ToString("0.0"));
-        _previewWav = await File.ReadAllBytesAsync(file.Path, token);
-        if (token.IsCancellationRequested || generation != _generation) return;
-        StatusText = Loc.Text(LangKey.AudioToolSynthesized, file.Duration.TotalSeconds.ToString("0.0"));
-        await Play();
-    }, LangKey.AudioToolSynthesizeFailed);
-
-    [RelayCommand(CanExecute = nameof(CanSaveText))]
-    private async Task SaveText()
-    {
-        if (!CanSaveText) return;
-        string stem = Path.GetFileNameWithoutExtension(AudioPath) is { Length: > 0 } value ? value : "transcript";
-        string? path = await _actions.SaveText(stem + ".txt");
-        if (path == null) return;
-        try
-        {
-            await WriteTranscript(_transcript, TranscriptText, path, CancellationToken.None);
-            _messages.ShowNotification(Loc.Text(LangKey.AudioToolSaved, path), severity: MessageSeverity.Success);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            _messages.ShowNotification(e.Message, severity: MessageSeverity.Error);
-        }
+        get => _synthesize.ResultDurationText;
+        set => _synthesize.ResultDurationText = value;
     }
 
-    // text 是实际要存的全文（预览保存时是用户改过的），有段落就再写一份同名 srt
-    private static async Task WriteTranscript(Transcript? transcript, string text, string path,
-        CancellationToken cancellationToken)
+    public bool IsPlaying => _synthesize.IsPlaying;
+
+    public bool IsPreviewingVoice => _synthesize.IsPreviewingVoice;
+
+    public bool CanPreviewVoice => _synthesize.CanPreviewVoice;
+
+    public bool HasResult => _synthesize.HasResult;
+
+    public bool CanSynthesize => _synthesize.CanSynthesize;
+
+    public bool CanSaveAudio => _synthesize.CanSaveAudio;
+
+    public string ResultName => _synthesize.ResultName;
+
+    public IAsyncRelayCommand PickTextCommand => _synthesize.PickTextCommand;
+
+    public IAsyncRelayCommand SynthesizeCommand => _synthesize.SynthesizeCommand;
+
+    public IAsyncRelayCommand SynthesizeAndSaveCommand => _synthesize.SynthesizeAndSaveCommand;
+
+    public IAsyncRelayCommand SaveAudioCommand => _synthesize.SaveAudioCommand;
+
+    public IAsyncRelayCommand PlayCommand => _synthesize.PlayCommand;
+
+    // 列表里每条结果各自试听、另存（参数是那一条 AudioToolClip）
+    public IAsyncRelayCommand<AudioToolClip> PlayClipCommand => _synthesize.PlayClipCommand;
+
+    public IAsyncRelayCommand<AudioToolClip> SaveClipCommand => _synthesize.SaveClipCommand;
+
+    public IAsyncRelayCommand PreviewVoiceCommand => _synthesize.PreviewVoiceCommand;
+
+    // -------- 转写页 --------
+    public IReadOnlyList<AudioToolModelOption> AsrModels => _transcribe.AsrModels;
+
+    public AudioToolModelOption SelectedAsrModel
     {
-        await File.WriteAllTextAsync(path, text, cancellationToken);
-        if (transcript is { Segments.Count: > 0 })
-            await File.WriteAllTextAsync(Path.ChangeExtension(path, ".srt"), TranscribeAudioTool.ToSrt(transcript.Segments),
-                cancellationToken);
+        get => _transcribe.SelectedAsrModel;
+        set => _transcribe.SelectedAsrModel = value;
     }
 
-    [RelayCommand(CanExecute = nameof(CanSaveAudio))]
-    private async Task SaveAudio()
+    public string AudioPath
     {
-        if (!CanSaveAudio || ResultPath is not { } source) return;
-        string? path = await _actions.SaveAudio(Path.GetFileName(source));
-        if (path == null) return;
-        try
-        {
-            File.Copy(source, path, true);
-            _messages.ShowNotification(Loc.Text(LangKey.AudioToolSaved, path), severity: MessageSeverity.Success);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            _messages.ShowNotification(e.Message, severity: MessageSeverity.Error);
-        }
+        get => _transcribe.AudioPath;
+        set => _transcribe.AudioPath = value;
     }
 
-    [RelayCommand(AllowConcurrentExecutions = true)]
-    private async Task Play()
+    public bool Subtitles
     {
-        if (_previewWav == null) return;
-        try
-        {
-            await _clips.ToggleAsync(_previewOwner, _previewWav);
-        }
-        catch (Exception e) when (e is AudioDeviceException or InvalidOperationException)
-        {
-            _messages.ShowNotification(AudioErrorText.Describe(e), severity: MessageSeverity.Error);
-        }
+        get => _transcribe.Subtitles;
+        set => _transcribe.Subtitles = value;
     }
 
+    public string TranscriptText
+    {
+        get => _transcribe.TranscriptText;
+        set => _transcribe.TranscriptText = value;
+    }
+
+    public bool HasTranscript => _transcribe.HasTranscript;
+
+    public bool CanTranscribe => _transcribe.CanTranscribe;
+
+    public bool CanSaveText => _transcribe.CanSaveText;
+
+    public IAsyncRelayCommand PickAudioCommand => _transcribe.PickAudioCommand;
+
+    public IAsyncRelayCommand TranscribeCommand => _transcribe.TranscribeCommand;
+
+    public IAsyncRelayCommand TranscribeAndSaveCommand => _transcribe.TranscribeAndSaveCommand;
+
+    public IAsyncRelayCommand SaveTextCommand => _transcribe.SaveTextCommand;
+
+    /// <summary>只停当前页签的在途活，另一页照跑</summary>
     [RelayCommand]
     private void Stop()
     {
-        _generation++;
-        _work?.Cancel();
-        _clips.Stop();
+        if (IsSynthesizeMode) _synthesize.StopCommand.Execute(null);
+        else _transcribe.StopCommand.Execute(null);
     }
 
     [RelayCommand]
     private void OpenFolder()
     {
-        Directory.CreateDirectory(_outputDirectory);
-        _actions.OpenFolder(_outputDirectory);
+        System.IO.Directory.CreateDirectory(_outputDirectory);
+        _openFolder(_outputDirectory);
     }
 
-    private async Task Run(Func<CancellationToken, int, Task> work, LangKey failure)
-    {
-        if (IsWorking) return;
-        _clips.Stop();
-        using CancellationTokenSource source = new();
-        _work = source;
-        int generation = ++_generation;
-        IsWorking = true;
-        StatusText = Loc.Text(LangKey.AudioToolWorking);
-        try
-        {
-            await work(source.Token, generation);
-        }
-        catch (OperationCanceledException)
-        {
-            StatusText = "";
-        }
-        catch (Exception e)
-        {
-            _messages.ShowNotification(Loc.Text(failure, e.Message), severity: MessageSeverity.Error);
-            StatusText = "";
-        }
-        finally
-        {
-            IsWorking = false;
-            _work = null;
-        }
-    }
-
-    private void OnClipsChanged() => IsPlaying = ReferenceEquals(_clips.Owner, _previewOwner);
+    // 子模型的属性通知直接往外转；同名属性在界面上看到的就是对应页签那一套
+    private void OnChildChanged(object? sender, PropertyChangedEventArgs e) => OnPropertyChanged(e.PropertyName);
 }
