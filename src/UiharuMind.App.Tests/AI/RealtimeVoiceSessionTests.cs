@@ -141,6 +141,52 @@ public class RealtimeVoiceSessionTests
         await h.Session.StopAsync();
     }
 
+    /// <summary>
+    /// 连续两轮：第一轮说完自动提交并播回报后回到 Idle，第二轮说话应能再次自动提交。
+    /// 用户反馈「第一次自动发送了，后面再没反应」，这里定住状态机能否进入第二轮。
+    /// </summary>
+    [Fact]
+    public async Task TwoConsecutiveTurns_BothAutoCommit()
+    {
+        Harness h = new(); // 空脚本，用 EmitSpeech 精确控制两轮
+        await h.Session.StartAsync(CancellationToken.None);
+
+        // 第一轮：起音 → 静音边界 → 推帧判停提交
+        h.Vad.LastSession!.EmitSpeech(true);
+        await h.PushSilenceFramesAsync(2);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        h.Vad.LastSession!.EmitSpeech(false);
+        await PushUntilSubmittedAsync(h, 1);
+
+        // 等播报收尾回到 Idle（第二个 Idle，StartAsync 时已有一个）
+        using CancellationTokenSource idleCts = new(Timeout);
+        while (h.States.Count(s => s == ERealtimeVoiceState.Idle) < 2 && !idleCts.IsCancellationRequested)
+            await Task.Delay(5);
+        Assert.True(h.States.Count(s => s == ERealtimeVoiceState.Idle) >= 2,
+            $"第一轮未回到 Idle，状态序列 [{string.Join(",", h.States)}]");
+
+        // 第二轮：再起音 → 静音边界 → 判停提交
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20); // 让 ConsumeVadAsync 处理起音事件
+        await h.PushSilenceFramesAsync(2);
+        h.Vad.LastSession!.EmitSpeech(false);
+        await PushUntilSubmittedAsync(h, 2);
+
+        Assert.Equal(2, h.Binding.SubmittedTexts.Count);
+        await h.Session.StopAsync();
+    }
+
+    private static async Task PushUntilSubmittedAsync(Harness h, int count)
+    {
+        using CancellationTokenSource cts = new(Timeout);
+        while (h.Binding.SubmittedTexts.Count < count && !cts.IsCancellationRequested)
+        {
+            await h.PushSilenceFramesAsync(1);
+        }
+        Assert.True(h.Binding.SubmittedTexts.Count >= count,
+            $"等待第 {count} 次提交超时，实际 {h.Binding.SubmittedTexts.Count} 次；状态序列 [{string.Join(",", h.States)}]；VAD 推送 {h.Vad.LastSession?.PushCount} 帧");
+    }
+
     [Fact]
     public async Task StopAsync_DoesNotCancelAgentTurn()
     {

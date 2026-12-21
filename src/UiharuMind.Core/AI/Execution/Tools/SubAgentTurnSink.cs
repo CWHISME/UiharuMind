@@ -34,6 +34,24 @@ internal sealed class SubAgentTurnSink : ITurnSink
     /// <summary>本轮是否出现过派活方插话(同上,但来源不同,报告里分开交代)</summary>
     public bool SawParentInterjection { get; private set; }
 
+    /// <summary>
+    /// 记下一次 driver 轮开始时的报告水位，供退化换路时丢弃这一轮正文
+    /// </summary>
+    /// <returns>可交给 <see cref="DiscardRunText"/> 的水位</returns>
+    public SubAgentTool.ReportAccumulator.ReportMark MarkRun() => Report.Mark();
+
+    /// <summary>
+    /// 退化（复读 / 工具循环）时丢弃这一轮攒进报告的正文。
+    /// 重复输出不是结论，不能混进换路后那份一起交回主代理；服务端缓存不冷、历史是前缀追加，
+    /// 这里只动交给主代理的那份报告。连整段重发水位一起退回，免得下一轮的重发标记退到作废位置。
+    /// </summary>
+    /// <param name="mark">本次 driver 轮开始前用 <see cref="MarkRun"/> 记下的水位</param>
+    public void DiscardRunText(SubAgentTool.ReportAccumulator.ReportMark mark)
+    {
+        Report.RollbackTo(mark);
+        _mark = mark;
+    }
+
     public void Apply(AIContent content)
     {
         // 这一发整段重来：把它写进报告的那截退回去，否则报告里同一段话会出现两遍

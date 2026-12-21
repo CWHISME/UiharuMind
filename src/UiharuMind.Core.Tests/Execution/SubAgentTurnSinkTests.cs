@@ -33,6 +33,70 @@ public class SubAgentTurnSinkTests
     }
 
     /// <summary>
+    /// 退化换路：复读那一轮写进报告的重复正文必须整段丢掉，只留换路后的结论。
+    /// 不清的话主代理会收到「重复垃圾 + 结论」——正是要修的那个症状。
+    /// </summary>
+    [Fact]
+    public void DiscardRunText_DropsDegeneratedText_KeepsRerouteConclusion()
+    {
+        SubAgentTurnSink sink = new();
+
+        SubAgentTool.ReportAccumulator.ReportMark runStart = sink.MarkRun();
+        sink.Apply(new TextContent("复读复读复读"));
+        sink.Apply(new TextContent("复读复读复读"));
+        Assert.Contains("复读", sink.Report.Build(false)); //退化轮的东西确实进了报告
+
+        sink.DiscardRunText(runStart); //退化：整段丢弃
+        sink.Apply(new TextContent("换路后的结论"));
+
+        string report = sink.Report.Build(false);
+        Assert.DoesNotContain("复读", report);
+        Assert.Contains("换路后的结论", report);
+    }
+
+    /// <summary>
+    /// 退化丢弃后，整段重发水位要一起退回；否则下一轮紧跟的 StreamRestartContent
+    /// 会退到一个指向作废内容的悬空水位，把本不该丢的东西清掉。
+    /// </summary>
+    [Fact]
+    public void DiscardRunText_AlsoResetsStreamRestartWatermark()
+    {
+        SubAgentTurnSink sink = new();
+        sink.Apply(new TextContent("上一轮的有效正文"));
+
+        SubAgentTool.ReportAccumulator.ReportMark runStart = sink.MarkRun();
+        sink.Apply(ServiceCallStartedContent.Instance); //把内部水位推到退化轮
+        sink.Apply(new TextContent("退化轮的重复正文"));
+        sink.DiscardRunText(runStart); //连同内部水位一起退回 runStart
+
+        // 下一轮的重发：应退回 runStart（保留有效正文），而不是退化轮那个作废水位
+        sink.Apply(new TextContent("重发写坏的一截"));
+        sink.Apply(StreamRestartContent.Instance);
+
+        string report = sink.Report.Build(false);
+        Assert.Contains("上一轮的有效正文", report);
+        Assert.DoesNotContain("退化轮的重复正文", report);
+        Assert.DoesNotContain("重发写坏的一截", report);
+    }
+
+    /// <summary>
+    /// 插话标记不受正文回滚影响：重复轮里插过的话，换路后仍要在报告里交代来源
+    /// </summary>
+    [Fact]
+    public void DiscardRunText_KeepsInterjectionFlags()
+    {
+        SubAgentTurnSink sink = new();
+        SubAgentTool.ReportAccumulator.ReportMark runStart = sink.MarkRun();
+
+        sink.Apply(new TextContent("复读复读复读"));
+        sink.Apply(new UserMessageContent(new ChatMessage(ChatRole.User, "插话"), isInterjection: true));
+
+        sink.DiscardRunText(runStart);
+
+        Assert.True(sink.SawUserInterjection);
+    }
+
+    /// <summary>
     /// 插话分两种来源（用户 / 派活方），报告里要分开交代：一个都不能漏、不能串
     /// </summary>
     [Fact]

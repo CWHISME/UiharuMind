@@ -59,6 +59,14 @@ public partial class ComposerToolRow : UserControl
         AttachDictation();
     }
 
+    protected override void OnDataContextChanged(EventArgs e)
+    {
+        base.OnDataContextChanged(e);
+        // 会话页先建控件树、后设 DataContext：挂载时 vm 还是 null，那时构建的
+        // 是纯听写数据（与麦克风模板类型不符）。vm 到位后升级成组合入口。
+        if (VisualRoot != null) AttachDictation();
+    }
+
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         DetachDictation();
@@ -68,26 +76,36 @@ public partial class ComposerToolRow : UserControl
     // 输入框就是听写的去向：按钮与按住说话都往这里填。无头测试没有服务容器，按钮就不出现
     private void AttachDictation()
     {
-        if (_dictation != null || InputBox == null) return;
+        if (InputBox == null) return;
         if (App.Services?.GetService<IDictationService>() is not { } service) return;
-        _dictationTarget = new TextBoxDictationTarget(InputBox, service);
-        _dictation = new ComposerDictationViewData(service, _dictationTarget, () => SettingConfig.Current);
-        _mic = _dictation;
 
-        // 实时语音服务与消息服务都在容器里、VM 提供绑定工厂时，换成组合后的麦克风入口
+        // 尚未建听写数据时补建（换会话不会重建，只升级入口）
+        if (_dictation == null)
+        {
+            _dictationTarget = new TextBoxDictationTarget(InputBox, service);
+            _dictation = new ComposerDictationViewData(service, _dictationTarget, () => SettingConfig.Current);
+        }
+
+        // 实时与消息服务都在容器里时一律用组合入口：麦克风模板的 DataType 是 ComposerMicViewData，
+        // 退回纯听写数据会导致类型不匹配、按钮占位但图标空白。绑定工厂延迟到长按那一刻再从
+        // DataContext 取 vm——挂载/DataContext 变更的时序不再影响能否构建。
         IRealtimeVoiceService? realtime = App.Services?.GetService<IRealtimeVoiceService>();
         IMessageService? messages = App.Services?.GetService<IMessageService>();
-        ConversationViewModel? vm = DataContext as ConversationViewModel;
-        if (realtime != null && messages != null && vm != null)
+        if (realtime != null && messages != null && _mic is not ComposerMicViewData)
         {
+            // _mic 此刻只可能是 _dictation 本身（纯听写），它会被新组合对象接管，不能 dispose
             _mic = new ComposerMicViewData(_dictation, realtime, messages,
-                () => vm.CreateRealtimeBinding(),
+                () => (DataContext as ConversationViewModel)?.CreateRealtimeBinding(),
                 result =>
                 {
                     messages.ShowNotification(result.Reason ?? UiharuMind.Shared.Services.Loc.Text(
                         UiharuMind.Generated.LangKey.RealtimeStartFailed, ""), severity: MessageSeverity.Warning);
                     return Task.CompletedTask;
                 });
+        }
+        else if (_mic == null)
+        {
+            _mic = _dictation;
         }
 
         DictationButton.Content = _mic;

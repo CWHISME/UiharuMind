@@ -161,4 +161,23 @@ public class ComposerMicViewDataTests
         Assert.Equal(1, h.Realtime.StopCount);
         Assert.False(h.Mic.IsRealtime);
     }
+
+    /// <summary>
+    /// 短按启动听写后必须转发听写的属性通知：按钮的红色麦克风/音量条/转圈就绑在
+    /// IsRecording/IsIdle/IsTranscribing/Level 上，组合入口不转发就「功能有了但按钮没表现」。
+    /// </summary>
+    [Fact]
+    public async Task ShortPress_PropagatesDictationVisualChanges()
+    {
+        Harness h = new();
+        List<string> changed = [];
+        h.Mic.PropertyChanged += (_, e) => changed.Add(e.PropertyName ?? string.Empty);
+
+        await h.Mic.ToggleCommand.ExecuteAsync(null); // 短按启动听写
+
+        Assert.True(h.Mic.IsRecording);
+        Assert.Contains(nameof(ComposerMicViewData.IsRecording), changed);
+        Assert.Contains(nameof(ComposerMicViewData.IsIdle), changed);
+        Assert.Contains(nameof(ComposerMicViewData.Level), changed);
+    }
 }

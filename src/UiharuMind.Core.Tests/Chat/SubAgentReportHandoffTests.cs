@@ -7,6 +7,7 @@
  * https://github.com/CWHISME/UiharuMind
  ****************************************************************************/
 
+using System.Text;
 using Microsoft.Extensions.AI;
 using UiharuMind.Core.AI.Core;
 using UiharuMind.Core.AI.Execution.Tools;
@@ -310,5 +311,66 @@ public class SubAgentReportHandoffTests
         ChatSession session = new() { IsTransient = true, SubAgentName = "阿洛娜" };
 
         Assert.Equal("阿洛娜", SubAgentReportHandoff.SenderOf(session));
+    }
+
+    //================= 报告正文体量上限 ====================
+
+    /// <summary>未超 32KB 预算：正文原样返回，不落盘、不添截断标记</summary>
+    [Fact]
+    public void LimitConclusion_UnderBudget_IsUnchanged()
+    {
+        string body = new string('结', 1000); //3000 字节，远低于 32KB
+
+        string result = SubAgentReportHandoff.LimitConclusion(body, Path.GetTempPath(), "sub1");
+
+        Assert.Equal(body, result);
+        Assert.DoesNotContain("已截断", result);
+    }
+
+    /// <summary>超过 32KB：全文落盘、正文只留头尾骨架并带续读路径</summary>
+    [Fact]
+    public void LimitConclusion_OverBudget_SpillsAndLeavesSkeleton()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "uiharu-report-limit-" + Guid.NewGuid().ToString("N"));
+        string body = string.Join('\n', Enumerable.Range(1, 2000).Select(i => $"第{i}行 " + new string('证', 40)));
+        try
+        {
+            string result = SubAgentReportHandoff.LimitConclusion(body, directory, "sub1");
+
+            Assert.Contains("已截断", result);
+            Assert.Contains("全文存于", result);
+            Assert.Contains("继续用 Read offset=", result);
+            //头尾骨架合计 32K，Notice 另计（沿用 Format 既有口径），所以只要求远小于全文
+            int skeletonBytes = Encoding.UTF8.GetByteCount(result);
+            Assert.True(skeletonBytes < Encoding.UTF8.GetByteCount(body) / 2,
+                $"骨架应远小于全文，实际骨架 {skeletonBytes} 字节");
+            Assert.True(Directory.Exists(directory), "全文应落盘");
+            string[] saved = Directory.GetFiles(directory);
+            Assert.Single(saved);
+            Assert.Equal(body, File.ReadAllText(saved[0])); //落盘的是全文，不是骨架
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>同一份正文两次截断结果一致——文件名带内容哈希，幂等比较拿构建后的文本比仍稳定</summary>
+    [Fact]
+    public void LimitConclusion_SameBody_IsStable()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "uiharu-report-limit-" + Guid.NewGuid().ToString("N"));
+        string body = string.Join('\n', Enumerable.Range(1, 2000).Select(i => $"第{i}行 " + new string('证', 40)));
+        try
+        {
+            string first = SubAgentReportHandoff.LimitConclusion(body, directory, "sub1");
+            string second = SubAgentReportHandoff.LimitConclusion(body, directory, "sub1");
+            Assert.Equal(first, second);
+            Assert.Single(Directory.GetFiles(directory)); //同一路径，不堆第二份
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
     }
 }

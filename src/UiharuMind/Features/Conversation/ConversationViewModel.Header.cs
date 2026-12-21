@@ -190,6 +190,19 @@ public partial class ConversationViewModel
     private const int ShortSessionIdLength = 8; //与 Agent/Workspaces 的房间目录后缀同宽
 
     /// <summary>
+    /// 本视图模型是否宿主在独立会话窗口里（页面壳里的那份为 false）。
+    /// 与「从这里建群」同一类：会话级动作只放在主页面的会话头，已经是弹窗的那一扇不必再自带一个
+    /// 「弹到独立窗口」——点了只会聚焦自己。由 QuickChatViewWindow 在装载时置位。
+    /// </summary>
+    [ObservableProperty] private bool _isHostedInStandaloneWindow;
+
+    /// <summary>头部「弹到独立窗口」按钮：有会话、且不在独立窗口里才显示</summary>
+    public bool CanOpenInWindow => !IsHostedInStandaloneWindow && !string.IsNullOrEmpty(SessionIdFull);
+
+    partial void OnIsHostedInStandaloneWindowChanged(bool value) =>
+        OnPropertyChanged(nameof(CanOpenInWindow));
+
+    /// <summary>
     /// 复制会话编号：显示的是短写，进剪贴板的是全串。
     /// </summary>
     [RelayCommand]

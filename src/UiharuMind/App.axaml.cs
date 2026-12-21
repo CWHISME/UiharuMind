@@ -170,6 +170,8 @@ public partial class App : Application, ILogger, IDisposable
             Services.GetRequiredService<DictationHotkey>();
             DictationIndicatorWindow.Attach(Services.GetRequiredService<IDictationService>(),
                 Services.GetRequiredService<ForegroundAppDictationTarget>());
+            // 实时语音全局面板：跟随服务显隐，会话（含浮窗）关闭后仍能控制后台语音
+            _ = RealtimeVoiceIndicatorWindow.Attach(Services.GetRequiredService<IRealtimeVoiceService>());
             DesktopHighlightWindow.Attach(); //桌面扩展动手时框一下目标（ADR 0084）
             UiharuMind.Core.AI.Execution.Tools.Desktop.DesktopHost.Shared.Vision = new DesktopVision(); //读不到界面结构时认图里的字
             // 会话删了把桌面快照（攥着原生句柄）一起清掉，别让它跨会话累积（ADR 0084）

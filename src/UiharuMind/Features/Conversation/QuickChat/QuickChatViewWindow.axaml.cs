@@ -112,6 +112,7 @@ public partial class QuickChatViewWindow : QuickWindowBase
             // 接回关窗时留下的那个：气泡、审批卡、流式状态都在它身上，重载一份就只剩旁观
             running.PropertyChanged -= OnBackgroundStateChanged;
             running.IsDisplayed = true;
+            running.IsHostedInStandaloneWindow = true;
             DataContext = running;
             return;
         }
@@ -122,6 +123,8 @@ public partial class QuickChatViewWindow : QuickWindowBase
         // 「切回来再说」(那是为页面壳的会话列表设计的闸门)。浮窗没有页面壳替它维护,
         // 不自己声明就永远推迟——症状是窗口一片空白
         conversation.IsDisplayed = true;
+        // 这扇窗本身就是「独立窗口」：头部的弹出按钮得收起来，点了只会聚焦自己
+        conversation.IsHostedInStandaloneWindow = true;
         DataContext = conversation;
         _ = conversation.LoadSessionAsync(chatSession.ToMeta());
     }

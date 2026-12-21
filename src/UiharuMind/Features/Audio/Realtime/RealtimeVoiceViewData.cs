@@ -12,18 +12,23 @@ public partial class RealtimeVoiceViewData : ObservableObject, IDisposable
 {
     private readonly IRealtimeVoiceService _service;
     private readonly Func<bool>? _approvalProvider;
+    private bool _wasActive;
 
     /// <summary></summary>
     public RealtimeVoiceViewData(IRealtimeVoiceService service, Func<bool>? approvalProvider = null)
     {
         _service = service;
         _approvalProvider = approvalProvider;
+        _wasActive = service.IsActive;
         _service.StateChanged += OnChanged;
         _service.LevelChanged += OnLevel;
         _service.TranscriptChanged += OnTranscript;
         _service.Notice += OnNotice;
         UpdateState();
     }
+
+    /// <summary>该显示 / 该收起变了（界面线程上触发），供全局面板跟随服务显隐</summary>
+    public event Action? ActiveChanged;
 
     /// <summary>会话是否在运行</summary>
     public bool IsActive => _service.IsActive;
@@ -37,6 +42,9 @@ public partial class RealtimeVoiceViewData : ObservableObject, IDisposable
     /// <summary>听到的文字/提示</summary>
     public string HeardText => _service.HeardText;
 
+    /// <summary>字幕区是否已有听到的文字（有则显示字幕，否则显示操作提示）</summary>
+    public bool HasHeardText => HeardText.Length > 0;
+
     /// <summary>首次降级提示（简化 VAD / 整段识别 / 整句合成），只在状态条小字显示</summary>
     public string NoticeText { get; private set; } = "";
 
@@ -48,6 +56,9 @@ public partial class RealtimeVoiceViewData : ObservableObject, IDisposable
 
     /// <summary>能否打断（Thinking/Speaking）</summary>
     public bool CanInterrupt => _service.State is ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking;
+
+    /// <summary>是否有可选操作（立刻发送/打断）；都没有时整行收起，避免空占位</summary>
+    public bool HasAction => CanCommit || CanInterrupt;
 
     /// <summary>立刻提交</summary>
     [RelayCommand(CanExecute = nameof(CanCommit))]
@@ -67,8 +78,12 @@ public partial class RealtimeVoiceViewData : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsActive));
         OnPropertyChanged(nameof(CanCommit));
         OnPropertyChanged(nameof(CanInterrupt));
+        OnPropertyChanged(nameof(HasAction));
         CommitCommand.NotifyCanExecuteChanged();
         InterruptCommand.NotifyCanExecuteChanged();
+        if (IsActive == _wasActive) return;
+        _wasActive = IsActive;
+        ActiveChanged?.Invoke();
     }
 
     private void UpdateState()
@@ -99,7 +114,11 @@ public partial class RealtimeVoiceViewData : ObservableObject, IDisposable
         OnPropertyChanged(nameof(Level));
     }
 
-    private void OnTranscript(string text) => OnPropertyChanged(nameof(HeardText));
+    private void OnTranscript(string text)
+    {
+        OnPropertyChanged(nameof(HeardText));
+        OnPropertyChanged(nameof(HasHeardText));
+    }
 
     private void OnNotice(string text)
     {

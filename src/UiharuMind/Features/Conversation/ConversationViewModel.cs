@@ -300,6 +300,7 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
     {
         // 实时语音退出只停听与念，不取消仍在跑的 Agent 轮（让它正常落盘）
         if (_realtimeVoice?.IsActive == true) _ = _realtimeVoice.StopAsync();
+        if (_realtimeVoice != null) _realtimeVoice.StateChanged -= OnRealtimeStateChanged;
         _readAloud?.Dispose();
         // 实例被弃用前把草稿落盘(静默,不动列表排序;没改就不写)。此后恢复靠会话头上的 ComposerDraft
         CurrentSession?.SaveDraft();

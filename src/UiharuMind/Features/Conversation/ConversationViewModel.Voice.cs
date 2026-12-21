@@ -20,19 +20,19 @@ namespace UiharuMind.Features.Conversation;
 public sealed partial class ConversationViewModel
 {
     private IRealtimeVoiceService? _realtimeVoice;
-    private RealtimeVoiceViewData? _realtime;
 
-    /// <summary>实时语音状态条绑定数据；服务未挂接时为 null（无头测试不显示状态条）</summary>
-    public RealtimeVoiceViewData? Realtime => _realtime;
-
-    /// <summary>注入实时语音服务（默认 null 时功能不可用，无头测试不挂容器）</summary>
+    /// <summary>注入实时语音服务（默认 null 时功能不可用，无头测试不挂容器）。
+    /// 状态条数据在全局面板那一份，这里只留服务引用供提交/打断/退出用；
+    /// 并订阅状态变化刷新输入框禁用态（浮窗不挂服务，因此不会被禁用）</summary>
     public void AttachRealtimeVoice(IRealtimeVoiceService service)
     {
+        if (_realtimeVoice == service) return;
+        if (_realtimeVoice != null) _realtimeVoice.StateChanged -= OnRealtimeStateChanged;
         _realtimeVoice = service;
-        _realtime?.Dispose();
-        _realtime = new RealtimeVoiceViewData(service, () => VoiceApprovalPending);
-        OnPropertyChanged(nameof(Realtime));
+        _realtimeVoice.StateChanged += OnRealtimeStateChanged;
     }
+
+    private void OnRealtimeStateChanged() => OnPropertyChanged(nameof(IsRealtimeVoiceActive));
 
     /// <summary>实时语音服务是否已挂接且正在运行</summary>
     public bool IsRealtimeVoiceActive => _realtimeVoice?.IsActive == true;

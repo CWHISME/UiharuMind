@@ -31,6 +31,20 @@ public partial class ComposerMicViewData : ObservableObject, IDisposable
         _showFailure = showFailure;
         _realtime.StateChanged += OnRealtimeChanged;
         _realtime.LevelChanged += OnLevelChanged;
+        // 听写那几个属性是代理过去的，必须转发它的通知，否则短按听写启动了、按钮却不变色/不出标志
+        _dictation.PropertyChanged += OnDictationChanged;
+    }
+
+    private void OnDictationChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        // 组合层只代理了这四个；Tooltip 用组合层自己的（实时/听写提示各一套）
+        if (e.PropertyName is nameof(ComposerDictationViewData.IsRecording)
+            or nameof(ComposerDictationViewData.IsTranscribing)
+            or nameof(ComposerDictationViewData.IsIdle)
+            or nameof(ComposerDictationViewData.Level))
+        {
+            OnPropertyChanged(e.PropertyName);
+        }
     }
 
     /// <summary>听写空闲且实时未占用</summary>
@@ -124,6 +138,7 @@ public partial class ComposerMicViewData : ObservableObject, IDisposable
     {
         _realtime.StateChanged -= OnRealtimeChanged;
         _realtime.LevelChanged -= OnLevelChanged;
+        _dictation.PropertyChanged -= OnDictationChanged;
         _dictation.Dispose();
     }
 }

@@ -225,6 +225,11 @@ internal sealed class FakeVadSession(Queue<bool> script) : IVadSession
 
     public int PushCount { get; private set; }
 
+    /// <summary>按调用时序手动发一个 VAD 事件，用于精确控制多轮对话的起音/静音边界</summary>
+    public void EmitSpeech(bool started) =>
+        _events.Writer.TryWrite(new VadEvent(
+            started ? EVadEventKind.SpeechStarted : EVadEventKind.SpeechEnded, _index));
+
     public ValueTask PushAsync(ReadOnlyMemory<byte> pcm16Le, CancellationToken cancellationToken)
     {
         PushCount++;

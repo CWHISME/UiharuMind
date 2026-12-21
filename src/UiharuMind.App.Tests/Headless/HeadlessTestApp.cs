@@ -56,6 +56,9 @@ public sealed class HeadlessTestApp : Application
             Resources[typeof(ThemedIconButton)] = new ControlTheme(typeof(ThemedIconButton)) { BasedOn = iconButtonTheme };
             Resources[typeof(ThemedIconToggleButton)] =
                 new ControlTheme(typeof(ThemedIconToggleButton)) { BasedOn = iconButtonTheme };
+            // HoldButton 派生自 ThemedIconButton，但 ControlTheme 按精确类型匹配、不随继承走；
+            // 与 App.axaml 同步注册，否则测试里它套不上图标模板（M1 换按钮的真实症状）
+            Resources[typeof(HoldButton)] = new ControlTheme(typeof(HoldButton)) { BasedOn = iconButtonTheme };
         }
     }
 

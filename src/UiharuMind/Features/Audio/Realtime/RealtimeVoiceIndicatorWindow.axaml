@@ -1,0 +1,69 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:audio="clr-namespace:UiharuMind.Features.Audio"
+        xmlns:loc="clr-namespace:UiharuMind.Shared.Markup"
+        mc:Ignorable="d" d:DesignWidth="420" d:DesignHeight="170"
+        x:Class="UiharuMind.Features.Audio.RealtimeVoiceIndicatorWindow"
+        x:DataType="audio:RealtimeVoiceViewData"
+        SizeToContent="WidthAndHeight"
+        Title="{loc:Loc RealtimeVoicePanelTitle}">
+
+    <!-- 全局实时语音面板：跟随服务显隐，会话输入框不再内嵌状态条。
+         这是一张「实时对话进行中」的状态卡：状态一眼可见、字幕是主体、并说明说完会自动发送，
+         免得用户以为那个「立刻发送」是必须手点的。都绑在复用的 RealtimeVoiceViewData 上 -->
+    <Border Background="{DynamicResource SemiGrey0}" CornerRadius="14" Margin="8"
+            BorderThickness="1" BorderBrush="{DynamicResource SemiBlue3}"
+            BoxShadow="0 4 18 0 #33000000" ClipToBounds="True">
+        <StackPanel Width="400">
+            <!-- 标题条：状态徽标 + 状态文字 + 结束 -->
+            <!-- 顶部圆角与外层对齐，否则方形标题条会盖住外层圆角，看着像缺了一角 -->
+            <Border Background="{DynamicResource SemiGrey1}" Padding="12,10" CornerRadius="13,13,0,0">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <Panel Grid.Column="0" Width="10" Height="10" VerticalAlignment="Center" Margin="0,0,10,0">
+                        <Ellipse Width="10" Height="10" Fill="MediumSeaGreen" />
+                    </Panel>
+                    <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                        <TextBlock Text="{loc:Loc RealtimeVoicePanelTitle}" FontSize="13" FontWeight="Medium"
+                                   Foreground="{DynamicResource SemiGrey9}" />
+                        <TextBlock Text="{Binding StateText}" FontSize="11"
+                                   Foreground="{DynamicResource SemiGrey6}" />
+                    </StackPanel>
+                    <Button Grid.Column="2" Classes="SimpleSolidButton" Padding="8,4" FontSize="11"
+                            Content="{loc:Loc RealtimeVoiceStop}" Command="{Binding StopCommand}" />
+                </Grid>
+            </Border>
+
+            <!-- 字幕区：听到的内容是主体；没有字幕时给一句操作提示 -->
+            <Border Padding="12,10">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="{Binding HeardText}" FontSize="13" TextWrapping="Wrap"
+                               Foreground="{DynamicResource SemiGrey9}" MaxLines="3"
+                               IsVisible="{Binding HasHeardText}" />
+                    <TextBlock Text="{loc:Loc RealtimeVoiceHint}" FontSize="11" TextWrapping="Wrap"
+                               Foreground="{DynamicResource SemiGrey5}"
+                               IsVisible="{Binding !HasHeardText}" />
+                    <!-- 音量条 -->
+                    <ProgressBar Height="4" MinHeight="4" Minimum="0" Maximum="1"
+                                 Value="{Binding Level}" Foreground="MediumSeaGreen" />
+                    <!-- 降级提示：弱化，不刺眼 -->
+                    <TextBlock Text="{Binding NoticeText}" FontSize="10" TextWrapping="Wrap"
+                               Foreground="{DynamicResource SemiGrey5}" IsVisible="{Binding HasNotice}" />
+                </StackPanel>
+            </Border>
+
+            <!-- 操作行：立刻发送 / 打断（可选，不是必须手点） -->
+            <Border Padding="12,0,12,10" IsVisible="{Binding HasAction}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Classes="SimpleSolidButton" Padding="10,5" FontSize="11"
+                            Content="{loc:Loc RealtimeVoiceCommitNow}"
+                            Command="{Binding CommitCommand}" IsVisible="{Binding CanCommit}" />
+                    <Button Classes="SimpleSolidButton" Padding="10,5" FontSize="11"
+                            Content="{loc:Loc RealtimeVoiceInterrupt}"
+                            Command="{Binding InterruptCommand}" IsVisible="{Binding CanInterrupt}" />
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </Border>
+</Window>

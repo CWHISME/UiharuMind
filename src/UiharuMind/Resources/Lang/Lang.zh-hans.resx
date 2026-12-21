@@ -6837,6 +6837,12 @@
     <data name="RealtimeVoiceStop" xml:space="preserve">
         <value>结束实时语音对话</value>
     </data>
+    <data name="RealtimeVoiceHint" xml:space="preserve">
+        <value>直接说话，停顿后自动发送</value>
+    </data>
+    <data name="RealtimeVoicePanelTitle" xml:space="preserve">
+        <value>实时语音对话</value>
+    </data>
     <data name="RealtimeVoiceNoSpeakableReply" xml:space="preserve">
         <value>没有可朗读的回复</value>
     </data>

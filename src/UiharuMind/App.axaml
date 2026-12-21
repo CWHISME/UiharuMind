@@ -5,6 +5,7 @@
              xmlns:loc="clr-namespace:UiharuMind.Shared.Markup"
              xmlns:semi="https://irihi.tech/semi"
              xmlns:u="https://irihi.tech/ursa"
+             xmlns:controls="clr-namespace:UiharuMind.Shared.Controls"
              x:Class="UiharuMind.App"
              Name="UiharuMind"
              RequestedThemeVariant="Default">
@@ -39,6 +40,11 @@
             <ControlTheme x:Key="{x:Type ThemedIconToggleButton}"
                           TargetType="ThemedIconToggleButton"
                           BasedOn="{StaticResource {x:Type u:IconButton}}" />
+            <!-- ControlTheme 按精确类型匹配，不随继承走。HoldButton 派生自 ThemedIconButton，
+                 但套不上上面那份主题；不单独注册就没有图标模板——M1 换按钮后麦克风看不见的根因 -->
+            <ControlTheme x:Key="{x:Type controls:HoldButton}"
+                          TargetType="controls:HoldButton"
+                          BasedOn="{StaticResource {x:Type ThemedIconButton}}" />
         </ResourceDictionary>
     </Application.Resources>
 

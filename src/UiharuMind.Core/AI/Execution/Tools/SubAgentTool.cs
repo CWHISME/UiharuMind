@@ -807,6 +807,9 @@ public static class SubAgentTool
             ICharacterRunner runner = lease.Runner;
 
             using TurnDriver driver = new(turnSink, new TurnUsageLedger());
+            // 退化（复读 / 工具循环）时这一轮流出的正文是重复垃圾，记下起点以便整段丢弃——
+            // 不清的话它会混进换路后的结论，一起被交回主代理
+            ReportAccumulator.ReportMark mainMark = turnSink.MarkRun();
             // 令牌串的是本次委派自己的超时源。停止走 TurnDriver.CancelSession(子会话标识),
             // 它取消的是 driver 内部那个链接源——所以「有没有被停」只能问 driver,
             // 问我们手里这个令牌永远得到"没有"(见 TurnDriver.WasCancelled)
@@ -821,9 +824,12 @@ public static class SubAgentTool
             (timedOut, stopped) = ResolveOutcome(driver.WasCancelled,
                 timeoutSource.IsCancellationRequested, parentToken.IsCancellationRequested);
             bool loopDetected = driver.WasLoopDetected;
+            // 主轮退化：它流出的重复正文不是结论，先丢掉，换路报告从干净状态起算
+            if (loopDetected) turnSink.DiscardRunText(mainMark);
 
             // 退化循环:不把整次委派判死,换一条路继续原任务。新 driver 的看门狗从头计数,
             // runner 与 turnSink 沿用同一个——历史是前缀追加,服务端缓存不冷,报告也接着攒。
+            // 每轮换路前先丢掉上一轮攒下的重复正文：正文进报告，但重复的那截不能当结论交回主代理。
             // 每轮都先封孤儿:上一轮的调用被退化掐断,不补结果会在严格服务端留 tool_call 孤儿。
             while (loopDetected && loopRecoveries < MaxLoopRecoveries
                    && !stopped && !timeoutSource.IsCancellationRequested)
@@ -831,6 +837,7 @@ public static class SubAgentTool
                 loopRecoveries++;
                 Log.Warning($"Sub-agent tool loop, rerouting: session={session.SessionId} attempt={loopRecoveries}");
                 using TurnDriver retryDriver = new(turnSink, new TurnUsageLedger());
+                ReportAccumulator.ReportMark retryMark = turnSink.MarkRun();
                 await retryDriver.RunAsync(session, runner,
                         new ChatMessage(ChatRole.User,
                             SubAgentPrompts.BuildContinueAfterLoopPrompt(message)),
@@ -839,6 +846,7 @@ public static class SubAgentTool
                 (timedOut, stopped) = ResolveOutcome(retryDriver.WasCancelled,
                     timeoutSource.IsCancellationRequested, parentToken.IsCancellationRequested);
                 loopDetected = retryDriver.WasLoopDetected;
+                if (loopDetected) turnSink.DiscardRunText(retryMark);
                 unansweredClosed += ToolCallCancellation.CloseUnansweredAtTail(session,
                     ToolCallCancellation.ApprovalUnansweredResultText);
             }
@@ -860,11 +868,14 @@ public static class SubAgentTool
             {
                 usedSummaryRound = true;
                 using TurnDriver summaryDriver = new(turnSink, new TurnUsageLedger());
+                ReportAccumulator.ReportMark summaryMark = turnSink.MarkRun();
                 //总结那一轮也可能被停,别把半截总结当成完整报告
                 await summaryDriver.RunAsync(session, runner,
                         new ChatMessage(ChatRole.User, SubAgentPrompts.SummaryPrompt),
                         resolver, timeoutSource.Token, owner: ETurnOwner.Delivery)
                     .ConfigureAwait(false);
+                // 总结轮也会复读：那一截重复正文同样不能当结论交回主代理
+                if (summaryDriver.WasLoopDetected) turnSink.DiscardRunText(summaryMark);
                 stopped |= ResolveOutcome(summaryDriver.WasCancelled,
                     timeoutSource.IsCancellationRequested, parentToken.IsCancellationRequested).Stopped;
                 // 总结那一轮也共用同一个超时源：它若撞墙钟同样被 TurnDriver 吞掉正常返回，

@@ -123,6 +123,7 @@ public partial class ConversationViewModel
         OnPropertyChanged(nameof(IsSenderSwitchVisible));
         OnPropertyChanged(nameof(SessionIdShort));
         OnPropertyChanged(nameof(SessionIdFull));
+        OnPropertyChanged(nameof(CanOpenInWindow));
     }
 
     /// <summary>

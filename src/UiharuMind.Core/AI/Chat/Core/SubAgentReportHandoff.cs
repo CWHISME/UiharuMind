@@ -7,8 +7,10 @@
  * https://github.com/CWHISME/UiharuMind
  ****************************************************************************/
 
+using System.Text;
 using Microsoft.Extensions.AI;
 using UiharuMind.Core.AI.Character;
+using UiharuMind.Core.AI.Execution;
 using UiharuMind.Core.AI.Execution.History;
 using UiharuMind.Core.AI.Execution.Tools;
 
@@ -259,8 +261,32 @@ public static class SubAgentReportHandoff
 
     private static ChatMessage BuildMessage(ChatSession subSession, string conclusion, bool supersedes,
         string? interruption, int othersPending) =>
-        Annotate(subSession, BuildText(SenderOf(subSession), subSession.SessionId, ReplyingTo(subSession), conclusion,
+        Annotate(subSession, BuildText(SenderOf(subSession), subSession.SessionId, ReplyingTo(subSession),
+            LimitConclusion(conclusion, ReportSpillDirectory(subSession), subSession.SessionId),
             supersedes, interruption, othersPending, SubAgentDescriptor.DescribeUsage(subSession)));
+
+    /// <summary>报告全文的落盘目录：子会话继承的派活者产出房间，没房间退到产出根</summary>
+    private static string ReportSpillDirectory(ChatSession subSession)
+    {
+        string room = AgentOutputLayout.GetRoomAbsolutePath(subSession.ParentOutputFolderName ?? string.Empty);
+        return room.Length > 0 ? room : AgentOutputLayout.RootPath;
+    }
+
+    /// <summary>
+    /// 报告正文超体量预算时落盘、只留头尾骨架给主代理。长报告本就该写文件，这里替它兜底。
+    /// 落盘失败由 <see cref="ToolResultSpill.Limit"/> 兜成只截断，不会把这次交回整个搞丢。
+    /// 文件名带内容哈希，同一份正文落同一路径——幂等比较拿构建后的文本比，仍然稳定。
+    /// </summary>
+    /// <param name="conclusion">原始结论正文</param>
+    /// <param name="directory">全文落盘目录</param>
+    /// <param name="fileStem">文件名前缀（用子会话标识）</param>
+    /// <returns>原样或截断后的正文</returns>
+    internal static string LimitConclusion(string conclusion, string directory, string fileStem)
+    {
+        if (Encoding.UTF8.GetByteCount(conclusion) <= ToolOutputBudget.Report.MaxBytes) return conclusion;
+        return ToolResultSpill.Limit(conclusion, directory, $"sub_agent_report_{fileStem}",
+            ToolOutputBudget.Report);
+    }
 
     /// <summary>
     /// 署名主体：<b>谁在说话 + 在做什么</b>。名字三级降级——点名的子智能体用它的名字，

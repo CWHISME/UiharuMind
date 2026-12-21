@@ -6842,6 +6842,12 @@ Enable it?</value>
     <data name="RealtimeVoiceStop" xml:space="preserve">
         <value>End real-time voice</value>
     </data>
+    <data name="RealtimeVoiceHint" xml:space="preserve">
+        <value>Just speak — it sends after a short pause</value>
+    </data>
+    <data name="RealtimeVoicePanelTitle" xml:space="preserve">
+        <value>Real-time voice</value>
+    </data>
     <data name="RealtimeVoiceNoSpeakableReply" xml:space="preserve">
         <value>No reply to speak</value>
     </data>

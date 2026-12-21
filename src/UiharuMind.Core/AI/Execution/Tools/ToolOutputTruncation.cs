@@ -177,4 +177,11 @@ internal readonly record struct ToolOutputBudget(int MaxBytes, int HeadBytes, in
     /// 页面从上往下读，开头是导航与正文，结尾多是页脚。多出来的落盘，模型用 find 或按行号续读。
     /// </summary>
     public static readonly ToolOutputBudget Snapshot = new(12 * 1024, 10 * 1024, 2 * 1024);
+
+    /// <summary>
+    /// 子代理交回主代理的结论正文：32KB，头 24KB + 尾 8KB（约八千 token）。
+    /// 结论先给、依据在后，末尾也可能有更正或补充，故尾巴留一小段。
+    /// 长报告本就该写文件——超限的全文落盘，正文只留头尾骨架给主代理指路。
+    /// </summary>
+    public static readonly ToolOutputBudget Report = new(32 * 1024, 24 * 1024, 8 * 1024);
 }
