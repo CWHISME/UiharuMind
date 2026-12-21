@@ -30,7 +30,12 @@ public class RealtimeVoiceSessionTests
         public TaskCompletionSource<ERealtimeVoiceState> StateChanged { get; private set; } = NewTcs();
         public List<ERealtimeVoiceState> States { get; } = [];
         private ERealtimeVoiceState _current = ERealtimeVoiceState.Idle;
+        private int _levelCount;
         public ERealtimeVoiceState SessionState() => _current;
+
+        /// <summary>电平回调次数：泵还在吃帧就会一直涨（用于看泵有没有被堵死）</summary>
+        public int LevelCount => Volatile.Read(ref _levelCount);
+
         public RealtimeVoiceSession Session { get; }
 
         public AudioRouter Router { get; }
@@ -44,7 +49,7 @@ public class RealtimeVoiceSessionTests
             Session = new RealtimeVoiceSession(
                 Capture, Player, Router, () => Vad, () => Transcriber, () => Synth,
                 Settings, Binding, action => action(),
-                OnState, _ => { }, _ => { });
+                OnState, _ => Interlocked.Increment(ref _levelCount), _ => { });
         }
 
         private void OnState(ERealtimeVoiceState state)
@@ -94,8 +99,9 @@ public class RealtimeVoiceSessionTests
     [Fact]
     public async Task SpeechStart_ThenBoundary_CommitsOnce()
     {
-        // 脚本：第一帧 SpeechStarted，第二帧 SpeechEnded
+        // 脚本：第一帧 SpeechStarted，第二帧 SpeechEnded。默认走整段识别，这里手动开 live 验 final 路径
         Harness h = new(true, false);
+        h.Settings.AsrMode = ERealtimeAsrMode.Auto;
         await h.Session.StartAsync(CancellationToken.None);
 
         await h.PushSilenceFramesAsync(6);
@@ -185,6 +191,55 @@ public class RealtimeVoiceSessionTests
         }
         Assert.True(h.Binding.SubmittedTexts.Count >= count,
             $"等待第 {count} 次提交超时，实际 {h.Binding.SubmittedTexts.Count} 次；状态序列 [{string.Join(",", h.States)}]；VAD 推送 {h.Vad.LastSession?.PushCount} 帧");
+    }
+
+    /// <summary>
+    /// P0：提交挂起不返回（真实环境是整轮 Agent：LLM 流 + 工具 + 审批）时，泵也不能被堵住——
+    /// 电平回调要继续来、VAD 还要继续吃帧。
+    /// </summary>
+    [Fact]
+    public async Task SubmitHangs_PumpKeepsConsumingAudio()
+    {
+        Harness h = new(true, false);
+        h.Binding.HoldSubmit = true;
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        await h.PushSilenceFramesAsync(20);
+        await h.Binding.Submitted.WaitAsync(Timeout);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Thinking).WaitAsync(Timeout);
+
+        int before = h.LevelCount;
+        for (int i = 0; i < 3; i++)
+        {
+            await h.PushSilenceFramesAsync(1);
+            await Task.Delay(70); // 电平回调 50 ms 节流，至少跨过一个节拍
+        }
+        Assert.True(h.LevelCount > before, $"泵被挂起的提交堵死：电平回调没再来（{before} → {h.LevelCount}）");
+
+        h.Binding.ReleaseSubmit();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>
+    /// P0：VAD 永不出 SpeechEnded 时，静音看门狗按连续低电平块兜底判停提交（不必等 20 s 硬超时）。
+    /// </summary>
+    [Fact]
+    public async Task VadNeverEnds_SilenceWatchdog_Commits()
+    {
+        Harness h = new(); // 空脚本：只手动起音，永不 SpeechEnded
+        h.Settings.VadWatchdogSilenceMs = 200; // 10 块
+        await h.Session.StartAsync(CancellationToken.None);
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20); // 让 ConsumeVadAsync 把事件转到泵的队列
+        await h.PushSilenceFramesAsync(2);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+
+        await PushUntilSubmittedAsync(h, 1);
+
+        Assert.Single(h.Binding.SubmittedTexts);
+        Assert.Equal("测试识别", h.Binding.SubmittedTexts[0]);
+        await h.Session.StopAsync();
     }
 
     [Fact]

@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
+using UiharuMind.Core.Core.SimpleLog;
 
 namespace UiharuMind.Core.AI.Audio;
 
@@ -13,6 +14,8 @@ namespace UiharuMind.Core.AI.Audio;
 /// </summary>
 internal sealed class AudioCppLiveTranscriptionConnection : IStreamingAsrSession
 {
+    private static readonly TimeSpan PumpShutdownTimeout = TimeSpan.FromSeconds(2); // 等 SSE 读任务收尾的上限
+
     private readonly HttpResponseMessage _response;
     private readonly ProducerConsumerStream _requestBody;
     private readonly Channel<AudioTranscriptUpdate> _updates = Channel.CreateUnbounded<AudioTranscriptUpdate>(
@@ -50,14 +53,15 @@ internal sealed class AudioCppLiveTranscriptionConnection : IStreamingAsrSession
         return ValueTask.CompletedTask;
     }
 
-    /// <summary>释放：中止请求体、等后台读取结束、释放响应</summary>
+    /// <summary>释放：中止请求体、等后台读取结束（有上限，SSE 卡住也照样释放响应）、释放响应</summary>
     public async ValueTask DisposeAsync()
     {
         if (_disposed) return;
         _disposed = true;
         _requestBody.Fail(new OperationCanceledException());
         _updates.Writer.TryComplete();
-        try { await _pump.ConfigureAwait(false); }
+        try { await _pump.WaitAsync(PumpShutdownTimeout).ConfigureAwait(false); }
+        catch (TimeoutException) { Log.Warning("Live transcription pump did not stop in time."); }
         catch (OperationCanceledException) { }
         catch (Exception) { /* 断开连接属正常收尾 */ }
         _response.Dispose();

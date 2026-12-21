@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using UiharuMind.Core.AI.Audio;
@@ -10,33 +9,45 @@ using UiharuMind.Shared.Services;
 
 namespace UiharuMind.Features.Audio;
 
+/// <summary>
+/// 话轮与判停：VAD 事件、判停计时与看门狗都只在泵线程（持 _turnGate）推进；
+/// 判停到点只做同步切换 + 快照 PCM，final/回退/关 ASR/提交整条流水甩给后台任务。
+/// </summary>
 internal sealed partial class RealtimeVoiceSession
 {
-    private IStreamingAsrSession? _asrSession;
-    private IAsyncEnumerator<AudioTranscriptUpdate>? _asrUpdates;
-    private Task? _asrFinalTask;
-    private bool _inTurn; // 当前是否有进行中的话轮
-    private int _silenceBlocks; // CommitPending 累计的静音块（20 ms/块）
-    private bool _commitPending; // 已过 VAD 静音边界，等客户端追加静音
-    private int _speechBlocks; // 当前话轮的语音块数（硬超时用）
-    private string _lastPartial = "";
+    private bool _inTurn; // 泵独占：当前有进行中的话轮
+    private int _silenceBlocks; // 泵独占：判停已累计的静音块（20 ms/块）
+    private bool _commitPending; // 泵独占：已过 VAD 静音边界，等客户端追加静音
+    private int _speechBlocks; // 泵独占：当前话轮块数（硬超时用）
+    private int _watchdogSilenceBlocks; // 泵独占：连续低于电平阈值的块数（VAD 不上报时兜底）
 
-    // 消费 VAD 事件：SpeechStarted/SpeechEnded 驱动判停
+    // 后台读 VAD 事件流并转投 _vadQueue：事件处理留在泵线程，两侧不同时改话轮状态
     private async Task ConsumeVadAsync(CancellationToken cancellationToken)
     {
         if (_vad == null) return;
         try
         {
             await foreach (VadEvent ev in _vad.Events.WithCancellation(cancellationToken).ConfigureAwait(false))
-            {
-                if (ev.Kind == EVadEventKind.SpeechStarted) OnSpeechStarted();
-                else OnSpeechEnded();
-            }
+                _vadQueue.Writer.TryWrite(ev);
+            if (!cancellationToken.IsCancellationRequested)
+                NotifyOnce(ref _vadLostNoted, Loc.Text(LangKey.RealtimeVoiceVadProcessLost));
         }
         catch (OperationCanceledException) { }
         catch (Exception e)
         {
             Log.Warning($"Realtime VAD event failed: {e.Message}");
+            NotifyOnce(ref _vadLostNoted, Loc.Text(LangKey.RealtimeVoiceVadProcessLost));
+        }
+    }
+
+    // 泵线程（持 _turnGate）：按到达顺序处理队列里的 VAD 事件
+    private void DrainVadEvents()
+    {
+        while (_vadQueue.Reader.TryRead(out VadEvent? ev))
+        {
+            if (ev == null) continue;
+            if (ev.Kind == EVadEventKind.SpeechStarted) OnSpeechStarted();
+            else OnSpeechEnded();
         }
     }
 
@@ -59,12 +70,14 @@ internal sealed partial class RealtimeVoiceSession
             _inTurn = true;
             _turnBuffer.BeginTurn();
             _speechBlocks = 0;
-            _lastPartial = "";
+            _watchdogSilenceBlocks = 0;
+            StartLiveAsr(); // BeginTurn 后此刻的内容正好是本轮的 pre-roll
             SetState(ERealtimeVoiceState.Listening);
         }
         // 静音后回升：取消提交计时，继续同一话轮
         _commitPending = false;
         _silenceBlocks = 0;
+        _watchdogSilenceBlocks = 0;
     }
 
     private void OnSpeechEnded()
@@ -74,119 +87,95 @@ internal sealed partial class RealtimeVoiceSession
         _silenceBlocks = 0;
     }
 
-    // 由消费循环在每块后推进：判停计时与硬超时（按 20 ms 块计数，不用墙钟 Task.Delay）
-    private async Task TickTurnEndingAsync(CancellationToken cancellationToken)
+    // 泵线程（持 _turnGate）：按 20 ms 块推进判停（边界后追加静音 + 最长话轮 + 静音看门狗），不 await 任何网络
+    private void TickTurnEnding(float level)
     {
         if (!_inTurn) return;
         _speechBlocks++;
-        if (_speechBlocks * 20 >= _settings.VadMaxSpeechMs)
+        if (_speechBlocks * BlockMs >= _settings.VadMaxSpeechMs)
         {
-            await CommitAsync(cancellationToken).ConfigureAwait(false);
+            BeginCommit(_silenceBlocks * (long)BlockMs);
             return;
         }
-        if (!_commitPending) return;
-        // VAD 发 SpeechEnded 前已等过 VadMinSilenceMs，这里只计边界之后的追加静音，
-        // 不再重复加 VadMinSilenceMs（否则 Fast/Balanced 都是第一块就提交，三档失效）
-        _silenceBlocks++;
-        if (_silenceBlocks * 20 >= _settings.CommitAfterSilenceMs)
-            await CommitAsync(cancellationToken).ConfigureAwait(false);
+        if (_commitPending)
+        {
+            // VAD 发 SpeechEnded 前已等过 VadMinSilenceMs，这里只计边界之后的追加静音，
+            // 不再重复加 VadMinSilenceMs（否则 Fast/Balanced 都是第一块就提交，三档失效）
+            _silenceBlocks++;
+            if (_silenceBlocks * BlockMs >= _settings.CommitAfterSilenceMs)
+                BeginCommit(_silenceBlocks * (long)BlockMs);
+            return;
+        }
+        // 静音看门狗：VAD 不出 SpeechEnded 时按连续低电平兜底判停，不必等最长话轮硬超时
+        if (level >= _settings.VadWatchdogSilenceLevel)
+        {
+            _watchdogSilenceBlocks = 0;
+            return;
+        }
+        _watchdogSilenceBlocks++;
+        if (_watchdogSilenceBlocks * BlockMs < _settings.VadWatchdogSilenceMs) return;
+        int silenceMs = _watchdogSilenceBlocks * BlockMs;
+        Log.Debug($"realtime vad_watchdog commit silence_ms={silenceMs}");
+        BeginCommit(silenceMs);
     }
 
     /// <summary>手动立刻提交</summary>
-    public async Task RequestCommitAsync()
+    public Task RequestCommitAsync()
     {
-        if (_state != ERealtimeVoiceState.Listening || !_inTurn) return;
-        try { await CommitAsync(_sessionCts.Token).ConfigureAwait(false); }
-        catch (Exception e) { Log.Warning($"Realtime commit failed: {e.Message}"); }
+        lock (_turnGate)
+        {
+            if (_state != ERealtimeVoiceState.Listening || !_inTurn) return Task.CompletedTask;
+            BeginCommit(_silenceBlocks * (long)BlockMs);
+        }
+        return Task.CompletedTask;
     }
 
-    // ASR 会话：SpeechStarted 时打开，提交时 CompleteAsync 拿 final
-    private async Task PushAsrAsync(byte[] pcm16, CancellationToken cancellationToken)
+    // 唯一提交入口（持 _turnGate）：只做同步状态切换与 PCM 快照，其余全交后台
+    private void BeginCommit(long commitWaitMs)
     {
-        if (_asrSession == null) return;
-        try { await _asrSession.PushAsync(pcm16, cancellationToken).ConfigureAwait(false); }
-        catch (Exception) { /* live 失败由提交时回退整段 */ }
-    }
-
-    private async Task EnsureAsrSessionAsync(CancellationToken cancellationToken)
-    {
-        if (_asrSession != null || _settings.AsrMode == ERealtimeAsrMode.Segment) return;
-        IStreamingTranscriber? transcriber = _transcriberFactory();
-        if (transcriber == null) return;
-        try
-        {
-            _asrSession = await transcriber.OpenAsync(
-                new StreamingAsrOptions(SampleRateHz: 16000, Channels: 1), cancellationToken).ConfigureAwait(false);
-            _asrUpdates = _asrSession.Updates.GetAsyncEnumerator(cancellationToken);
-            _asrFinalTask = Task.Run(() => PumpAsrUpdatesAsync(_sessionCts.Token));
-            // 补发 pre-roll
-            ReadOnlyMemory<byte> preroll = _turnBuffer.CurrentTurnPcm;
-            if (!preroll.IsEmpty) await _asrSession.PushAsync(preroll, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            _asrSession = null; // 走整段回退
-            _asrUpdates = null;
-        }
-    }
-
-    private async Task PumpAsrUpdatesAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            while (_asrUpdates != null && await _asrUpdates.MoveNextAsync().ConfigureAwait(false))
-            {
-                AudioTranscriptUpdate update = _asrUpdates.Current;
-                int gen = Volatile.Read(ref _generation);
-                if (gen != _generation) break;
-                if (update.IsFinal)
-                {
-                    _finalText = update.Text;
-                    break;
-                }
-                if (!string.IsNullOrEmpty(update.Text))
-                {
-                    _lastPartial = update.Text;
-                    _post(() => _onTranscript(_lastPartial));
-                }
-            }
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception e)
-        {
-            Log.Warning($"Realtime ASR pump failed: {e.Message}");
-        }
-    }
-
-    private string? _finalText;
-
-    // 唯一提交点：关 ASR 请求拿 final（或整段回退），非空才提交
-    private async Task CommitAsync(CancellationToken cancellationToken)
-    {
+        if (!_inTurn) return;
         int gen = Volatile.Read(ref _generation);
-        if (_state != ERealtimeVoiceState.Listening || !_inTurn) return;
-
         _inTurn = false;
         _commitPending = false;
-        SetState(ERealtimeVoiceState.Transcribing);
-        _finalText = null;
-
-        // 指标：VAD 静音边界后到真正提交的等待（边界后累计的静音块 × 20 ms）
-        long commitWaitMs = _silenceBlocks * 20L;
-        long asrStart = Environment.TickCount64;
-        string? text = await ResolveFinalAsync(gen, cancellationToken).ConfigureAwait(false);
-        long asrFinalMs = Environment.TickCount64 - asrStart;
-        await CloseAsrAsync().ConfigureAwait(false);
+        _silenceBlocks = 0;
+        _speechBlocks = 0;
+        _watchdogSilenceBlocks = 0;
+        // PcmTurnBuffer 不是线程安全的：整段回退用这里快照下来的 PCM，后台不再读它
+        ReadOnlyMemory<byte> turnPcm = _turnBuffer.CurrentTurnPcm;
         _turnBuffer.EndTurn();
+        RealtimeLiveAsrTurn? asrTurn = _asrTurn;
+        _asrTurn = null;
+        SetState(ERealtimeVoiceState.Transcribing);
+        _ = Task.Run(() => CompleteTurnAsync(gen, commitWaitMs, turnPcm, asrTurn));
+    }
+
+    // 后台：等 final（或整段回退）→ 关 ASR → 提交 → 起读句
+    private async Task CompleteTurnAsync(int gen, long commitWaitMs, ReadOnlyMemory<byte> turnPcm,
+        RealtimeLiveAsrTurn? asrTurn)
+    {
+        string? text;
+        long asrStart = Environment.TickCount64;
+        try
+        {
+            text = await ResolveFinalAsync(asrTurn, turnPcm, _sessionCts.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (asrTurn != null) await asrTurn.DisposeAsync().ConfigureAwait(false);
+        }
+        long asrFinalMs = Environment.TickCount64 - asrStart;
 
         if (gen != Volatile.Read(ref _generation)) return;
         if (string.IsNullOrWhiteSpace(text))
         {
             _post(() => _onTranscript(Loc.Text(LangKey.RealtimeNotHeard)));
-            _turnBuffer.Reset();
             // 空识别也是一轮：开一轮记下等待指标并打日志，否则这批数据被下一轮吞掉
             _metrics.BeginTurn(gen);
-            _metrics.Note(m => { m.CommitWaitMs = commitWaitMs; m.AsrFinalMs = asrFinalMs; });
+            _metrics.Note(m =>
+            {
+                m.CommitWaitMs = commitWaitMs;
+                m.AsrFinalMs = asrFinalMs;
+            });
             _metrics.LogTurn();
             SetState(ERealtimeVoiceState.Idle);
             return;
@@ -204,85 +193,56 @@ internal sealed partial class RealtimeVoiceSession
         });
         _ttsFirstPacketNoted = false;
         _turnStartTick = Environment.TickCount64;
-        _turnCts?.Cancel(); // 上一轮若还在读句/播放，先撤掉
-        _turnCts = CancellationTokenSource.CreateLinkedTokenSource(_sessionCts.Token);
+        CancellationToken turnToken = StartTurnCancellation();
         SetState(ERealtimeVoiceState.Thinking);
         _post(() => _onTranscript(Loc.Text(LangKey.RealtimeSent, text!)));
         try
         {
-            await _binding.SubmitAsync(text!, _turnCts.Token).ConfigureAwait(false);
-            _ = Task.Run(() => SpeakAsync(speakGen, _turnCts!.Token));
+            // 先取读句枚举（这一刻给现有气泡记账：它们算旧消息），再发起提交；
+            // SubmitAsync 只发起不等整轮，读句与 Agent 轮并发跑
+            IAsyncEnumerable<string> chunks = _binding.ReadSpokenChunksAsync(turnToken);
+            _ = Task.Run(() => SpeakAsync(speakGen, chunks, turnToken));
+            await _binding.SubmitAsync(text!, turnToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) { SetState(ERealtimeVoiceState.Idle); }
+        catch (OperationCanceledException)
+        {
+            if (speakGen == Volatile.Read(ref _generation)) SetState(ERealtimeVoiceState.Idle);
+        }
         catch (Exception e)
         {
             Log.Warning($"Realtime submit failed: {e.Message}");
-            SetState(ERealtimeVoiceState.Idle);
+            if (speakGen == Volatile.Read(ref _generation)) SetState(ERealtimeVoiceState.Idle);
         }
     }
 
-    // live 优先拿 final；失败/超时/空走整段回退
-    private async Task<string?> ResolveFinalAsync(int gen, CancellationToken cancellationToken)
+    // 换一轮读句/播报的取消源：上一轮若还在读句/播放，先撤掉
+    private CancellationToken StartTurnCancellation()
     {
-        if (_asrSession != null && _settings.AsrMode != ERealtimeAsrMode.Segment)
+        lock (_turnGate)
         {
-            try
-            {
-                await _asrSession.CompleteAsync(cancellationToken).ConfigureAwait(false);
-                if (_asrFinalTask != null)
-                    await _asrFinalTask.WaitAsync(TimeSpan.FromMilliseconds(_settings.FinalTimeoutMs), cancellationToken)
-                        .ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(_finalText)) return _finalText;
-            }
-            catch (Exception) { /* 回退整段 */ }
-        }
-        // 流式不可用/超时/空 → 整段回退，只提示一次
-        NotifyOnce(ref _asrFallbackNoted, Loc.Text(LangKey.RealtimeVoiceAsrFallback));
-        return await TranscribeSegmentAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task<string?> TranscribeSegmentAsync(CancellationToken cancellationToken)
-    {
-        ReadOnlyMemory<byte> pcm = _turnBuffer.CurrentTurnPcm;
-        if (pcm.IsEmpty) return null;
-        try
-        {
-            using MemoryStream wav = new();
-            // 用 provider 的整段能力：WavEncoder 在 Core
-            byte[] wavBytes = WavEncoder.WrapPcm16(pcm.Span, 16000, 1);
-            await wav.WriteAsync(wavBytes, cancellationToken).ConfigureAwait(false);
-            wav.Position = 0;
-            // 本地优先；本地缺 ASR 且允许远程回退时，用默认（可能是在线）provider
-            IAudioProvider asr = _settings.ProviderScope == ERealtimeProviderScope.Local
-                ? _router.Resolve(EAudioCapability.Asr, AudioCppProvider.LocalId)
-                : _router.Resolve(EAudioCapability.Asr);
-            AudioTranscriptionResult result = await asr.TranscribeAsync(
-                new AudioTranscriptionRequest(wav, EAudioFormat.Wav), cancellationToken).ConfigureAwait(false);
-            // 可选：整段回退先把识别文本推到字幕（只提示，不额外提交）
-            if (_settings.PreviewTranscribeEnabled && !string.IsNullOrWhiteSpace(result.Text))
-                _post(() => _onTranscript(result.Text));
-            return string.IsNullOrWhiteSpace(result.Text) ? null : result.Text;
-        }
-        catch (Exception e)
-        {
-            Log.Warning($"Realtime segment ASR failed: {e.Message}");
-            return null;
+            _turnCts?.Cancel();
+            _turnCts = CancellationTokenSource.CreateLinkedTokenSource(_sessionCts.Token);
+            return _turnCts.Token;
         }
     }
 
-    private async Task CloseAsrAsync()
+    // 取消当前轮的读句/播报/合成（打断、退出时用）
+    private void CancelTurn()
     {
-        if (_asrUpdates != null)
-        {
-            await _asrUpdates.DisposeAsync().ConfigureAwait(false);
-            _asrUpdates = null;
-        }
-        if (_asrSession != null)
-        {
-            await _asrSession.DisposeAsync().ConfigureAwait(false);
-        }
-        _asrSession = null;
-        _asrUpdates = null;
-        _asrFinalTask = null;
+        lock (_turnGate) _turnCts?.Cancel();
+    }
+
+    // 清话轮与判停状态、撤掉未收尾的 live 识别（持 _turnGate）
+    private void ResetTurnState()
+    {
+        _inTurn = false;
+        _commitPending = false;
+        _silenceBlocks = 0;
+        _speechBlocks = 0;
+        _watchdogSilenceBlocks = 0;
+        _turnBuffer.Reset();
+        RealtimeLiveAsrTurn? asrTurn = _asrTurn;
+        _asrTurn = null;
+        asrTurn?.Abort();
     }
 }

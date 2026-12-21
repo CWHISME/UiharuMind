@@ -3,6 +3,7 @@ using SoundFlow.Components;
 using SoundFlow.Enums;
 using SoundFlow.Providers;
 using SoundFlow.Structs;
+using UiharuMind.Core.Core.SimpleLog;
 
 namespace UiharuMind.Core.AI.Audio;
 
@@ -37,10 +38,12 @@ public sealed class SoundFlowStreamingAudioPlayer : IStreamingAudioPlayer
 internal sealed class SoundFlowAudioOutput : IAudioOutput
 {
     private static readonly TimeSpan TailDrain = TimeSpan.FromMilliseconds(120);
+    private static readonly TimeSpan DrainGrace = TimeSpan.FromSeconds(5); // 排空等待的余量上限：设备卡住也不无限等
     private readonly AudioPlaybackDevice _device;
     private readonly QueueDataProvider _provider;
     private readonly SoundPlayer _player;
     private readonly Lock _gate = new();
+    private int _clearCount; // Clear 次数：等排空的一方据此提前退出
     private bool _disposed;
 
     /// <summary></summary>
@@ -97,12 +100,15 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
         }
     }
 
-    /// <summary>等队列清空且设备尾音排完</summary>
+    /// <summary>等队列清空且设备尾音排完；上限为当前入队时长 + 余量，Clear 会提前放行</summary>
     public async Task WaitDrainedAsync(CancellationToken cancellationToken)
     {
+        int startClears = Volatile.Read(ref _clearCount);
+        long deadline = Environment.TickCount64 + (long)(Backlog + TailDrain + DrainGrace).TotalMilliseconds;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (Volatile.Read(ref _clearCount) != startClears) return; // 被 Clear 打断：已静音，无尾音可等
             bool drained;
             lock (_gate)
             {
@@ -110,6 +116,11 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
                 drained = _provider.SamplesAvailable == 0 && _provider.Position >= _provider.TotalSamplesEnqueued;
             }
             if (drained) break;
+            if (Environment.TickCount64 >= deadline)
+            {
+                Log.Warning("Streaming output drain timed out; treating playback as finished.");
+                return;
+            }
             await Task.Delay(20, cancellationToken).ConfigureAwait(false);
         }
         await Task.Delay(TailDrain, cancellationToken).ConfigureAwait(false);
@@ -121,6 +132,7 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
         lock (_gate)
         {
             if (_disposed) return;
+            Interlocked.Increment(ref _clearCount);
             _provider.Reset();
         }
     }

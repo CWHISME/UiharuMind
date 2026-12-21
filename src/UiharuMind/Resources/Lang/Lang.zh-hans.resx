@@ -6879,4 +6879,7 @@
     <data name="RealtimeVoiceOtherInstance" xml:space="preserve">
         <value>另一个实例正在使用实时语音</value>
     </data>
+    <data name="RealtimeVoicePipelineStopped" xml:space="preserve">
+        <value>实时音频已中断：{0}</value>
+    </data>
 </root>

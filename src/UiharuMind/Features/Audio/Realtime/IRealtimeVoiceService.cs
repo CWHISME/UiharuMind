@@ -12,7 +12,10 @@ namespace UiharuMind.Features.Audio;
 /// </summary>
 public interface IRealtimeVoiceBinding
 {
-    /// <summary>把识别到的文本作为一条用户消息提交（走现有发送路径）</summary>
+    /// <summary>
+    /// 把识别到的文本作为一条用户消息提交：只负责「发起」，不等整轮 Agent（LLM 流 + 工具 + 审批）结束就返回，
+    /// 失败在实现内部记日志。调用方据此可以立刻开始读本轮回复。
+    /// </summary>
     Task SubmitAsync(string text, CancellationToken cancellationToken);
 
     /// <summary>逐个念出本轮新出现的助手句段；句段完整才交出，回复结束流式结束</summary>

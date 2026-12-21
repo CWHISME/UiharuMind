@@ -368,11 +368,19 @@ internal sealed class FakeRealtimeBinding : UiharuMind.Features.Audio.IRealtimeV
 
     public Task Submitted => _submitted.Task;
 
-    public Task SubmitAsync(string text, CancellationToken cancellationToken)
+    /// <summary>为 true 时 SubmitAsync 挂起不返回，直到 ReleaseSubmit()（模拟整轮 Agent 还没跑完）</summary>
+    public bool HoldSubmit { get; set; }
+
+    private readonly TaskCompletionSource _submitGate =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public void ReleaseSubmit() => _submitGate.TrySetResult();
+
+    public async Task SubmitAsync(string text, CancellationToken cancellationToken)
     {
         lock (SubmittedTexts) SubmittedTexts.Add(text);
         _submitted.TrySetResult();
-        return Task.CompletedTask;
+        if (HoldSubmit) await _submitGate.Task.WaitAsync(cancellationToken);
     }
 
     public async IAsyncEnumerable<string> ReadSpokenChunksAsync(

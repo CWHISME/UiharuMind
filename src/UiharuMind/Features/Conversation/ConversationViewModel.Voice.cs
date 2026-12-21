@@ -7,7 +7,9 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia.Threading;
 using UiharuMind.Core.AI.Audio;
+using UiharuMind.Core.Core.SimpleLog;
 using UiharuMind.Features.Audio;
 using UiharuMind.Features.Conversation.Items;
 
@@ -97,12 +99,34 @@ public sealed partial class ConversationViewModel
 
         public Task SubmitAsync(string text, CancellationToken cancellationToken)
         {
-            // 首 token 可能在 reader 启动前就到（SubmitAsync 返回后才有 SpeakAsync），
-            // 所以探针在提交这一刻就挂上，覆盖 reader 启动前的窗口
+            // 只发起、不等整轮（LLM 流 + 工具 + 审批可能要跑很久，等它就是堵住调用方的流水）。
+            // Items 是 UI 集合，探针与发送必须落在 UI 线程
+            if (Dispatcher.UIThread.CheckAccess()) StartSubmit(text, cancellationToken);
+            else Dispatcher.UIThread.Post(() => StartSubmit(text, cancellationToken));
+            return Task.CompletedTask;
+        }
+
+        // 首 token 可能在 reader 启动前就到，所以探针在提交这一刻就挂上，覆盖 reader 启动前的窗口
+        private void StartSubmit(string text, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested) return;
             _firstTokenFired = false;
             _probe?.Dispose();
             _probe = new FirstTokenProbe(owner.Items, FireFirstToken);
-            return owner.SendVoiceTurnAsync(text, cancellationToken);
+            _ = SendTurnAsync(text, cancellationToken);
+        }
+
+        private async Task SendTurnAsync(string text, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await owner.SendVoiceTurnAsync(text, cancellationToken);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception e)
+            {
+                Log.Warning($"Realtime voice submit failed: {e.Message}");
+            }
         }
 
         public Task InterruptTurnAsync()
@@ -112,6 +136,7 @@ public sealed partial class ConversationViewModel
             return owner.InterruptVoiceTurnAsync();
         }
 
+        // 基线在这一刻同步快照：必须在发起提交之前调用，之后出现的助手气泡才算本轮回复
         public IAsyncEnumerable<string> ReadSpokenChunksAsync(CancellationToken cancellationToken) =>
             new VoiceReplySpeechReader(owner.Items, () => owner.IsGenerating, FireFirstToken)
                 .ReadAsync(cancellationToken);

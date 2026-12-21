@@ -6884,4 +6884,7 @@ Enable it?</value>
     <data name="RealtimeVoiceOtherInstance" xml:space="preserve">
         <value>Another instance is using real-time voice</value>
     </data>
+    <data name="RealtimeVoicePipelineStopped" xml:space="preserve">
+        <value>Real-time audio stopped: {0}</value>
+    </data>
 </root>

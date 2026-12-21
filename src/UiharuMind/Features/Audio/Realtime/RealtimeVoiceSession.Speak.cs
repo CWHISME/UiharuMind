@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,13 +15,13 @@ internal sealed partial class RealtimeVoiceSession
     private bool _ttsStreamingSupported = true; // 会话内缓存：不支持就不再每句试
     private bool _ttsFirstPacketNoted; // 本轮首包是否已记指标（BeginTurn 时重置）
 
-    // 读本轮回复句段 → 合成 → 入队播放
-    private async Task SpeakAsync(int gen, CancellationToken cancellationToken)
+    // 读本轮回复句段 → 合成 → 入队播放；句段枚举由提交方先取好（基线已在那一刻定下）
+    private async Task SpeakAsync(int gen, IAsyncEnumerable<string> chunks, CancellationToken cancellationToken)
     {
         bool firstAudio = false;
         try
         {
-            await foreach (string sentence in _binding.ReadSpokenChunksAsync(cancellationToken).ConfigureAwait(false))
+            await foreach (string sentence in chunks.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
                 if (gen != Volatile.Read(ref _generation)) return;
                 if (string.IsNullOrWhiteSpace(sentence)) continue;

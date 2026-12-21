@@ -115,6 +115,12 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
                 _capture, _player, _router, _vadFactory, _transcriberFactory, _synthesizerFactory,
                 _settings, binding, _post, OnSessionState, OnSessionLevel, OnSessionTranscript);
             session.Notice += message => _post(() => Notice?.Invoke(message));
+            // 管道挂了就结束会话：否则闸门占着、界面还显示在听，却已经什么都没在做
+            session.Failed += () =>
+            {
+                Log.Warning("Realtime audio pipeline failed; stopping the session.");
+                _ = StopAsync();
+            };
             try
             {
                 await session.StartAsync(cancellationToken).ConfigureAwait(false);

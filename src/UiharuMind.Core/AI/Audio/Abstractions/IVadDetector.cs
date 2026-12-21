@@ -42,6 +42,8 @@ public interface IVadDetector
 }
 
 /// <summary>VAD 与判停参数起点</summary>
+/// <param name="ResumeSpeechMs">说话中需连续这么久的语音才算真的重新开口（能量 VAD 用）</param>
 public sealed record VadOptions(
     float Threshold = 0.5f, int SmoothWindowMs = 50, int MinSpeechMs = 150,
-    int MinSilenceMs = 300, int MaxSpeechMs = 20_000, int SpeechStartPadMs = 50, int PreRollMs = 300);
+    int MinSilenceMs = 300, int MaxSpeechMs = 20_000, int SpeechStartPadMs = 50, int PreRollMs = 300,
+    int ResumeSpeechMs = 350);

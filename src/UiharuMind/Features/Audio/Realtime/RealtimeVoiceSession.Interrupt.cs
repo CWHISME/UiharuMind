@@ -12,17 +12,14 @@ internal sealed partial class RealtimeVoiceSession
     {
         if (_state is not (ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking)) return;
         int gen = Volatile.Read(ref _generation);
-        if (gen != _generation) return;
         try
         {
             Interlocked.Increment(ref _generation); // 1. 先让在途回调过期
             SetState(ERealtimeVoiceState.Interrupted); // 2. 瞬时态
 
-            _turnCts?.Cancel(); // 3. 停合成/播放/读句
+            CancelTurn(); // 3. 停合成/播放/读句
             _output?.Clear();
-            _inTurn = false; // 4. 清话轮与判停
-            _commitPending = false;
-            _turnBuffer.Reset();
+            lock (_turnGate) ResetTurnState(); // 4. 清话轮与判停（泵独占状态，同一把锁）
 
             await _binding.InterruptTurnAsync().ConfigureAwait(false); // 5. 取消仍在跑的 Agent 轮
             await Task.Delay(_settings.ResumeListeningDelayMs).ConfigureAwait(false); // 6. 回听保护窗

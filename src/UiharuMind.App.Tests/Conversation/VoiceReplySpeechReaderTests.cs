@@ -84,4 +84,26 @@ public class VoiceReplySpeechReaderTests
         await reading.WaitAsync(Timeout);
         Assert.Empty(chunks);
     }
+
+    /// <summary>
+    /// P0#2：读句基线在提交前（构造 reader 那一刻）就定下；提交之后才出现的本轮回复气泡仍要读到，
+    /// 即使它在本轮读句真正开始之前就已经进了集合。
+    /// </summary>
+    [Fact]
+    public async Task ReplyAppearsAfterBaseline_IsStillRead()
+    {
+        ObservableCollection<ConversationItemBase> items =
+            [new TextConversationItem(true) { Message = "上一轮的问题", IsDone = true }];
+        bool generating = true;
+        VoiceReplySpeechReader reader = new(items, () => generating); // 提交前：快照基线
+
+        // 提交之后本轮回复才出现（读句还没开始跑就已经入集合）
+        items.Add(new TextConversationItem(false) { Message = "本轮回复。", IsDone = true });
+        generating = false;
+
+        List<string> chunks = [];
+        await foreach (string chunk in reader.ReadAsync()) chunks.Add(chunk);
+
+        Assert.Contains(chunks, c => c.Contains("本轮回复"));
+    }
 }

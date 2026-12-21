@@ -36,8 +36,20 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     /// <summary>播完回听保护窗（毫秒）</summary>
     public int ResumeListeningDelayMs { get; set; } = 200;
 
-    /// <summary>等 transcript.text.done 的超时（毫秒）</summary>
-    public int FinalTimeoutMs { get; set; } = 1500;
+    /// <summary>
+    /// 等 transcript.text.done 的超时（毫秒）；只有 live 分支会用到（默认走整段识别）。
+    /// 按实测模型定：qwen3-asr 196 ms、moss-transcribe-diarize 3078 ms，取后者留余量；手改 Live 时按自己模型调。
+    /// </summary>
+    public int FinalTimeoutMs { get; set; } = 3500;
+
+    /// <summary>
+    /// 静音看门狗（毫秒）：话轮中连续这么久的块电平低于 <see cref="VadWatchdogSilenceLevel"/> 就按静音到点判停，
+    /// 不等 VAD 出 SpeechEnded（VAD 不出事件时不必等最长话轮硬超时）。
+    /// </summary>
+    public int VadWatchdogSilenceMs { get; set; } = 1500;
+
+    /// <summary>静音看门狗的块电平阈值（float 采样 0..1 的 RMS）</summary>
+    public float VadWatchdogSilenceLevel { get; set; } = 0.02f;
 
     /// <summary>流式 TTS 首包超时（毫秒）；超时回退句子级。0 表示不限制</summary>
     public int TtsFirstPacketTimeoutMs { get; set; } = 3000;
@@ -45,8 +57,12 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     /// <summary>流式 TTS 相邻包空闲超时（毫秒）；超时回退句子级。0 表示不限制</summary>
     public int TtsIdleTimeoutMs { get; set; } = 2000;
 
-    /// <summary>识别来源：Auto 先 live 失败退整段；Live 只 live；Segment 只整段</summary>
-    public ERealtimeAsrMode AsrMode { get; set; } = ERealtimeAsrMode.Auto;
+    /// <summary>
+    /// 识别来源：默认整段（Segment）。audio.cpp 的 /v1/audio/transcriptions/live 要读完整个请求体才调识别，
+    /// live 对现有模型没有流式收益，却每次都要先等 final 超时再整段重发一遍，所以默认只用整段。
+    /// Live / Auto 仍然保留，手改可用于将来真有流式输出的模型。
+    /// </summary>
+    public ERealtimeAsrMode AsrMode { get; set; } = ERealtimeAsrMode.Segment;
 
     /// <summary>能否用流式 TTS；不支持或采样率未知时自动走句子级</summary>
     public bool TtsStreamingEnabled { get; set; } = true;

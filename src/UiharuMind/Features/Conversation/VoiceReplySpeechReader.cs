@@ -14,19 +14,23 @@ namespace UiharuMind.Features.Conversation;
 /// <summary>
 /// 实时读回复：监听本轮新出现的助手文本气泡，用 <see cref="SpeechChunkCursor"/> 切句（不复制分句逻辑），
 /// 一条气泡 IsDone 后收尾剩余文本再看下一条；本轮 IsGenerating 结束且所有气泡读完才结束。
-/// 只在 UI 线程用（气泡正文在 UI 线程按节拍刷新）。
+/// 基线在<strong>构造时</strong>快照（调用方在提交前就取好读句枚举），提交之后出现的助手气泡才算本轮回复。
+/// 读句在后台任务里跑（气泡正文在 UI 线程按节拍刷新）。
 /// </summary>
 internal sealed class VoiceReplySpeechReader
 {
+    private const int TurnStartGraceMs = 3000; // 提交是异步发起的：还没看到本轮开始前，别急着判定「没回复」
+
     private readonly ObservableCollection<ConversationItemBase> _items;
     private readonly Func<bool> _isGenerating;
     private readonly Action? _onFirstText; // 首个正文到达（ttft 埋点），只触发一次
+    private readonly long _createdTick = Environment.TickCount64;
     private readonly HashSet<ConversationItemBase> _seen = new();
     private readonly Queue<TextConversationItem> _pending = new();
     private TaskCompletionSource _changed = NewTcs();
     private TextConversationItem? _current;
     private SpeechChunkCursor? _cursor;
-    private bool _baselineTaken;
+    private volatile bool _turnObserved; // 已经见过本轮开始（生成中或新气泡）
 
     /// <summary></summary>
     public VoiceReplySpeechReader(ObservableCollection<ConversationItemBase> items, Func<bool> isGenerating,
@@ -35,6 +39,8 @@ internal sealed class VoiceReplySpeechReader
         _items = items;
         _isGenerating = isGenerating;
         _onFirstText = onFirstText;
+        // 构造即快照：读句枚举要在提交前取好，否则本轮回复气泡会被记成旧消息
+        TakeBaseline();
     }
 
     /// <summary>逐个交出可念句段</summary>
@@ -43,7 +49,7 @@ internal sealed class VoiceReplySpeechReader
         _items.CollectionChanged += OnItemsChanged;
         try
         {
-            TakeBaseline();
+            CatchUpBaseline();
             while (!cancellationToken.IsCancellationRequested)
             {
                 if (_current == null) Advance();
@@ -66,7 +72,9 @@ internal sealed class VoiceReplySpeechReader
                 // 没有当前气泡：本轮结束 = 不在生成 且 无待处理气泡。
                 // IsGenerating 是计算属性、不发 PropertyChanged，气泡 IsDone 后不会再有信号，
                 // 靠 WaitSignalOrPoll 的轮询兜底才能醒来收尾（否则卡在 Speaking 永不回 Idle）。
-                if (!_isGenerating() && _pending.Count == 0)
+                bool generating = _isGenerating();
+                if (generating) _turnObserved = true;
+                if (!generating && _pending.Count == 0 && (_turnObserved || TurnStartGraceElapsed()))
                     yield break;
                 await WaitSignalOrPollAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -80,10 +88,21 @@ internal sealed class VoiceReplySpeechReader
 
     private void TakeBaseline()
     {
-        if (_baselineTaken) return;
-        _baselineTaken = true;
         foreach (ConversationItemBase item in _items) _seen.Add(item);
     }
+
+    // 构造（已快照基线）到开始读之间新增的气泡：本轮回复可能已经来了，这里补收
+    private void CatchUpBaseline()
+    {
+        foreach (ConversationItemBase item in _items)
+        {
+            if (!_seen.Add(item)) continue;
+            _turnObserved = true;
+            if (item is TextConversationItem text) _pending.Enqueue(text);
+        }
+    }
+
+    private bool TurnStartGraceElapsed() => Environment.TickCount64 - _createdTick >= TurnStartGraceMs;
 
     // 从队列取下一条助手气泡（本轮新建的）
     private bool Advance()
@@ -119,6 +138,7 @@ internal sealed class VoiceReplySpeechReader
         foreach (object item in e.NewItems)
         {
             if (item is not ConversationItemBase baseItem || !_seen.Add(baseItem)) continue;
+            _turnObserved = true;
             if (baseItem is TextConversationItem text) _pending.Enqueue(text);
         }
         Signal();

@@ -11,10 +11,14 @@ namespace UiharuMind.Features.Audio;
 
 /// <summary>
 /// 一次实时语音会话：状态机、generation 代际、话轮取消源、唯一提交点。
-/// Listen/Speak/Interrupt/Transcript 按概念拆到同名 partial 文件；VAD/ASR/TTS 任一实现缺失时按回退链降级。
+/// Listen/Speak/Interrupt/Transcript/Asr 按概念拆到同名 partial 文件；VAD/ASR/TTS 任一实现缺失时按回退链降级。
+/// 线程模型：泵任务独占话轮状态（外部请求持同一把 <see cref="_turnGate"/>），
+/// 泵里只做本地队列与按块计时，不做任何网络/Agent/TTS 等待——那些都在后台任务里。
 /// </summary>
 internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
 {
+    private const int BlockMs = 20; // 泵的块时长（320 采样 @16 kHz）
+
     private readonly IAudioCapture _capture;
     private readonly IStreamingAudioPlayer _player;
     private readonly AudioRouter _router;
@@ -29,34 +33,39 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
     private readonly Action<double> _onLevel;
     private readonly Action<string> _onTranscript;
 
-    private readonly Channel<float[]> _pcmQueue = Channel.CreateBounded<float[]>(
-        new BoundedChannelOptions(256) { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropWrite });
+    private readonly Channel<float[]> _pcmQueue; // 采集线程写、泵读；满了丢弃，由丢弃回调记一次日志
+    // VAD 事件由后台任务转投到这里，只在泵线程（持 _turnGate）消费：话轮状态单线程独占
+    private readonly Channel<VadEvent> _vadQueue;
+    private readonly Lock _turnGate = new();
     private readonly PcmTurnBuffer _turnBuffer;
     private readonly CancellationTokenSource _sessionCts = new();
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
 
     private int _generation; // 提交/打断/退出时自增，任何在途回调回来先比对
-    private CancellationTokenSource? _turnCts;
-    private ERealtimeVoiceState _state = ERealtimeVoiceState.Idle;
+    private CancellationTokenSource? _turnCts; // 持 _turnGate 访问
+    private volatile ERealtimeVoiceState _state = ERealtimeVoiceState.Idle;
     private IAudioOutput? _output;
     private IVadSession? _vad;
     private Task? _pumpTask; // 后台消费任务（PCM + VAD），Stop/Dispose 时收齐
     private bool _disposed;
-    private bool _captureOverflowLogged;
 
-    /// <summary>首次降级时的轻提示（VAD/ASR/TTS 回退），只告知不改变状态</summary>
+    private int _vadFallbackNoted;
+    private int _asrFallbackNoted;
+    private int _ttsFallbackNoted;
+    private int _vadLostNoted;
+    private int _captureOverflowNoted;
+
+    /// <summary>首次降级时的轻提示（VAD/ASR/TTS 回退、VAD 丢失、管道中断），只告知不改变状态</summary>
     public event Action<string>? Notice;
 
-    private void NotifyOnce(ref bool flag, string message)
+    /// <summary>音频管道异常退出：宿主应结束本次会话，别留下「假装在听」的状态</summary>
+    public event Action? Failed;
+
+    private void NotifyOnce(ref int flag, string message)
     {
-        if (flag) return;
-        flag = true;
+        if (Interlocked.Exchange(ref flag, 1) != 0) return;
         _post(() => Notice?.Invoke(message));
     }
-
-    private bool _vadFallbackNoted;
-    private bool _asrFallbackNoted;
-    private bool _ttsFallbackNoted;
 
     /// <summary></summary>
     public RealtimeVoiceSession(
@@ -80,6 +89,14 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
         _onLevel = onLevel;
         _onTranscript = onTranscript;
         _turnBuffer = new PcmTurnBuffer(preRollMs: settings.PreRollMs, maxUtteranceMs: settings.VadMaxSpeechMs);
+        _pcmQueue = Channel.CreateBounded<float[]>(
+            new BoundedChannelOptions(256)
+            {
+                SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropWrite
+            },
+            _ => OnCaptureOverflow());
+        _vadQueue = Channel.CreateUnbounded<VadEvent>(
+            new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
     }
 
     /// <summary>启动会话：开设备、开 VAD、开始消费 PCM</summary>
@@ -111,7 +128,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
             if (_disposed) return;
             Interlocked.Increment(ref _generation);
             _sessionCts.Cancel();
-            _turnCts?.Cancel();
+            CancelTurn();
             _capture.SamplesAvailable -= OnSamples;
             _binding.FirstTokenArrived -= OnFirstTokenArrived;
             _capture.Stop();
@@ -122,6 +139,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
                 catch (TimeoutException) { Log.Warning("Realtime pumps did not stop in time."); }
                 catch (OperationCanceledException) { }
             }
+            lock (_turnGate) ResetTurnState(); // 收尾时撤掉未结束的 live 识别
             if (_output != null) await _output.DisposeAsync().ConfigureAwait(false);
             if (_vad != null)
             {
@@ -147,7 +165,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
             catch (Exception) { /* 取消/超时：Stop 已尽力 */ }
         }
         _sessionCts.Dispose();
-        _turnCts?.Dispose();
+        lock (_turnGate) _turnCts?.Dispose();
         _lifecycle.Dispose();
     }
 
@@ -157,17 +175,17 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
         _metrics.Note(m => m.TtftMs = Environment.TickCount64 - _turnStartTick);
     }
 
-    // 音频线程：只拷贝入队，丢弃溢出块
-    private void OnSamples(ReadOnlySpan<float> samples)
+    // 音频线程：只拷贝入队，溢出块由通道丢弃回调记一次
+    private void OnSamples(ReadOnlySpan<float> samples) => _pcmQueue.Writer.TryWrite(samples.ToArray());
+
+    private void OnCaptureOverflow()
     {
-        if (!_pcmQueue.Writer.TryWrite(samples.ToArray()) && !_captureOverflowLogged)
-        {
-            _captureOverflowLogged = true;
-            Log.Warning("Realtime voice capture overflow; dropping audio frames.");
-        }
+        if (Interlocked.Exchange(ref _captureOverflowNoted, 1) != 0) return;
+        Log.Warning("Realtime voice capture overflow; dropping audio frames.");
     }
 
-    // 单消费者：转 PCM16、算电平、写 VAD、喂话轮缓冲与 ASR
+    // 单消费者（泵）：转 PCM16、算电平、写 VAD、喂话轮缓冲与 live ASR 通道，再按块推进判停。
+    // 这里不 await 网络/Agent/TTS：ASR final、整段回退、提交与读句都在后台任务里跑。
     private async Task ConsumePcmAsync(CancellationToken cancellationToken)
     {
         float[] pcmBuffer = new float[320]; // 20 ms
@@ -186,18 +204,27 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
                     offset += count;
 
                     PcmCodec.FloatToPcm16Le(pcmBuffer, pcm16);
-                    _turnBuffer.Append(pcm16);
+                    float level = PcmCodec.Rms(pcmBuffer);
+
+                    lock (_turnGate)
+                    {
+                        DrainVadEvents(); // 事件先落到泵线程再处理
+                        _turnBuffer.Append(pcm16);
+                        FeedLiveAsr(pcm16);
+                    }
                     if (_vad != null) await _vad.PushAsync(pcm16, cancellationToken).ConfigureAwait(false);
-                    if (_inTurn) await EnsureAsrSessionAsync(cancellationToken).ConfigureAwait(false);
-                    await PushAsrAsync(pcm16, cancellationToken).ConfigureAwait(false);
-                    await TickTurnEndingAsync(cancellationToken).ConfigureAwait(false);
+                    lock (_turnGate)
+                    {
+                        DrainVadEvents(); // 同一块内到达的事件（VAD 可能同步写出）也及时处理
+                        TickTurnEnding(level);
+                    }
 
                     long now = Environment.TickCount64;
                     if (now - lastLevelPost > 50)
                     {
                         lastLevelPost = now;
-                        double level = Math.Min(1, PcmCodec.Rms(pcmBuffer) * 4);
-                        _post(() => _onLevel(level));
+                        double display = Math.Min(1, level * 4);
+                        _post(() => _onLevel(display));
                     }
                 }
             }
@@ -205,7 +232,12 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
         catch (OperationCanceledException) { }
         catch (Exception e)
         {
-            Log.Warning($"Realtime PCM consume failed: {e.Message}");
+            // 泵死了不能一声不响：报错、撤掉话轮、告知宿主结束会话（不留「假装在听」的僵尸态）
+            Log.Error($"Realtime audio pipeline stopped: {e.Message}");
+            _post(() => Notice?.Invoke(Loc.Text(LangKey.RealtimeVoicePipelineStopped, e.Message)));
+            lock (_turnGate) ResetTurnState();
+            SetState(ERealtimeVoiceState.Idle);
+            _post(() => Failed?.Invoke());
         }
     }
 

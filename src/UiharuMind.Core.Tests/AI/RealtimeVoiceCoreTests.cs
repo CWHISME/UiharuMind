@@ -202,4 +202,69 @@ public class RealtimeVoiceCoreTests
         Assert.Contains(events, e => e.Kind == EVadEventKind.SpeechStarted);
         Assert.Contains(events, e => e.Kind == EVadEventKind.SpeechEnded);
     }
+
+    // P0#3：说话中的单帧 voice 不清静音计数（要连续 ResumeSpeechMs 才算重新开口），
+    // 静音边界不被“哼一声”一直推后
+    [Fact]
+    public async Task EnergyVadDetector_BriefVoiceDuringSilence_DoesNotResetSilence()
+    {
+        EnergyVadDetector detector = new();
+        await using IVadSession session = await detector.OpenAsync(
+            new VadOptions(MinSpeechMs: 100, MinSilenceMs: 200), CancellationToken.None);
+
+        List<VadEvent> events = [];
+        using CancellationTokenSource cts = new();
+        Task collect = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (VadEvent ev in session.Events.WithCancellation(cts.Token)) events.Add(ev);
+            }
+            catch (OperationCanceledException) { }
+        });
+
+        byte[] voice = VoiceFrame();
+        for (int i = 0; i < 10; i++) await session.PushAsync(voice, CancellationToken.None); // 200 ms 起音
+        byte[] silence = new byte[640];
+        for (int i = 0; i < 6; i++) await session.PushAsync(silence, CancellationToken.None); // 120 ms 静音
+        await session.PushAsync(voice, CancellationToken.None); // 20 ms 短促 voice：脏噪声，不算重新开口
+        for (int i = 0; i < 4; i++) await session.PushAsync(silence, CancellationToken.None); // 静音累计 220 ms ≥ 200 ms
+        await Task.Delay(50);
+        cts.Cancel();
+        await collect;
+
+        Assert.Contains(events, e => e.Kind == EVadEventKind.SpeechStarted);
+        Assert.Contains(events, e => e.Kind == EVadEventKind.SpeechEnded);
+    }
+
+    // 实时提交文本清洗：moss-transcribe 默认输出带说话人/时间戳标签，不能用这些去开会话
+    [Fact]
+    public void AudioTranscriptText_StripsSpeakerAndTimestampTags()
+    {
+        Assert.Equal("你好，今天天气不错", AudioTranscriptText.StripSpeakerTags("[0.00][S01] 你好，今天天气不错"));
+        Assert.Equal("第一句。第二句。", AudioTranscriptText.StripSpeakerTags("[0.00][S01]第一句。[1.22][S02]第二句。[3.40]"));
+        Assert.Equal("单人说一句话", AudioTranscriptText.StripSpeakerTags("[s1] 单人说一句话"));
+        Assert.Equal("", AudioTranscriptText.StripSpeakerTags("[0.00][S01]"));
+        Assert.Equal("", AudioTranscriptText.StripSpeakerTags(null));
+    }
+
+    [Fact]
+    public void AudioTranscriptText_KeepsOrdinaryBrackets()
+    {
+        // 正文里的方括号引用不是标签，不能动
+        Assert.Equal("见文档 [1] 与 [S] 部分", AudioTranscriptText.StripSpeakerTags("见文档 [1] 与 [S] 部分"));
+        Assert.Equal("选项 [A] 不行", AudioTranscriptText.StripSpeakerTags("选项 [A] 不行"));
+    }
+
+    // 440 Hz 正弦的 20 ms 人声帧（PCM16LE）
+    private static byte[] VoiceFrame()
+    {
+        byte[] frame = new byte[640];
+        for (int i = 0; i < 320; i++)
+        {
+            short value = (short)(Math.Sin(2 * Math.PI * 440 * i / 16000.0) * 12000);
+            BinaryPrimitives.WriteInt16LittleEndian(frame.AsSpan(i * 2, 2), value);
+        }
+        return frame;
+    }
 }

@@ -24,6 +24,7 @@ internal sealed class EnergyVadSession : IVadSession
     private const float VoiceRatioThreshold = 0.28f;
     private const float TailNoiseFactor = 0.10f;
     private const float MaxAbsoluteSilenceSeconds = 5f;
+    private const int FrameMs = 20;
 
     private readonly VadOptions _options;
     private readonly Channel<VadEvent> _events = Channel.CreateUnbounded<VadEvent>(
@@ -34,8 +35,10 @@ internal sealed class EnergyVadSession : IVadSession
     private long _sampleIndex; // 会话累计采样（仅事件时间戳用）
     private long _turnSamples; // 本话轮内采样（最长话轮计时用，起音时归零）
     private bool _speaking;
+    private bool _resumeConfirmed; // 说话中：是否已确认仍在说（连续语音够长）
     private int _speechFrames;
-    private int _silenceFrames;
+    private int _silenceFrames; // 说话中的累计非语音帧（含未确认重新开口的短促 voice）
+    private int _resumeFrames; // 说话中连续 voice 的帧数（确认重新开口用）
     private bool _disposed;
 
     /// <summary></summary>
@@ -90,19 +93,42 @@ internal sealed class EnergyVadSession : IVadSession
         if (voice)
         {
             _speechFrames++;
-            _silenceFrames = 0;
             _peakSpeechRms = Math.Max(_peakSpeechRms, rms);
-            if (!_speaking && _speechFrames * 20 >= _options.MinSpeechMs)
+            if (!_speaking)
             {
-                _speaking = true;
-                _turnSamples = 0; // 话轮起点：最长话轮按本话轮计时，不用会话累计
-                _peakSpeechRms = rms;
-                Emit(EVadEventKind.SpeechStarted);
+                if (_speechFrames * FrameMs >= _options.MinSpeechMs)
+                {
+                    _speaking = true;
+                    _turnSamples = 0; // 话轮起点：最长话轮按本话轮计时，不用会话累计
+                    _peakSpeechRms = rms;
+                    _resumeConfirmed = true; // 刚起音，正处在说话中
+                    _resumeFrames = 0;
+                    _silenceFrames = 0;
+                    Emit(EVadEventKind.SpeechStarted);
+                }
+            }
+            else if (!_resumeConfirmed)
+            {
+                // 单帧 voice 不算重新开口：要连续 ResumeSpeechMs 才清静音计数，
+                // 未确认前这段也计入静音（否则嘈杂环境里“哼一声”就把静音边界一直推后）
+                _resumeFrames++;
+                if (_resumeFrames * FrameMs >= _options.ResumeSpeechMs)
+                {
+                    _resumeConfirmed = true;
+                    _resumeFrames = 0;
+                    _silenceFrames = 0;
+                }
+                else
+                {
+                    _silenceFrames++;
+                }
             }
         }
         else
         {
             _speechFrames = 0;
+            _resumeConfirmed = false;
+            _resumeFrames = 0;
             if (!_speaking)
             {
                 // 只在非语音帧学底噪
@@ -110,36 +136,31 @@ internal sealed class EnergyVadSession : IVadSession
             }
             else
             {
-                // 恢复语音需连续 ResumeSpeechSeconds，否则按仍在静音计
                 _silenceFrames++;
-                if (_silenceFrames * 20 >= _options.MinSilenceMs)
-                {
-                    _speaking = false;
-                    _peakSpeechRms = 0;
-                    _noiseFloorPcm16 = _noiseFloorPcm16 * 0.95f + rms * 0.05f;
-                    Emit(EVadEventKind.SpeechEnded);
-                }
+                if (_silenceFrames * FrameMs >= _options.MinSilenceMs) EndSpeech(rms);
             }
         }
 
-        // 绝对静音兜底：说话中长时间无有效语音也强制结束
-        if (_speaking && _silenceFrames * 20 >= MaxAbsoluteSilenceSeconds * 1000)
-        {
-            _speaking = false;
-            _peakSpeechRms = 0;
-            Emit(EVadEventKind.SpeechEnded);
-        }
+        // 绝对静音兜底：说话中累计非语音时间够久就强制结束（短促 voice 不清零这个计数）
+        if (_speaking && _silenceFrames * FrameMs >= MaxAbsoluteSilenceSeconds * 1000) EndSpeech();
 
         // 最长话轮强制结束：按本话轮采样计时，跑够 20 s 后新话轮仍能正常说话
         _turnSamples += _frameSamples;
-        if (_speaking && _turnSamples * 1000 / 16000 >= _options.MaxSpeechMs)
-        {
-            _speaking = false;
-            _peakSpeechRms = 0;
-            Emit(EVadEventKind.SpeechEnded);
-        }
+        if (_speaking && _turnSamples * 1000 / 16000 >= _options.MaxSpeechMs) EndSpeech();
 
         _sampleIndex += _frameSamples;
+    }
+
+    // 说话结束：清话轮状态并发 SpeechEnded；nonVoiceRms 只在非语音帧上更新底噪
+    private void EndSpeech(float? nonVoiceRms = null)
+    {
+        if (nonVoiceRms is float rms) _noiseFloorPcm16 = _noiseFloorPcm16 * 0.95f + rms * 0.05f;
+        _speaking = false;
+        _resumeConfirmed = false;
+        _resumeFrames = 0;
+        _peakSpeechRms = 0;
+        _silenceFrames = 0;
+        Emit(EVadEventKind.SpeechEnded);
     }
 
     private void Emit(EVadEventKind kind) =>
