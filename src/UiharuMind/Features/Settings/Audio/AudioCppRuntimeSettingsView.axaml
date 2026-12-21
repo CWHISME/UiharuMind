@@ -32,8 +32,8 @@
                                Value="{Binding MinFreeMemoryMb}" />
             </controls:SettingsRow.Field>
         </controls:SettingsRow>
-        <controls:SettingsRow Header="{loc:Loc EngineLoadTimeout}" Description="{loc:Loc AudioReadyTimeoutDesc}"
-                              DividerVisible="False">
+        <!-- 后面还紧跟着实时语音判停档位那一行（RealtimeVoiceSettingsView），所以这里的行分隔线不能省 -->
+        <controls:SettingsRow Header="{loc:Loc EngineLoadTimeout}" Description="{loc:Loc AudioReadyTimeoutDesc}">
             <controls:SettingsRow.Field>
                 <NumericUpDown Classes="runtime-field" Minimum="10" Maximum="600" Increment="10"
                                Value="{Binding ReadyTimeoutSeconds}" />

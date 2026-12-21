@@ -58,6 +58,14 @@ public interface IRealtimeVoiceService
     /// <summary>是否正在进行</summary>
     bool IsActive { get; }
 
+    /// <summary>
+    /// 这份绑定是不是当前正在承载会话的那一份。宿主（会话视图模型）切走时据此判断该不该退出实时：
+    /// 回话去的是进入实时的那个会话，跟着它的视图走。
+    /// </summary>
+    /// <param name="binding">调用方自己造的那份绑定</param>
+    /// <returns>是当前实时的宿主为 true</returns>
+    bool IsHosting(IRealtimeVoiceBinding binding);
+
     /// <summary>当前音量（0..1）</summary>
     double Level { get; }
 

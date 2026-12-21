@@ -1,0 +1,22 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:audio="clr-namespace:UiharuMind.Features.Settings.Audio"
+             xmlns:loc="clr-namespace:UiharuMind.Shared.Markup"
+             xmlns:controls="clr-namespace:UiharuMind.Shared.Controls"
+             x:Class="UiharuMind.Features.Settings.Audio.RealtimeVoiceSettingsView"
+             x:DataType="audio:RealtimeVoiceSettingsViewData">
+    <!-- ComboBox 的顺序与 ECommitSilencePreset 枚举一一对应（Fast / Balanced / Steady） -->
+    <controls:SettingsRow Header="{loc:Loc RealtimeSilencePreset}"
+                          Description="{loc:Loc RealtimeSilencePresetDesc}"
+                          ResetCommand="{Binding ResetCommitSilencePresetCommand}"
+                          ResetVisible="{Binding IsCommitSilencePresetNotDefault}"
+                          DividerVisible="False">
+        <controls:SettingsRow.Field>
+            <ComboBox SelectedIndex="{Binding CommitSilencePresetIndex}" MinWidth="220" VerticalAlignment="Center">
+                <ComboBoxItem Content="{loc:Loc RealtimeSilenceFast}" />
+                <ComboBoxItem Content="{loc:Loc RealtimeSilenceBalanced}" />
+                <ComboBoxItem Content="{loc:Loc RealtimeSilenceSteady}" />
+            </ComboBox>
+        </controls:SettingsRow.Field>
+    </controls:SettingsRow>
+</UserControl>

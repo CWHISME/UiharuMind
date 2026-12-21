@@ -20,6 +20,7 @@ namespace UiharuMind.Features.Conversation;
 internal sealed class VoiceReplySpeechReader
 {
     private const int TurnStartGraceMs = 3000; // 提交是异步发起的：还没看到本轮开始前，别急着判定「没回复」
+    private const int FirstChunkLength = 40; // 实时读句的首句上限比朗读（60）更短：第一句先出声更快（方案 12.2）
 
     private readonly ObservableCollection<ConversationItemBase> _items;
     private readonly Func<bool> _isGenerating;
@@ -112,7 +113,7 @@ internal sealed class VoiceReplySpeechReader
             TextConversationItem item = _pending.Dequeue();
             if (item.IsUser || item.IsNarration) continue;
             _current = item;
-            _cursor = new SpeechChunkCursor();
+            _cursor = new SpeechChunkCursor(FirstChunkLength);
             item.PropertyChanged += OnItemChanged;
             // 气泡入队时已带正文（回放/快生成）：同样算首 token
             if (!_firstTextNoted && item.Message.Length > 0)

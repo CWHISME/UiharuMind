@@ -42,6 +42,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
 
     private int _generation; // 提交/打断/退出时自增，任何在途回调回来先比对
+    private long _sessionStartTick; // 会话启动时刻（起音日志的 elapsed_ms 用）
     private CancellationTokenSource? _turnCts; // 持 _turnGate 访问
     private volatile ERealtimeVoiceState _state = ERealtimeVoiceState.Idle;
     private IAudioOutput? _output;
@@ -102,6 +103,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
     /// <summary>启动会话：开设备、开 VAD、开始消费 PCM</summary>
     public async Task StartAsync(CancellationToken cancellationToken)
     {
+        _sessionStartTick = Environment.TickCount64;
         _output = await _player.OpenAsync(cancellationToken).ConfigureAwait(false);
         IVadDetector detector = _vadFactory();
         if (detector is EnergyVadDetector)
@@ -165,7 +167,11 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
             catch (Exception) { /* 取消/超时：Stop 已尽力 */ }
         }
         _sessionCts.Dispose();
-        lock (_turnGate) _turnCts?.Dispose();
+        lock (_turnGate)
+        {
+            _turnCts?.Dispose();
+            _previewCts?.Dispose();
+        }
         _lifecycle.Dispose();
     }
 

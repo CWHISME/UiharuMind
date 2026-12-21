@@ -119,6 +119,8 @@ public partial class QuickChatViewWindow : QuickWindowBase
 
         ConversationViewModel conversation = new(App.Services.GetRequiredService<IMessageService>(),
             App.Services.GetRequiredService<IReadAloudService>());
+        // 接上实时语音服务：浮窗起的实时归它自己（输入框该禁用），关窗时也能把实时退掉
+        conversation.AttachRealtimeVoice(App.Services.GetRequiredService<IRealtimeVoiceService>());
         // <b>必须在 LoadSessionAsync 之前</b>:装载途中会检查这一项,false 就把活推迟到
         // 「切回来再说」(那是为页面壳的会话列表设计的闸门)。浮窗没有页面壳替它维护,
         // 不自己声明就永远推迟——症状是窗口一片空白

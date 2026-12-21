@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using UiharuMind.Core.AI.Audio;
@@ -31,7 +32,14 @@ public class RealtimeVoiceSessionTests
         public List<ERealtimeVoiceState> States { get; } = [];
         private ERealtimeVoiceState _current = ERealtimeVoiceState.Idle;
         private int _levelCount;
+        private readonly List<string> _transcripts = [];
         public ERealtimeVoiceState SessionState() => _current;
+
+        /// <summary>收到过的字幕（听到/已发送/没听清）</summary>
+        public IReadOnlyList<string> Transcripts
+        {
+            get { lock (_transcripts) return _transcripts.ToArray(); }
+        }
 
         /// <summary>电平回调次数：泵还在吃帧就会一直涨（用于看泵有没有被堵死）</summary>
         public int LevelCount => Volatile.Read(ref _levelCount);
@@ -49,7 +57,12 @@ public class RealtimeVoiceSessionTests
             Session = new RealtimeVoiceSession(
                 Capture, Player, Router, () => Vad, () => Transcriber, () => Synth,
                 Settings, Binding, action => action(),
-                OnState, _ => Interlocked.Increment(ref _levelCount), _ => { });
+                OnState, _ => Interlocked.Increment(ref _levelCount), OnTranscript);
+        }
+
+        private void OnTranscript(string text)
+        {
+            lock (_transcripts) _transcripts.Add(text);
         }
 
         private void OnState(ERealtimeVoiceState state)
@@ -278,5 +291,28 @@ public class RealtimeVoiceSessionTests
         Assert.Equal(1, h.Binding.InterruptCount);
         Assert.True(h.Output.ClearCount >= 1);
         h.Binding.ReleaseReply();
+    }
+
+    /// <summary>
+    /// M2 可选：整段回退下开启预览识别，Listening 期间按节拍把话轮尾部的识别结果只推到字幕，不提交
+    /// </summary>
+    [Fact]
+    public async Task PreviewTranscribe_PushesCaption_WithoutCommitting()
+    {
+        Harness h = new(true); // 只起音，话轮一直开着
+        h.Settings.PreviewTranscribeEnabled = true;
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(4);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+
+        // 共 65 块 = 1300 ms：越过预览节拍（1200 ms）但还没到静音看门狗（1500 ms）
+        await h.PushSilenceFramesAsync(61);
+        using CancellationTokenSource cts = new(Timeout);
+        while (h.Transcripts.Count == 0 && !cts.IsCancellationRequested) await Task.Delay(10);
+
+        Assert.Contains("测试识别", h.Transcripts);
+        Assert.Empty(h.Binding.SubmittedTexts);
+        Assert.Equal(ERealtimeVoiceState.Listening, h.SessionState());
+        await h.Session.StopAsync();
     }
 }

@@ -81,6 +81,25 @@ public class RealtimeVoiceCoreTests
         Assert.Contains("还有一点没写完", chunks[0]);
     }
 
+    // 实时读句的首句上限更短（40）：只有整条回复的第一段用短上限，后续段回默认的 60
+    [Fact]
+    public void SpeechChunkCursor_ShorterFirstChunk_OnlyAffectsFirstPiece()
+    {
+        string group = string.Concat(Enumerable.Repeat("一二三四五六七八。", 5)); // 45 字
+        Assert.Single(new SpeechChunkCursor().Read(group, false)); // 朗读口径（60）是一整段
+
+        SpeechChunkCursor realtime = new(firstChunkLength: 40);
+        IReadOnlyList<string> first = realtime.Read(group, false);
+        Assert.Equal(2, first.Count);
+        Assert.True(first[0].Length <= 40);
+        Assert.Equal(group, string.Concat(first));
+
+        // 同一批文字接着读（第二段）：仍按默认首段上限 60，不把每句都切碎
+        IReadOnlyList<string> second = realtime.Read(group + group, false);
+        Assert.Single(second);
+        Assert.Equal(group, second[0]);
+    }
+
     [Fact]
     public void PcmFormatConverter_16kMono_To48kStereo()
     {
@@ -224,8 +243,9 @@ public class RealtimeVoiceCoreTests
         });
 
         byte[] voice = VoiceFrame();
-        for (int i = 0; i < 10; i++) await session.PushAsync(voice, CancellationToken.None); // 200 ms 起音
         byte[] silence = new byte[640];
+        for (int i = 0; i < 15; i++) await session.PushAsync(silence, CancellationToken.None); // 开流预热 300 ms
+        for (int i = 0; i < 10; i++) await session.PushAsync(voice, CancellationToken.None); // 200 ms 起音
         for (int i = 0; i < 6; i++) await session.PushAsync(silence, CancellationToken.None); // 120 ms 静音
         await session.PushAsync(voice, CancellationToken.None); // 20 ms 短促 voice：脏噪声，不算重新开口
         for (int i = 0; i < 4; i++) await session.PushAsync(silence, CancellationToken.None); // 静音累计 220 ms ≥ 200 ms
@@ -266,5 +286,213 @@ public class RealtimeVoiceCoreTests
             BinaryPrimitives.WriteInt16LittleEndian(frame.AsSpan(i * 2, 2), value);
         }
         return frame;
+    }
+
+    // 自定义频率/振幅的 20 ms 正弦帧；rms ≈ amplitude / √2。440 Hz 落在人声频段，100 Hz 落在其下
+    private static byte[] SineFrame(double frequency, double amplitude)
+    {
+        byte[] frame = new byte[640];
+        for (int i = 0; i < 320; i++)
+        {
+            short value = (short)(Math.Sin(2 * Math.PI * frequency * i / 16000.0) * amplitude);
+            BinaryPrimitives.WriteInt16LittleEndian(frame.AsSpan(i * 2, 2), value);
+        }
+        return frame;
+    }
+
+    private static async Task PushFramesAsync(IVadSession session, byte[] frame, int count)
+    {
+        for (int i = 0; i < count; i++) await session.PushAsync(frame, CancellationToken.None);
+    }
+
+    // 后台把会话事件收进列表，退出作用域时收尾（事件由 PushAsync 同步写出，读到即止）
+    private sealed class EventSink : IDisposable
+    {
+        private readonly CancellationTokenSource _cts = new();
+        private readonly List<VadEvent> _events = [];
+        private readonly Task _collect;
+
+        public EventSink(IVadSession session)
+        {
+            _collect = Task.Run(async () =>
+            {
+                try
+                {
+                    await foreach (VadEvent ev in session.Events.WithCancellation(_cts.Token)) _events.Add(ev);
+                }
+                catch (OperationCanceledException) { }
+            });
+        }
+
+        public int Count(EVadEventKind kind) => _events.Count(e => e.Kind == kind);
+
+        public void Dispose()
+        {
+            _cts.Cancel();
+            try { _collect.Wait(TimeSpan.FromSeconds(5)); }
+            catch (AggregateException) { }
+            _cts.Dispose();
+        }
+    }
+
+    // 开流预热：设备刚打开时的瞬态（人声频段内的响帧）不算起音——
+    // 真机上报过的「没人说话就发了一句 Yeah. Yeah.」就是它：开流 pop 起了一轮，拿近乎静音的音频去识别
+    [Fact]
+    public async Task EnergyVadDetector_Warmup_IgnoresDeviceOpenTransient()
+    {
+        EnergyVadDetector detector = new();
+        await using EnergyVadSession session = (EnergyVadSession)await detector.OpenAsync(
+            new VadOptions(MinSpeechMs: 100, MinSilenceMs: 100), CancellationToken.None);
+        using EventSink sink = new(session);
+
+        await PushFramesAsync(session, SineFrame(440, 8000), 15); // 预热 300 ms 全是响帧
+        await PushFramesAsync(session, new byte[640], 10);
+        await Task.Delay(50);
+        Assert.Equal(0, sink.Count(EVadEventKind.SpeechStarted));
+
+        // 预热过去之后，真说话照常点亮
+        await PushFramesAsync(session, SineFrame(440, 8000), 10);
+        await Task.Delay(50);
+        Assert.Equal(1, sink.Count(EVadEventKind.SpeechStarted));
+    }
+
+    // 还没听过人声时：门限跟着底噪抬（不再裸用绝对门限），只比底噪响一点的轻声不该点亮话轮
+    [Fact]
+    public async Task EnergyVadDetector_BeforeAnySpeech_GateFollowsNoiseFloor()
+    {
+        EnergyVadDetector detector = new();
+        await using EnergyVadSession session = (EnergyVadSession)await detector.OpenAsync(
+            new VadOptions(MinSpeechMs: 100, MinSilenceMs: 100), CancellationToken.None);
+        using EventSink sink = new(session);
+
+        await PushFramesAsync(session, new byte[640], 15); // 预热：安静开流
+        // 1 s 环境底噪（rms ≈ 180，人声频段外）：底噪学到它，门限抬到 180 + 350
+        await PushFramesAsync(session, SineFrame(100, 254), 50);
+        Assert.True(session.NoiseFloorPcm16 > 100, $"底噪没学到：{session.NoiseFloorPcm16}");
+        // 只比底噪响一点的轻声（rms ≈ 250）：裸用 200 的绝对门限时这里会被点亮
+        await PushFramesAsync(session, SineFrame(440, 354), 10);
+        await Task.Delay(50);
+        Assert.Equal(0, sink.Count(EVadEventKind.SpeechStarted));
+
+        // 正常音量（rms ≈ 1414）照常点亮
+        await PushFramesAsync(session, SineFrame(440, 2000), 10);
+        await Task.Delay(50);
+        Assert.Equal(1, sink.Count(EVadEventKind.SpeechStarted));
+    }
+
+    // 还没听过人声时门限封顶在 3 倍绝对门限：底噪很大也不至于一上来就把人声全挡在门外
+    [Fact]
+    public async Task EnergyVadDetector_BeforeAnySpeech_GateIsCappedAtStartupCeiling()
+    {
+        EnergyVadDetector detector = new();
+        await using EnergyVadSession session = (EnergyVadSession)await detector.OpenAsync(
+            new VadOptions(MinSpeechMs: 100, MinSilenceMs: 100), CancellationToken.None);
+        using EventSink sink = new(session);
+
+        await PushFramesAsync(session, new byte[640], 15); // 预热
+        // 底噪被非语音帧一路顶到 500+（rms ≈ 330 再 rms ≈ 550）：没有封顶时门限会到 550 + 660 = 1210
+        await PushFramesAsync(session, SineFrame(100, 467), 60);
+        await PushFramesAsync(session, SineFrame(100, 778), 60);
+        Assert.True(session.NoiseFloorPcm16 > 400, $"底噪没抬起来：{session.NoiseFloorPcm16}");
+
+        // 正常人声（rms ≈ 1131）必须还能点亮
+        await PushFramesAsync(session, SineFrame(440, 1600), 10);
+        await Task.Delay(50);
+        Assert.Equal(1, sink.Count(EVadEventKind.SpeechStarted));
+    }
+
+    // 开口期间冻结底噪：轻声句尾不能被写成底噪，否则门限越抬越高
+    [Fact]
+    public async Task EnergyVadDetector_WhileSpeaking_NoiseFloorIsFrozen()
+    {
+        EnergyVadDetector detector = new();
+        await using EnergyVadSession session = (EnergyVadSession)await detector.OpenAsync(
+            new VadOptions(MinSpeechMs: 100, MinSilenceMs: 100), CancellationToken.None);
+
+        await PushFramesAsync(session, new byte[640], 15); // 预热
+        await PushFramesAsync(session, SineFrame(440, 8000), 10); // 200 ms 起音（rms ≈ 5657）
+        Assert.True(session.IsSpeaking);
+        float floorWhileIdle = session.NoiseFloorPcm16;
+
+        // 说话中喂 4 帧非语音（rms ≈ 900，不足 MinSilenceMs 不会收尾）：底噪必须一字不动
+        await PushFramesAsync(session, SineFrame(100, 1272), 4);
+        Assert.True(session.IsSpeaking);
+        Assert.Equal(floorWhileIdle, session.NoiseFloorPcm16);
+
+        // 静音 100 ms 收尾；回到非语音状态后同样的帧才参与底噪
+        await PushFramesAsync(session, new byte[640], 6);
+        Assert.False(session.IsSpeaking);
+        await PushFramesAsync(session, SineFrame(100, 254), 20);
+        Assert.True(session.NoiseFloorPcm16 > floorWhileIdle);
+    }
+
+    // 自适应门限有封顶：不得高过「听过的最轻声 × 0.8」，否则同一句轻声说话第二遍就听不到了
+    [Fact]
+    public async Task EnergyVadDetector_AdaptiveGate_NeverExceedsQuietestSpeech()
+    {
+        EnergyVadDetector detector = new();
+        await using EnergyVadSession session = (EnergyVadSession)await detector.OpenAsync(
+            new VadOptions(MinSpeechMs: 100, MinSilenceMs: 100), CancellationToken.None);
+        using EventSink sink = new(session);
+
+        // 第一轮：轻声（rms ≈ 424），听完留作封顶依据
+        await PushFramesAsync(session, new byte[640], 15); // 预热
+        await PushFramesAsync(session, SineFrame(440, 600), 8);
+        await PushFramesAsync(session, new byte[640], 6);
+        await Task.Delay(50);
+        Assert.Equal(1, sink.Count(EVadEventKind.SpeechStarted));
+        Assert.Equal(1, sink.Count(EVadEventKind.SpeechEnded));
+
+        // 底噪被非语音帧顶到 300+：没有封顶时门限会到 300 + 360 = 660，比刚才的人声还高
+        await PushFramesAsync(session, SineFrame(100, 467), 120); // rms ≈ 330
+        Assert.True(session.NoiseFloorPcm16 > 300, $"底噪没抬起来：{session.NoiseFloorPcm16}");
+
+        // 同样的轻声说话必须还能起音
+        await PushFramesAsync(session, SineFrame(440, 600), 8);
+        await Task.Delay(50);
+        Assert.Equal(2, sink.Count(EVadEventKind.SpeechStarted));
+    }
+
+    // 开口后门限打 0.65 折：句尾轻声（比常态门限低一点）仍算语音，不被切成静音
+    [Fact]
+    public async Task EnergyVadDetector_QuietTailWhileSpeaking_StaysVoice()
+    {
+        EnergyVadDetector detector = new();
+        await using EnergyVadSession session = (EnergyVadSession)await detector.OpenAsync(
+            new VadOptions(MinSpeechMs: 100, MinSilenceMs: 100), CancellationToken.None);
+        using EventSink sink = new(session);
+
+        // 第一轮轻声（rms ≈ 424）定下封顶：常态门限 424 × 0.8 ≈ 339，开口后 ≈ 220
+        await PushFramesAsync(session, new byte[640], 15); // 预热
+        await PushFramesAsync(session, SineFrame(440, 600), 8);
+        await PushFramesAsync(session, new byte[640], 6);
+        await Task.Delay(50);
+
+        // 第二轮：rms ≈ 500 起音，随后句尾降到 rms ≈ 250（高于 220 低于 339）
+        await PushFramesAsync(session, SineFrame(440, 707), 6);
+        Assert.True(session.IsSpeaking);
+        await PushFramesAsync(session, SineFrame(440, 354), 10); // 200 ms > MinSilenceMs
+        Assert.True(session.IsSpeaking, "句尾轻声被当成静音收尾了（开口后门限没打折？）");
+        Assert.Equal(1, sink.Count(EVadEventKind.SpeechEnded));
+    }
+
+    // TailNoiseFactor 取桌面值 0.18：比峰值低一个量级的尾音按噪声收尾，不拖着话轮
+    [Fact]
+    public async Task EnergyVadDetector_TailBelowPeakRatio_EndsSpeech()
+    {
+        EnergyVadDetector detector = new();
+        await using EnergyVadSession session = (EnergyVadSession)await detector.OpenAsync(
+            new VadOptions(MinSpeechMs: 100, MinSilenceMs: 100), CancellationToken.None);
+        using EventSink sink = new(session);
+
+        await PushFramesAsync(session, new byte[640], 15); // 预热
+        await PushFramesAsync(session, SineFrame(440, 8000), 8); // 峰值 rms ≈ 5657，尾音门限 ≈ 1018
+        Assert.True(session.IsSpeaking);
+
+        // rms ≈ 600 的尾音（0.106 峰值）：旧值 0.10 会算语音，桌面值 0.18 算噪声
+        await PushFramesAsync(session, SineFrame(440, 849), 6);
+        await Task.Delay(50);
+        Assert.False(session.IsSpeaking);
+        Assert.Equal(1, sink.Count(EVadEventKind.SpeechEnded));
     }
 }

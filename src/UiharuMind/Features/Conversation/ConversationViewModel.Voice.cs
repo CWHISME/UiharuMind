@@ -18,14 +18,16 @@ namespace UiharuMind.Features.Conversation;
 /// <summary>
 /// 实时语音与会话视图模型之间的窄口实现：提交走 SendAsMessageAsync、打断走 CancelRunningTurn、
 /// 读回复用 VoiceReplySpeechReader 监听本轮新气泡切句。
+/// 实时是跟着会话走的：本实例切走（不再展示）或弃用时，若实时正由它承载就退出。
 /// </summary>
 public sealed partial class ConversationViewModel
 {
     private IRealtimeVoiceService? _realtimeVoice;
+    private IRealtimeVoiceBinding? _voiceBinding; // 交给实时服务的那份（判「我是不是宿主」）
 
     /// <summary>注入实时语音服务（默认 null 时功能不可用，无头测试不挂容器）。
     /// 状态条数据在全局面板那一份，这里只留服务引用供提交/打断/退出用；
-    /// 并订阅状态变化刷新输入框禁用态（浮窗不挂服务，因此不会被禁用）</summary>
+    /// 并订阅状态变化刷新输入框禁用态</summary>
     public void AttachRealtimeVoice(IRealtimeVoiceService service)
     {
         if (_realtimeVoice == service) return;
@@ -36,8 +38,22 @@ public sealed partial class ConversationViewModel
 
     private void OnRealtimeStateChanged() => OnPropertyChanged(nameof(IsRealtimeVoiceActive));
 
-    /// <summary>实时语音服务是否已挂接且正在运行</summary>
-    public bool IsRealtimeVoiceActive => _realtimeVoice?.IsActive == true;
+    /// <summary>实时语音服务是否已挂接且正在跑着本会话的实时</summary>
+    public bool IsRealtimeVoiceActive => _realtimeVoice?.IsActive == true && IsRealtimeHost;
+
+    // 实时是本会话起的才算（别的会话/浮窗起的实时不该把自己的输入框禁用）
+    private bool IsRealtimeHost =>
+        _voiceBinding is { } binding && _realtimeVoice?.IsHosting(binding) == true;
+
+    /// <summary>
+    /// 切走/关窗/弃用：实时若正由本会话承载就退出。只停听与念，不取消仍在跑的 Agent 轮
+    /// （轮次自己会在取消分支里正常落盘，见方案 6.1 #16 与 11.4）。
+    /// </summary>
+    private void StopRealtimeIfHosting()
+    {
+        if (!IsRealtimeHost) return;
+        _ = _realtimeVoice!.StopAsync();
+    }
 
     /// <summary>能否启动实时语音</summary>
     public bool CanStartRealtimeVoice(out string? reason)
@@ -48,7 +64,7 @@ public sealed partial class ConversationViewModel
     }
 
     /// <summary>创建实时会话绑定（每次进入实时新建一个）</summary>
-    public IRealtimeVoiceBinding CreateRealtimeBinding() => new VoiceTurnBinding(this);
+    public IRealtimeVoiceBinding CreateRealtimeBinding() => _voiceBinding = new VoiceTurnBinding(this);
 
     /// <summary>提交一条语音轮（走现有发送路径，乐观气泡/落盘全沿用）</summary>
     private Task SendVoiceTurnAsync(string text, CancellationToken cancellationToken) =>

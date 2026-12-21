@@ -26,10 +26,14 @@ public class RealtimeVoiceIndicatorTests
         public int InterruptCount { get; private set; }
         public int StopCount { get; private set; }
 
+        private IRealtimeVoiceBinding? _hosting; //正在承载会话的绑定
+
         public bool CanStart(out string? reason) { reason = null; return !IsActive; }
+        public bool IsHosting(IRealtimeVoiceBinding binding) => IsActive && ReferenceEquals(_hosting, binding);
         public Task<RealtimeStartResult> StartAsync(IRealtimeVoiceBinding binding, CancellationToken cancellationToken)
         {
             IsActive = true;
+            _hosting = binding;
             State = ERealtimeVoiceState.Listening;
             StateChanged?.Invoke();
             return Task.FromResult(RealtimeStartResult.Ok);
@@ -37,6 +41,7 @@ public class RealtimeVoiceIndicatorTests
         public Task StopAsync()
         {
             IsActive = false;
+            _hosting = null;
             State = ERealtimeVoiceState.Idle;
             StateChanged?.Invoke();
             StopCount++;

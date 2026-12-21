@@ -47,14 +47,15 @@ public static partial class SpeechText
     /// 按句切段：句末标点与换行处断开，短句并进同一段，超长的句子在逗号处再断，仍不够就硬切
     /// </summary>
     /// <param name="text">已整理的文字</param>
+    /// <param name="firstChunkLength">第一段上限；默认 <see cref="FirstChunkLength"/>，实时读句传更短的值让第一句先出声</param>
     /// <returns>段</returns>
-    public static IReadOnlyList<string> Split(string text)
+    public static IReadOnlyList<string> Split(string text, int firstChunkLength = FirstChunkLength)
     {
         List<string> chunks = [];
         StringBuilder current = new();
         foreach (string sentence in Sentences(text))
         {
-            int limit = chunks.Count == 0 ? FirstChunkLength : MaxChunkLength;
+            int limit = chunks.Count == 0 ? firstChunkLength : MaxChunkLength;
             if (current.Length > 0 && current.Length + sentence.Length > limit)
             {
                 chunks.Add(current.ToString().Trim());

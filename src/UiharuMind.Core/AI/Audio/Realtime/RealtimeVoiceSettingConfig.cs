@@ -1,8 +1,9 @@
+using System.Text.Json.Serialization;
 using UiharuMind.Core.Configs;
 
 namespace UiharuMind.Core.AI.Audio;
 
-/// <summary>实时语音对话的判停/VAD/回退参数。M1 设置页只暴露响应快慢三档，其余供配置文件手调。</summary>
+/// <summary>实时语音对话的判停/VAD/回退参数。设置页只暴露响应快慢三档（<see cref="CommitSilencePreset"/>），其余供配置文件手调。</summary>
 public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig>
 {
     /// <summary>提交静音档位：快 400 / 均衡 550 / 稳 750 ms（总静音）</summary>
@@ -13,6 +14,7 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     /// VAD 发 SpeechEnded 前已等过 VadMinSilenceMs，这里只补差额，三档才真正生效：
     /// Fast=100 / Balanced=250 / Steady=450；不重复计入 VAD 边界。
     /// </summary>
+    [JsonIgnore]
     public int CommitAfterSilenceMs => Math.Max(20, CommitSilenceMs - VadMinSilenceMs);
 
     /// <summary>Firered Stream-VAD 阈值（CLI 可传时生效）</summary>
@@ -97,6 +99,7 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     public bool BargeInFastMode { get; set; }
 
     /// <summary>当前档位对应的总提交静音（毫秒）</summary>
+    [JsonIgnore]
     public int CommitSilenceMs => CommitSilencePreset switch
     {
         ECommitSilencePreset.Fast => 400,

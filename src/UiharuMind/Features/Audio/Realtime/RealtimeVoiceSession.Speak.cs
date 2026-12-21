@@ -99,11 +99,7 @@ internal sealed partial class RealtimeVoiceSession
                     float[] samples = new float[read / 2];
                     PcmCodec.Pcm16LeToFloat(buffer.AsMemory(0, read).Span, samples);
                     _output.Enqueue(samples, result.SampleRateHz ?? 48000);
-                    if (!_ttsFirstPacketNoted)
-                    {
-                        _ttsFirstPacketNoted = true;
-                        _metrics.Note(m => m.TtsFirstPacketMs = Environment.TickCount64 - _turnStartTick);
-                    }
+                    NoteFirstPacket();
                 }
                 return true;
             }
@@ -144,6 +140,14 @@ internal sealed partial class RealtimeVoiceSession
         }
     }
 
+    // 本轮首块 TTS 音频到达（流式首包或句子级的整句）：只记一次，tts_first_packet_ms 不再一直是 -1
+    private void NoteFirstPacket()
+    {
+        if (_ttsFirstPacketNoted) return;
+        _ttsFirstPacketNoted = true;
+        _metrics.Note(m => m.TtsFirstPacketMs = Environment.TickCount64 - _turnStartTick);
+    }
+
     // 把 WAV 字节解码为 mono float 入队（解码在 Core 的 WavDecoder，App 层只做入队）
     private Task<bool> EnqueueDecodedAsync(byte[] wavBytes, int gen, CancellationToken cancellationToken)
     {
@@ -152,7 +156,11 @@ internal sealed partial class RealtimeVoiceSession
             Log.Warning("Realtime WAV decode failed: unsupported format.");
             return Task.FromResult(false);
         }
-        if (gen == Volatile.Read(ref _generation)) _output!.Enqueue(mono, sampleRate);
+        if (gen == Volatile.Read(ref _generation))
+        {
+            _output!.Enqueue(mono, sampleRate);
+            NoteFirstPacket();
+        }
         return Task.FromResult(true);
     }
 }

@@ -15,13 +15,15 @@ internal static class TestSettingsPages
     /// 一份隔离的本地模型（语音）页数据
     /// </summary>
     /// <param name="messages">提示与确认</param>
+    /// <param name="realtime">实时语音参数；不给则用全局那份</param>
     /// <returns>页数据</returns>
-    public static AudioEngineSettingData Audio(IMessageService messages)
+    public static AudioEngineSettingData Audio(IMessageService messages,
+        RealtimeVoiceSettingConfig? realtime = null)
     {
         string root = Path.Combine(Path.GetTempPath(), $"uiharu-audio-page-{Guid.NewGuid():N}");
         AudioCppEngine engine = new(new AudioCppSettingConfig(), Path.Combine(root, "engines"),
             Path.Combine(root, "server.json"), () => []);
-        return new AudioEngineSettingData(messages, engine, _ => { });
+        return new AudioEngineSettingData(messages, engine, _ => { }, realtime);
     }
 
     /// <summary>

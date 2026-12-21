@@ -96,6 +96,16 @@ public partial class ConversationView : UserControl
                 return;
             }
         }
+        // 实时期间输入框是禁用的：Enter 接手为「立刻发送」的兜底（方案 7.4）。
+        // 在隧道阶段拦下，别让焦点上按钮（麦克风按钮）的 Enter 激活先把实时停了；
+        // 不在 Listening 时 RequestCommit 自己是空操作。
+        if (e.Key == Key.Enter && e.Source is not TextBox &&
+            App.Services?.GetService<IRealtimeVoiceService>() is { IsActive: true } realtimeVoice)
+        {
+            _ = realtimeVoice.RequestCommit();
+            e.Handled = true;
+            return;
+        }
         if (e.Key != Key.F || (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Meta)) == 0) return;
         if (DataContext is not ConversationViewModel vm) return;
 

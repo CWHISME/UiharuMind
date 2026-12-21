@@ -29,6 +29,7 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
     private readonly SemaphoreSlim _gateLock = new(1, 1);
 
     private RealtimeVoiceSession? _session;
+    private IRealtimeVoiceBinding? _activeBinding; // 正在承载会话的那份绑定（IsHosting 的判据）
     private IDisposable? _crossProcessLease; // 跨进程独占：另一实例进入实时会被拒；崩溃时系统自动释放
     private ERealtimeVoiceState _state = ERealtimeVoiceState.Idle;
     private double _level;
@@ -59,6 +60,10 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
 
     /// <summary>是否正在进行</summary>
     public bool IsActive => _gate.IsActive;
+
+    /// <summary>这份绑定是不是当前正在承载会话的那一份</summary>
+    public bool IsHosting(IRealtimeVoiceBinding binding) =>
+        _session != null && ReferenceEquals(_activeBinding, binding);
 
     /// <summary>当前音量</summary>
     public double Level => _level;
@@ -135,6 +140,7 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
             }
 
             _session = session;
+            _activeBinding = binding;
             _gate.Enter();
             return RealtimeStartResult.Ok;
         }
@@ -152,6 +158,7 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
         {
             RealtimeVoiceSession? session = _session;
             _session = null;
+            _activeBinding = null;
             if (session != null)
             {
                 await session.StopAsync().ConfigureAwait(false);

@@ -20,17 +20,25 @@ public sealed class EnergyVadDetector : IVadDetector
 /// <summary>能量 VAD 会话：内部状态机输出 SpeechStarted/SpeechEnded</summary>
 internal sealed class EnergyVadSession : IVadSession
 {
-    private const float AbsRmsThresholdPcm16 = 200f; // PCM16 量纲的绝对门限（RmsPcm16 返回的量纲）
+    private const float AbsRmsThresholdPcm16 = 200f; // PCM16 量纲的绝对门限（PcmCodec.RmsPcm16 返回 0..32767）
+    private const float StartupGateCeilingPcm16 = 600f; // 还没听过人声时的门限上限（绝对门限 3 倍）：底噪再高也不超过它，不然一上来就听不到人
     private const float VoiceRatioThreshold = 0.28f;
-    private const float TailNoiseFactor = 0.10f;
+    private const float TailNoiseFactor = 0.18f; // 桌面值（macOS 0.18；iOS 0.10）
+    private const float ActiveGateRatio = 0.65f; // 开口后门限折扣：句尾轻声不至于被切成静音
+    private const float SpeechHeadroomRatio = 0.8f; // 自适应门限的封顶：不得高于听过的最轻声
+    private const float NoiseFloorAlpha = 0.05f; // 底噪 EMA 系数（只学不够响的帧）
+    private const float NoiseFloorMaxPcm16 = 0.02f * short.MaxValue; // 底噪上限：float 0.02 换算到 PCM16（655），大于阈值 2 倍（400）取大者
     private const float MaxAbsoluteSilenceSeconds = 5f;
     private const int FrameMs = 20;
+    private const int WarmupMs = 300; // 开流预热：采集设备刚打开的头这段只学底噪、不判起音（开流瞬态不当人说话）
 
     private readonly VadOptions _options;
     private readonly Channel<VadEvent> _events = Channel.CreateUnbounded<VadEvent>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
     private readonly int _frameSamples;
-    private float _noiseFloorPcm16; // 16-bit 量纲的底噪估计
+    private float _noiseFloorPcm16; // 16-bit 量纲的底噪估计，开口期间冻结
+    private float _turnMinSpeechRms; // 本话轮「被算作语音」的最轻一帧
+    private float _quietestSpeechRms; // 跨话轮听过的最轻声（自适应门限封顶依据；0 = 还没听过人声）
     private float _peakSpeechRms;
     private long _sampleIndex; // 会话累计采样（仅事件时间戳用）
     private long _turnSamples; // 本话轮内采样（最长话轮计时用，起音时归零）
@@ -50,6 +58,12 @@ internal sealed class EnergyVadSession : IVadSession
 
     /// <summary>事件流</summary>
     public IAsyncEnumerable<VadEvent> Events => _events.Reader.ReadAllAsync();
+
+    /// <summary>当前底噪估计（PCM16 量纲），排障与测试用</summary>
+    internal float NoiseFloorPcm16 => _noiseFloorPcm16;
+
+    /// <summary>当前是否在说话（排障与测试用）</summary>
+    internal bool IsSpeaking => _speaking;
 
     /// <summary>喂一块 PCM16LE；按 20 ms 帧逐个判定</summary>
     public ValueTask PushAsync(ReadOnlyMemory<byte> pcm16Le, CancellationToken cancellationToken)
@@ -85,15 +99,26 @@ internal sealed class EnergyVadSession : IVadSession
     private void ProcessFrame(ReadOnlySpan<byte> frame)
     {
         float rms = PcmCodec.RmsPcm16(frame);
+        if (_sampleIndex < WarmupMs * 16)
+        {
+            // 预热期：只学底噪（底噪上限挡住 pop），一帧都不算语音——
+            // 设备开流的瞬态就落在这里，没这段的话它会被当成起音、拿一段近乎静音的音频去识别
+            LearnNoiseFloor(rms, BaseGate());
+            _sampleIndex += _frameSamples;
+            return;
+        }
         float ratio = VoiceRatio(frame);
-        float effective = Math.Max(AbsRmsThresholdPcm16, _noiseFloorPcm16 + Math.Max(350f, _noiseFloorPcm16 * 1.2f));
-        bool voice = rms > effective && ratio > VoiceRatioThreshold &&
-                     (!_speaking || rms >= _peakSpeechRms * TailNoiseFactor);
+        float baseGate = BaseGate();
+        if (!_speaking) LearnNoiseFloor(rms, baseGate); // 开口期间冻结底噪：轻声句尾不能被写进底噪
+        float gate = _speaking ? baseGate * ActiveGateRatio : baseGate; // 开口后打折：句尾轻声不算静音
+        bool voice = rms > gate && ratio > VoiceRatioThreshold &&
+                     (!_speaking || _peakSpeechRms <= 0 || rms >= Math.Max(gate, _peakSpeechRms * TailNoiseFactor));
 
         if (voice)
         {
             _speechFrames++;
             _peakSpeechRms = Math.Max(_peakSpeechRms, rms);
+            _turnMinSpeechRms = _turnMinSpeechRms <= 0 ? rms : Math.Min(_turnMinSpeechRms, rms);
             if (!_speaking)
             {
                 if (_speechFrames * FrameMs >= _options.MinSpeechMs)
@@ -131,13 +156,12 @@ internal sealed class EnergyVadSession : IVadSession
             _resumeFrames = 0;
             if (!_speaking)
             {
-                // 只在非语音帧学底噪
-                _noiseFloorPcm16 = _noiseFloorPcm16 * 0.95f + rms * 0.05f;
+                _turnMinSpeechRms = 0; // 没起音的短促帧不算「听过人声」
             }
             else
             {
                 _silenceFrames++;
-                if (_silenceFrames * FrameMs >= _options.MinSilenceMs) EndSpeech(rms);
+                if (_silenceFrames * FrameMs >= _options.MinSilenceMs) EndSpeech();
             }
         }
 
@@ -151,10 +175,44 @@ internal sealed class EnergyVadSession : IVadSession
         _sampleIndex += _frameSamples;
     }
 
-    // 说话结束：清话轮状态并发 SpeechEnded；nonVoiceRms 只在非语音帧上更新底噪
-    private void EndSpeech(float? nonVoiceRms = null)
+    // 基础门限：按底噪抬，封顶在「听过的最轻声 × 0.8」之下。
+    // 还没听过人声时没有「最轻声」可作依据，改成封在 StartupGateCeilingPcm16：
+    // 裸用绝对门限会被开流噪声/环境底噪点亮，完全照底噪抬又可能在一开始就听不到人声。
+    private float BaseGate()
     {
-        if (nonVoiceRms is float rms) _noiseFloorPcm16 = _noiseFloorPcm16 * 0.95f + rms * 0.05f;
+        float noiseGate = Math.Max(AbsRmsThresholdPcm16,
+            _noiseFloorPcm16 + Math.Max(350f, _noiseFloorPcm16 * 1.2f));
+        float quietest = QuietestHeardSpeech();
+        if (quietest <= 0) return Math.Min(noiseGate, StartupGateCeilingPcm16);
+        return Math.Max(AbsRmsThresholdPcm16, Math.Min(noiseGate, quietest * SpeechHeadroomRatio));
+    }
+
+    // 听过的最轻声：本话轮参与统计，跨话轮保留
+    private float QuietestHeardSpeech()
+    {
+        if (_quietestSpeechRms <= 0) return _turnMinSpeechRms;
+        if (_turnMinSpeechRms <= 0) return _quietestSpeechRms;
+        return Math.Min(_quietestSpeechRms, _turnMinSpeechRms);
+    }
+
+    // 只学不够响的帧（人声不参与，否则门限被自己顶上去），并压在上限之内防一路漂高
+    private void LearnNoiseFloor(float rms, float baseGate)
+    {
+        if (rms > baseGate) return;
+        float capped = Math.Min(rms, NoiseFloorMaxPcm16);
+        _noiseFloorPcm16 += NoiseFloorAlpha * (capped - _noiseFloorPcm16);
+    }
+
+    // 说话结束：清话轮状态、把本话轮最轻的语音记入跨话轮统计，并发 SpeechEnded
+    private void EndSpeech()
+    {
+        if (_turnMinSpeechRms > 0)
+        {
+            _quietestSpeechRms = _quietestSpeechRms <= 0
+                ? _turnMinSpeechRms
+                : Math.Min(_quietestSpeechRms, _turnMinSpeechRms);
+        }
+        _turnMinSpeechRms = 0;
         _speaking = false;
         _resumeConfirmed = false;
         _resumeFrames = 0;

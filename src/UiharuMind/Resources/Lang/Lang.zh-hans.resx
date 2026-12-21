@@ -4864,7 +4864,7 @@
         <value>运行参数</value>
     </data>
     <data name="AudioRuntimeDesc" xml:space="preserve">
-        <value>改动后，下次使用语音时重启引擎生效。</value>
+        <value>启动参数改完，下次使用语音时重启引擎生效；实时语音档位下次进入实时生效。</value>
     </data>
     <data name="AudioThreadsDesc" xml:space="preserve">
         <value>audiocpp_server 使用的 CPU 线程数。</value>
@@ -6881,5 +6881,20 @@
     </data>
     <data name="RealtimeVoicePipelineStopped" xml:space="preserve">
         <value>实时音频已中断：{0}</value>
+    </data>
+    <data name="RealtimeSilencePreset" xml:space="preserve">
+        <value>实时语音响应速度</value>
+    </data>
+    <data name="RealtimeSilencePresetDesc" xml:space="preserve">
+        <value>说完后等多久算这段说完：快更跟手，但停顿多的句子更容易被截断；稳更少误提交，首响应略慢。下次进入实时语音生效。</value>
+    </data>
+    <data name="RealtimeSilenceFast" xml:space="preserve">
+        <value>快（约 0.4 秒）</value>
+    </data>
+    <data name="RealtimeSilenceBalanced" xml:space="preserve">
+        <value>均衡（约 0.55 秒）</value>
+    </data>
+    <data name="RealtimeSilenceSteady" xml:space="preserve">
+        <value>稳（约 0.75 秒）</value>
     </data>
 </root>

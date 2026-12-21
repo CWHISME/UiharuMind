@@ -6,7 +6,18 @@ namespace UiharuMind.Core.AI.Audio;
 /// </summary>
 public sealed class SpeechChunkCursor
 {
+    private readonly int _firstChunkLength; //只有第一段用它：实时读句取更短的值，第一句先出声更快
+
     private int _consumed;
+    private bool _emitted; //是否已交出过第一段
+
+    /// <summary>
+    /// </summary>
+    /// <param name="firstChunkLength">第一段上限，默认 <see cref="SpeechText.FirstChunkLength"/>；后续段照常按该默认值</param>
+    public SpeechChunkCursor(int firstChunkLength = SpeechText.FirstChunkLength)
+    {
+        _firstChunkLength = firstChunkLength;
+    }
 
     /// <summary>已消费的原文长度</summary>
     public int Consumed => _consumed;
@@ -30,10 +41,17 @@ public sealed class SpeechChunkCursor
 
         string piece = text[_consumed..ready];
         _consumed = ready;
-        result.AddRange(SpeechText.Split(SpeechText.Clean(piece)));
+        // 只有整条回复的第一段用短上限；往后的段按朗读路径的默认值，别把每句都切碎
+        result.AddRange(SpeechText.Split(SpeechText.Clean(piece),
+            _emitted ? SpeechText.FirstChunkLength : _firstChunkLength));
+        if (result.Count > 0) _emitted = true;
         return result;
     }
 
     /// <summary>重置游标（换一条气泡/新话轮时）</summary>
-    public void Reset() => _consumed = 0;
+    public void Reset()
+    {
+        _consumed = 0;
+        _emitted = false;
+    }
 }

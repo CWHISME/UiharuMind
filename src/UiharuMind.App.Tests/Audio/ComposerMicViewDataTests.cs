@@ -71,6 +71,7 @@ public class ComposerMicViewDataTests
         public IRealtimeVoiceBinding? LastBinding { get; private set; }
 
         public bool CanStart(out string? reason) { reason = null; return !IsActive; }
+        public bool IsHosting(IRealtimeVoiceBinding binding) => IsActive && ReferenceEquals(LastBinding, binding);
         public Task<RealtimeStartResult> StartAsync(IRealtimeVoiceBinding binding, CancellationToken cancellationToken)
         {
             StartCount++;

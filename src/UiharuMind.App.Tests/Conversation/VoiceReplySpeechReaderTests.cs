@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using UiharuMind.Features.Conversation;
@@ -105,5 +106,28 @@ public class VoiceReplySpeechReaderTests
         await foreach (string chunk in reader.ReadAsync()) chunks.Add(chunk);
 
         Assert.Contains(chunks, c => c.Contains("本轮回复"));
+    }
+
+    /// <summary>
+    /// M2：实时读句的首句上限（40）比朗读的 <c>SpeechText.FirstChunkLength</c>（60）短，第一句先出声更快；
+    /// 朗读路径不受影响
+    /// </summary>
+    [Fact]
+    public async Task FirstChunk_IsShorterThanReadAloudLimit()
+    {
+        // 45 字的五个短句：朗读口径（60）是一整段，实时口径（40）切成两段
+        string text = string.Concat(Enumerable.Repeat("一二三四五六七八。", 5));
+        ObservableCollection<ConversationItemBase> items = [];
+        bool generating = true;
+        VoiceReplySpeechReader reader = new(items, () => generating);
+        items.Add(new TextConversationItem(false) { Message = text, IsDone = true });
+        generating = false;
+
+        List<string> chunks = [];
+        await foreach (string chunk in reader.ReadAsync()) chunks.Add(chunk);
+
+        Assert.True(chunks.Count >= 2, $"首句应当更短，实际 {chunks.Count} 段");
+        Assert.True(chunks[0].Length <= 40);
+        Assert.Equal(text, string.Concat(chunks));
     }
 }

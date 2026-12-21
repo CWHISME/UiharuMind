@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using UiharuMind.Core.AI.Audio;
 using UiharuMind.Core.AI.Character;
 using UiharuMind.Core.AI.Character.CharacterCards;
 using UiharuMind.Core.AI.Memory;
@@ -186,5 +187,25 @@ public class SaveUtilitySourceGenGuardTests
         {
             if (File.Exists(path)) File.Delete(path);
         }
+    }
+
+    /// <summary>
+    /// 实时语音档位要能在设置页落盘：类型漏登记 SaveJsonContext 时 Save 会抛
+    /// 「JsonTypeInfo metadata ... was not provided」（真机日志里踩过），读则只回落默认值。
+    /// 推导属性（CommitSilenceMs / CommitAfterSilenceMs）不进文件
+    /// </summary>
+    [Fact]
+    public void RealtimeVoiceSettingConfig_RoundTrips_ViaSourceGen()
+    {
+        RealtimeVoiceSettingConfig setting = new() { CommitSilencePreset = ECommitSilencePreset.Steady };
+
+        string json = SaveUtility.SaveToString<RealtimeVoiceSettingConfig>(setting);
+        RealtimeVoiceSettingConfig restored = SaveUtility.LoadFromString<RealtimeVoiceSettingConfig>(json,
+            SaveUtility.SaveJsonOptions);
+
+        Assert.Equal(ECommitSilencePreset.Steady, restored.CommitSilencePreset);
+        Assert.Equal(750, restored.CommitSilenceMs);
+        Assert.DoesNotContain(nameof(RealtimeVoiceSettingConfig.CommitSilenceMs), json);
+        Assert.DoesNotContain(nameof(RealtimeVoiceSettingConfig.CommitAfterSilenceMs), json);
     }
 }

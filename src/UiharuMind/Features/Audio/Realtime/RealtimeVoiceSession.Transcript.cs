@@ -57,12 +57,7 @@ internal sealed partial class RealtimeVoiceSession
         if (_state is ERealtimeVoiceState.Transcribing or ERealtimeVoiceState.Thinking or
             ERealtimeVoiceState.Speaking or ERealtimeVoiceState.Interrupted)
         {
-            // 思考/播报期用户开口记为过早提交候选，供 M2 调参（本轮不提交）
-            if (_state is ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking)
-            {
-                _metrics.Note(m => m.PrematureCommit = true);
-                Log.Debug($"realtime premature commit observed in {_state}");
-            }
+            ObserveSpeechWhileTurnBusy();
             return;
         }
         if (!_inTurn)
@@ -71,6 +66,10 @@ internal sealed partial class RealtimeVoiceSession
             _turnBuffer.BeginTurn();
             _speechBlocks = 0;
             _watchdogSilenceBlocks = 0;
+            _previewBlocks = 0;
+            _previewCts ??= new CancellationTokenSource();
+            // elapsed_ms 接近 0 就是开流瞬态起了一轮（真机上报过：没人说话就发了一句 Yeah. Yeah.）
+            Log.Debug($"realtime vad_started elapsed_ms={Environment.TickCount64 - _sessionStartTick}");
             StartLiveAsr(); // BeginTurn 后此刻的内容正好是本轮的 pre-roll
             SetState(ERealtimeVoiceState.Listening);
         }
@@ -78,6 +77,21 @@ internal sealed partial class RealtimeVoiceSession
         _commitPending = false;
         _silenceBlocks = 0;
         _watchdogSilenceBlocks = 0;
+    }
+
+    // 判停通过后又见起音（VAD 已确认 ≥ MinSpeechMs 的持续语音）：Thinking 期间即「首块音频入队前」，
+    // 记一次过早提交并打出观察时刻（方案 7.6/13.2）；Speaking 期间属 M3 抢话的度量范围，只留观察日志
+    private void ObserveSpeechWhileTurnBusy()
+    {
+        long sinceSubmitMs = Environment.TickCount64 - _turnStartTick;
+        if (_state == ERealtimeVoiceState.Thinking)
+        {
+            _metrics.Note(m => m.PrematureCommit = true);
+            Log.Debug($"realtime premature_commit state={_state} since_submit_ms={sinceSubmitMs}");
+            return;
+        }
+        if (_state == ERealtimeVoiceState.Speaking)
+            Log.Debug($"realtime speech_while_speaking state={_state} since_submit_ms={sinceSubmitMs}");
     }
 
     private void OnSpeechEnded()
@@ -110,10 +124,15 @@ internal sealed partial class RealtimeVoiceSession
         if (level >= _settings.VadWatchdogSilenceLevel)
         {
             _watchdogSilenceBlocks = 0;
+            TickPreview();
             return;
         }
         _watchdogSilenceBlocks++;
-        if (_watchdogSilenceBlocks * BlockMs < _settings.VadWatchdogSilenceMs) return;
+        if (_watchdogSilenceBlocks * BlockMs < _settings.VadWatchdogSilenceMs)
+        {
+            TickPreview();
+            return;
+        }
         int silenceMs = _watchdogSilenceBlocks * BlockMs;
         Log.Debug($"realtime vad_watchdog commit silence_ms={silenceMs}");
         BeginCommit(silenceMs);
@@ -140,24 +159,30 @@ internal sealed partial class RealtimeVoiceSession
         _silenceBlocks = 0;
         _speechBlocks = 0;
         _watchdogSilenceBlocks = 0;
+        Task? preview = CancelPreview(); // 预览与最终识别串行，先把它撤掉
         // PcmTurnBuffer 不是线程安全的：整段回退用这里快照下来的 PCM，后台不再读它
         ReadOnlyMemory<byte> turnPcm = _turnBuffer.CurrentTurnPcm;
         _turnBuffer.EndTurn();
+        // turn_ms / rms 是判「这条音频里到底有没有人声」的直接依据（几乎静音的段就是 ASR 幻觉的温床）
+        Log.Debug($"realtime commit wait_ms={commitWaitMs} turn_ms={turnPcm.Length / Pcm16BytesPerMs} " +
+                  $"rms={PcmCodec.RmsPcm16(turnPcm.Span):F0}");
         RealtimeLiveAsrTurn? asrTurn = _asrTurn;
         _asrTurn = null;
         SetState(ERealtimeVoiceState.Transcribing);
-        _ = Task.Run(() => CompleteTurnAsync(gen, commitWaitMs, turnPcm, asrTurn));
+        _ = Task.Run(() => CompleteTurnAsync(gen, commitWaitMs, turnPcm, asrTurn, preview));
     }
 
-    // 后台：等 final（或整段回退）→ 关 ASR → 提交 → 起读句
+    // 后台：等预览退出 → 等 final（或整段回退）→ 关 ASR → 提交 → 起读句
     private async Task CompleteTurnAsync(int gen, long commitWaitMs, ReadOnlyMemory<byte> turnPcm,
-        RealtimeLiveAsrTurn? asrTurn)
+        RealtimeLiveAsrTurn? asrTurn, Task? preview)
     {
+        await AwaitPreviewAsync(preview).ConfigureAwait(false);
         string? text;
+        long asrFallbackMs; // 整段回退耗时（-1 = 没走回退）；在 BeginTurn 之后才能写，否则被清掉
         long asrStart = Environment.TickCount64;
         try
         {
-            text = await ResolveFinalAsync(asrTurn, turnPcm, _sessionCts.Token).ConfigureAwait(false);
+            (text, asrFallbackMs) = await ResolveFinalAsync(asrTurn, turnPcm, _sessionCts.Token).ConfigureAwait(false);
         }
         finally
         {
@@ -175,6 +200,7 @@ internal sealed partial class RealtimeVoiceSession
             {
                 m.CommitWaitMs = commitWaitMs;
                 m.AsrFinalMs = asrFinalMs;
+                m.AsrFallbackMs = asrFallbackMs;
             });
             _metrics.LogTurn();
             SetState(ERealtimeVoiceState.Idle);
@@ -190,6 +216,7 @@ internal sealed partial class RealtimeVoiceSession
         {
             m.CommitWaitMs = commitWaitMs;
             m.AsrFinalMs = asrFinalMs;
+            m.AsrFallbackMs = asrFallbackMs;
         });
         _ttsFirstPacketNoted = false;
         _turnStartTick = Environment.TickCount64;
@@ -232,7 +259,7 @@ internal sealed partial class RealtimeVoiceSession
         lock (_turnGate) _turnCts?.Cancel();
     }
 
-    // 清话轮与判停状态、撤掉未收尾的 live 识别（持 _turnGate）
+    // 清话轮与判停状态、撤掉未收尾的 live 识别与预览（持 _turnGate）
     private void ResetTurnState()
     {
         _inTurn = false;
@@ -240,6 +267,7 @@ internal sealed partial class RealtimeVoiceSession
         _silenceBlocks = 0;
         _speechBlocks = 0;
         _watchdogSilenceBlocks = 0;
+        CancelPreview();
         _turnBuffer.Reset();
         RealtimeLiveAsrTurn? asrTurn = _asrTurn;
         _asrTurn = null;

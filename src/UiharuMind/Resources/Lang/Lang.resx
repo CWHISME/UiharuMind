@@ -4869,7 +4869,7 @@ Enable it?</value>
         <value>Runtime</value>
     </data>
     <data name="AudioRuntimeDesc" xml:space="preserve">
-        <value>Changes take effect when the engine restarts on next voice use.</value>
+        <value>Launch parameters take effect when the engine restarts on next voice use; the real-time voice preset applies on the next real-time session.</value>
     </data>
     <data name="AudioThreadsDesc" xml:space="preserve">
         <value>CPU threads used by audiocpp_server.</value>
@@ -6886,5 +6886,20 @@ Enable it?</value>
     </data>
     <data name="RealtimeVoicePipelineStopped" xml:space="preserve">
         <value>Real-time audio stopped: {0}</value>
+    </data>
+    <data name="RealtimeSilencePreset" xml:space="preserve">
+        <value>Real-time voice response speed</value>
+    </data>
+    <data name="RealtimeSilencePresetDesc" xml:space="preserve">
+        <value>How long a pause counts as end of turn: faster reacts sooner but truncates pause-heavy sentences more often; steadier commits less early with a slightly slower first response. Takes effect on next real-time session.</value>
+    </data>
+    <data name="RealtimeSilenceFast" xml:space="preserve">
+        <value>Fast (about 0.4 s)</value>
+    </data>
+    <data name="RealtimeSilenceBalanced" xml:space="preserve">
+        <value>Balanced (about 0.55 s)</value>
+    </data>
+    <data name="RealtimeSilenceSteady" xml:space="preserve">
+        <value>Steady (about 0.75 s)</value>
     </data>
 </root>

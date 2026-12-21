@@ -83,6 +83,7 @@ namespace UiharuMind.Core.Core;
 [JsonSerializable(typeof(AudioCppSettingConfig))]
 [JsonSerializable(typeof(AudioSettingConfig))]
 [JsonSerializable(typeof(AudioServiceSettingConfig))]
+[JsonSerializable(typeof(RealtimeVoiceSettingConfig))]
 // 作为根类型出现过的泛型容器（Load/Save 直接传 List/Dictionary 的地方）
 [JsonSerializable(typeof(List<PromptSnippet>))]
 [JsonSerializable(typeof(List<ScheduledAgentTask>))]

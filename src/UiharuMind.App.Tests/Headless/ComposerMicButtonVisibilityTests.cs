@@ -49,6 +49,7 @@ public class ComposerMicButtonVisibilityTests
         public event Action<string>? TranscriptChanged;
         public event Action<string>? Notice;
         public bool CanStart(out string? reason) { reason = null; return !IsActive; }
+        public bool IsHosting(IRealtimeVoiceBinding binding) => false;
         public Task<RealtimeStartResult> StartAsync(IRealtimeVoiceBinding b, CancellationToken c) => Task.FromResult(RealtimeStartResult.Ok);
         public Task StopAsync() => Task.CompletedTask;
         public Task RequestCommit() => Task.CompletedTask;
