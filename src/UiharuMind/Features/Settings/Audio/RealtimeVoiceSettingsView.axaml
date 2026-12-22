@@ -5,18 +5,37 @@
              xmlns:controls="clr-namespace:UiharuMind.Shared.Controls"
              x:Class="UiharuMind.Features.Settings.Audio.RealtimeVoiceSettingsView"
              x:DataType="audio:RealtimeVoiceSettingsViewData">
-    <!-- ComboBox 的顺序与 ECommitSilencePreset 枚举一一对应（Fast / Balanced / Steady） -->
-    <controls:SettingsRow Header="{loc:Loc RealtimeSilencePreset}"
-                          Description="{loc:Loc RealtimeSilencePresetDesc}"
-                          ResetCommand="{Binding ResetCommitSilencePresetCommand}"
-                          ResetVisible="{Binding IsCommitSilencePresetNotDefault}"
-                          DividerVisible="False">
-        <controls:SettingsRow.Field>
-            <ComboBox SelectedIndex="{Binding CommitSilencePresetIndex}" MinWidth="220" VerticalAlignment="Center">
-                <ComboBoxItem Content="{loc:Loc RealtimeSilenceFast}" />
-                <ComboBoxItem Content="{loc:Loc RealtimeSilenceBalanced}" />
-                <ComboBoxItem Content="{loc:Loc RealtimeSilenceSteady}" />
-            </ComboBox>
-        </controls:SettingsRow.Field>
-    </controls:SettingsRow>
+    <StackPanel>
+        <!-- ComboBox 的顺序与 ECommitSilencePreset 枚举一一对应（Fast / Balanced / Steady） -->
+        <controls:SettingsRow Header="{loc:Loc RealtimeSilencePreset}"
+                              Description="{loc:Loc RealtimeSilencePresetDesc}"
+                              ResetCommand="{Binding ResetCommitSilencePresetCommand}"
+                              ResetVisible="{Binding IsCommitSilencePresetNotDefault}">
+            <controls:SettingsRow.Field>
+                <ComboBox SelectedIndex="{Binding CommitSilencePresetIndex}" MinWidth="220" VerticalAlignment="Center">
+                    <ComboBoxItem Content="{loc:Loc RealtimeSilenceFast}" />
+                    <ComboBoxItem Content="{loc:Loc RealtimeSilenceBalanced}" />
+                    <ComboBoxItem Content="{loc:Loc RealtimeSilenceSteady}" />
+                </ComboBox>
+            </controls:SettingsRow.Field>
+        </controls:SettingsRow>
+        <controls:SettingsRow Header="{loc:Loc RealtimeBargeIn}"
+                              Description="{loc:Loc RealtimeBargeInDesc}"
+                              ResetCommand="{Binding ResetBargeInCommand}"
+                              ResetVisible="{Binding IsBargeInNotDefault}">
+            <controls:SettingsRow.Field>
+                <ToggleSwitch IsChecked="{Binding BargeInEnabled}" VerticalAlignment="Center" />
+            </controls:SettingsRow.Field>
+        </controls:SettingsRow>
+        <controls:SettingsRow Header="{loc:Loc RealtimeBargeInFast}"
+                              Description="{loc:Loc RealtimeBargeInFastDesc}"
+                              ResetCommand="{Binding ResetBargeInFastCommand}"
+                              ResetVisible="{Binding IsBargeInFastNotDefault}"
+                              DividerVisible="False">
+            <controls:SettingsRow.Field>
+                <ToggleSwitch IsChecked="{Binding BargeInFastMode}" VerticalAlignment="Center"
+                              IsEnabled="{Binding BargeInEnabled}" />
+            </controls:SettingsRow.Field>
+        </controls:SettingsRow>
+    </StackPanel>
 </UserControl>

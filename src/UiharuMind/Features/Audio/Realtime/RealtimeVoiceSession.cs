@@ -90,6 +90,8 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
         _onLevel = onLevel;
         _onTranscript = onTranscript;
         _turnBuffer = new PcmTurnBuffer(preRollMs: settings.PreRollMs, maxUtteranceMs: settings.VadMaxSpeechMs);
+        _bargeBuffer = new PcmTurnBuffer(preRollMs: settings.PreRollMs,
+            maxUtteranceMs: settings.PreRollMs + Math.Max(settings.BargeInCandidateMaxMs, 1000));
         _pcmQueue = Channel.CreateBounded<float[]>(
             new BoundedChannelOptions(256)
             {
@@ -216,6 +218,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
                     {
                         DrainVadEvents(); // 事件先落到泵线程再处理
                         _turnBuffer.Append(pcm16);
+                        AppendBargeInAudio(pcm16);
                         FeedLiveAsr(pcm16);
                     }
                     if (_vad != null) await _vad.PushAsync(pcm16, cancellationToken).ConfigureAwait(false);
@@ -223,6 +226,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
                     {
                         DrainVadEvents(); // 同一块内到达的事件（VAD 可能同步写出）也及时处理
                         TickTurnEnding(level);
+                        TickBargeIn(level);
                     }
 
                     long now = Environment.TickCount64;

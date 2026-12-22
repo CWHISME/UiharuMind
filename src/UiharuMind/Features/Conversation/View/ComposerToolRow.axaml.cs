@@ -101,7 +101,7 @@ public partial class ComposerToolRow : UserControl
                     messages.ShowNotification(result.Reason ?? UiharuMind.Shared.Services.Loc.Text(
                         UiharuMind.Generated.LangKey.RealtimeStartFailed, ""), severity: MessageSeverity.Warning);
                     return Task.CompletedTask;
-                });
+                }, UiharuMind.Core.AI.Audio.RealtimeVoiceSettingConfig.Current);
         }
         else if (_mic == null)
         {

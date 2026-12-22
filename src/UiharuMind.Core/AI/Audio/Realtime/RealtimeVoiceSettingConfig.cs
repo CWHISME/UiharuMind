@@ -98,6 +98,15 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     /// <summary>M3 不做文本复核的极速打断（默认关）</summary>
     public bool BargeInFastMode { get; set; }
 
+    /// <summary>M3 播报首块音频入队后不判抢话的保护窗（毫秒）</summary>
+    public int BargeInGuardMs { get; set; } = 150;
+
+    /// <summary>M3 抢话候选段的最长收集时长（毫秒，含 pre-roll 之外的语音部分）</summary>
+    public int BargeInCandidateMaxMs { get; set; } = 1200;
+
+    /// <summary>M3 可选能量门限：候选段峰值块电平低于它就不送复核；0 表示关闭（默认）</summary>
+    public float BargeInEnergyGateLevel { get; set; }
+
     /// <summary>当前档位对应的总提交静音（毫秒）</summary>
     [JsonIgnore]
     public int CommitSilenceMs => CommitSilencePreset switch

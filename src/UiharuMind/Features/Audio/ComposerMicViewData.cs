@@ -2,6 +2,7 @@ using System;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using UiharuMind.Core.AI.Audio;
 using UiharuMind.Generated;
 using UiharuMind.Shared.Services;
 
@@ -18,17 +19,19 @@ public partial class ComposerMicViewData : ObservableObject, IDisposable
     private readonly IMessageService _messages;
     private readonly Func<IRealtimeVoiceBinding?> _bindingFactory;
     private readonly Func<RealtimeStartResult, Task> _showFailure;
+    private readonly RealtimeVoiceSettingConfig _settings;
 
     /// <summary></summary>
     public ComposerMicViewData(ComposerDictationViewData dictation, IRealtimeVoiceService realtime,
         IMessageService messages, Func<IRealtimeVoiceBinding?> bindingFactory,
-        Func<RealtimeStartResult, Task> showFailure)
+        Func<RealtimeStartResult, Task> showFailure, RealtimeVoiceSettingConfig? settings = null)
     {
         _dictation = dictation;
         _realtime = realtime;
         _messages = messages;
         _bindingFactory = bindingFactory;
         _showFailure = showFailure;
+        _settings = settings ?? RealtimeVoiceSettingConfig.Current;
         _realtime.StateChanged += OnRealtimeChanged;
         _realtime.LevelChanged += OnLevelChanged;
         // 听写那几个属性是代理过去的，必须转发它的通知，否则短按听写启动了、按钮却不变色/不出标志
@@ -114,9 +117,14 @@ public partial class ComposerMicViewData : ObservableObject, IDisposable
             await _showFailure(RealtimeStartResult.Fail(ctxReason ?? Loc.Text(LangKey.RealtimeVoiceCannotStart)));
             return;
         }
-        bool ok = await _messages.ConfirmAsync(
-            Loc.Text(LangKey.RealtimeConfirmText), Loc.Text(LangKey.RealtimeConfirmTitle));
-        if (!ok) return;
+        if (_settings.ConfirmOnStart)
+        {
+            string confirmText = _settings.BargeInMode == ERealtimeBargeInMode.VoiceWithHeadphones
+                ? Loc.Text(LangKey.RealtimeConfirmTextBargeIn)
+                : Loc.Text(LangKey.RealtimeConfirmText);
+            bool ok = await _messages.ConfirmAsync(confirmText, Loc.Text(LangKey.RealtimeConfirmTitle));
+            if (!ok) return;
+        }
 
         RealtimeStartResult result = await _realtime.StartAsync(binding, default);
         if (!result.Success) await _showFailure(result);

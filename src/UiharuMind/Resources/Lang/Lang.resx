@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 
 <root>
     <xsd:schema id="root" xmlns="" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata">
@@ -6901,5 +6901,21 @@ Enable it?</value>
     </data>
     <data name="RealtimeSilenceSteady" xml:space="preserve">
         <value>Steady (about 0.75 s)</value>
+    </data>
+
+    <data name="RealtimeBargeIn" xml:space="preserve">
+        <value>Voice interruption (headphones required)</value>
+    </data>
+    <data name="RealtimeBargeInDesc" xml:space="preserve">
+        <value>With headphones on, speaking during thinking or playback interrupts it and starts the next turn. Do not enable on speakers (they will be mistaken for your barge-in). Takes effect on next real-time session.</value>
+    </data>
+    <data name="RealtimeBargeInFast" xml:space="preserve">
+        <value>Instant interruption</value>
+    </data>
+    <data name="RealtimeBargeInFastDesc" xml:space="preserve">
+        <value>Skip transcript review and interrupt as soon as the confirm window passes: faster, but more likely to false-trigger outside quiet environments. Off by default.</value>
+    </data>
+    <data name="RealtimeConfirmTextBargeIn" xml:space="preserve">
+        <value>Long-press starts real-time voice chat. Voice interruption is on (headphones required): speak to interrupt playback while wearing headphones; do not use it on speakers. A pause sends your message; end anytime by clicking the mic or pressing Esc.</value>
     </data>
 </root>

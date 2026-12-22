@@ -22,4 +22,30 @@ public class RealtimeVoiceSettingsTests
         Assert.Equal(ECommitSilencePreset.Balanced, settings.CommitSilencePreset);
         Assert.False(viewData.IsCommitSilencePresetNotDefault);
     }
+
+    [Fact]
+    public void BargeInToggles_WriteBackToSettings_AndResetGoesToDefaultOff()
+    {
+        RealtimeVoiceSettingConfig settings = new();
+        RealtimeVoiceSettingsViewData viewData = new(settings);
+        Assert.False(viewData.BargeInEnabled);
+        Assert.False(viewData.BargeInFastMode);
+        Assert.Equal(ERealtimeBargeInMode.ButtonOnly, settings.BargeInMode);
+
+        viewData.BargeInEnabled = true;
+        Assert.Equal(ERealtimeBargeInMode.VoiceWithHeadphones, settings.BargeInMode);
+        Assert.True(viewData.IsBargeInNotDefault);
+
+        viewData.BargeInFastMode = true;
+        Assert.True(settings.BargeInFastMode);
+        Assert.True(viewData.IsBargeInFastNotDefault);
+
+        viewData.ResetBargeInCommand.Execute(null);
+        Assert.Equal(ERealtimeBargeInMode.ButtonOnly, settings.BargeInMode);
+        Assert.False(viewData.IsBargeInNotDefault);
+
+        viewData.ResetBargeInFastCommand.Execute(null);
+        Assert.False(settings.BargeInFastMode);
+        Assert.False(viewData.IsBargeInFastNotDefault);
+    }
 }

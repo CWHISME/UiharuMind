@@ -101,12 +101,32 @@ public class ComposerMicViewDataTests
         public ComposerDictationViewData DictationView { get; }
         public ComposerMicViewData Mic { get; }
 
-        public Harness()
+        public Harness(RealtimeVoiceSettingConfig? realtimeSettings = null)
         {
             DictationView = new ComposerDictationViewData(Dictation, new FakeTarget(), () => SettingConfig.Current);
             Mic = new ComposerMicViewData(DictationView, Realtime, Messages,
-                () => Binding, _ => Task.CompletedTask);
+                () => Binding, _ => Task.CompletedTask, realtimeSettings);
         }
+    }
+
+    [Fact]
+    public async Task Hold_ConfirmText_DependsOnBargeInMode()
+    {
+        Harness plain = new(new RealtimeVoiceSettingConfig());
+        plain.Messages.ConfirmResult = false;
+        await plain.Mic.HoldCommand.ExecuteAsync(null);
+        string speakerText = plain.Messages.Confirms[^1];
+
+        Harness barge = new(new RealtimeVoiceSettingConfig
+        {
+            BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones
+        });
+        barge.Messages.ConfirmResult = false;
+        await barge.Mic.HoldCommand.ExecuteAsync(null);
+        string bargeText = barge.Messages.Confirms[^1];
+
+        Assert.NotEqual(speakerText, bargeText);
+        Assert.Contains("打断", bargeText);
     }
 
     [Fact]

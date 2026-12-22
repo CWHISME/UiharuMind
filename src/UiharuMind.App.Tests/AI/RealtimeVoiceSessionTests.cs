@@ -315,4 +315,360 @@ public class RealtimeVoiceSessionTests
         Assert.Equal(ERealtimeVoiceState.Listening, h.SessionState());
         await h.Session.StopAsync();
     }
+
+    // ---- M3 语音抢话（耳机模式）----
+
+    private static async Task<Harness> EnterSpeakingAsync(string replyText, Action<Harness>? configure = null)
+    {
+        Harness h = new(true, false);
+        h.FallbackProvider.TranscribedText = "测试识别";
+        h.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+        h.Binding.ReplyChunks = [replyText];
+        h.Binding.HoldChunksAfterFirst = true; // 钉在 Speaking 且本轮句段未读完（避开队尾 drain 保护窗）
+        configure?.Invoke(h);
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        await PushUntilSubmittedAsync(h, 1);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Speaking).WaitAsync(Timeout);
+        await h.PushSilenceFramesAsync(10); // 越过首块 150 ms 保护窗
+        return h;
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, string message)
+    {
+        using CancellationTokenSource cts = new(Timeout);
+        while (!condition() && !cts.IsCancellationRequested) await Task.Delay(5);
+        Assert.True(condition(), message);
+    }
+
+    private static int TranscribeCount(Harness h)
+    {
+        lock (h.FallbackProvider.Transcriptions) return h.FallbackProvider.Transcriptions.Count;
+    }
+
+    [Fact]
+    public async Task BargeIn_TrueSpeech_InterruptsAndStartsNewListeningTurn()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错");
+        h.FallbackProvider.TranscribedText = "等一下停下";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20); // 让 VAD 事件转到泵的队列
+        await h.PushSilenceFramesAsync(14); // 确认窗 280 ms
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"真抢话未打断或未回 Listening，状态序列 [{string.Join(",", h.States)}]");
+        Assert.True(h.Output.ClearCount >= 1);
+        Assert.Contains("等一下停下", h.Transcripts);
+
+        // 新话轮带着候选 PCM 继续跑：静音边界后能提交
+        h.FallbackProvider.TranscribedText = "新话轮识别";
+        h.Vad.LastSession.EmitSpeech(false);
+        await PushUntilSubmittedAsync(h, 2);
+        Assert.Equal("新话轮识别", h.Binding.SubmittedTexts[1]);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    [Fact]
+    public async Task BargeIn_EchoOverlap_DoesNotInterrupt()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错");
+        int before = TranscribeCount(h);
+        h.FallbackProvider.TranscribedText = "今天天气真不错"; // 自己的 TTS 被识别回来
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(14);
+
+        await WaitUntilAsync(() => TranscribeCount(h) > before, "复核 ASR 未被触发");
+        await Task.Delay(60); // 等复核回写判定
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
+        Assert.Empty(h.Binding.SubmittedTexts.Skip(1));
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    [Theory]
+    [InlineData("嗯嗯")]
+    [InlineData("好的")]
+    [InlineData("咳")] // 归一化不足两字，咳嗽/碰麦
+    public async Task BargeIn_FillerOrTooShort_DoesNotInterruptOrCommit(string heard)
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错");
+        int before = TranscribeCount(h);
+        h.FallbackProvider.TranscribedText = heard;
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(14);
+
+        await WaitUntilAsync(() => TranscribeCount(h) > before, "复核 ASR 未被触发");
+        await Task.Delay(60);
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
+        Assert.Single(h.Binding.SubmittedTexts); // 不提交新话轮
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    [Fact]
+    public async Task BargeIn_GuardWindow_DoesNotJudge()
+    {
+        // 一进 Speaking（首块刚入队）就起音：落在 150 ms 保护窗内，不建候选、不送复核
+        Harness h = new(true, false);
+        h.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+        h.Binding.ReplyChunks = ["今天天气真不错"];
+        h.Binding.HoldChunksAfterFirst = true;
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        await PushUntilSubmittedAsync(h, 1);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Speaking).WaitAsync(Timeout);
+
+        int before = TranscribeCount(h);
+        h.FallbackProvider.TranscribedText = "等一下停下";
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(30);
+        await Task.Delay(60);
+
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(before, TranscribeCount(h));
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    [Fact]
+    public async Task BargeIn_ConfirmWindowTooShort_NoCandidate()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错");
+        int before = TranscribeCount(h);
+        h.FallbackProvider.TranscribedText = "等一下停下";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(10); // 200 ms < 280 ms
+        h.Vad.LastSession.EmitSpeech(false);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(2); // 让 SpeechEnded 被泵消费并丢弃候选
+        await Task.Delay(60);
+
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(before, TranscribeCount(h));
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    [Fact]
+    public async Task BargeIn_WhileThinking_InterruptsAndStartsNewTurn()
+    {
+        Harness h = new(true, false);
+        h.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+        h.Binding.ReplyChunks = ["今天天气真不错"];
+        h.Binding.HoldReply = true; // 钉在 Thinking
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        await h.PushSilenceFramesAsync(20);
+        await h.Binding.Submitted.WaitAsync(Timeout);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Thinking).WaitAsync(Timeout);
+
+        h.FallbackProvider.TranscribedText = "先别说了";
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(14);
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"Thinking 期抢话未打断，状态序列 [{string.Join(",", h.States)}]");
+        Assert.True(h.Output.ClearCount >= 1);
+        Assert.Contains("先别说了", h.Transcripts);
+        h.Binding.ReleaseReply();
+        await h.Session.StopAsync();
+    }
+
+    [Fact]
+    public async Task BargeIn_FastMode_SkipsReview()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错",
+            x => x.Settings.BargeInFastMode = true);
+        int before = TranscribeCount(h);
+        h.FallbackProvider.TranscribedText = "今天天气真不错"; // 若走复核会被判回声
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(14);
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1, "极速打断未生效");
+        Assert.Equal(before, TranscribeCount(h)); // 没送复核
+        Assert.True(h.Output.ClearCount >= 1);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    [Fact]
+    public async Task ButtonOnly_Default_DoesNotBargeIn()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.ButtonOnly);
+        int before = TranscribeCount(h);
+        h.FallbackProvider.TranscribedText = "等一下停下";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(30);
+        await Task.Delay(60);
+
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(before, TranscribeCount(h));
+        Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
+        Assert.Single(h.Binding.SubmittedTexts);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    // ---- 评审回修（P0 / P1）----
+
+    /// <summary>P0：TTS 单句失败后必须回 Idle，不能把状态卡在 Thinking/Speaking</summary>
+    [Fact]
+    public async Task TtsSentenceFailure_ReturnsToIdle()
+    {
+        Harness h = new(true, false);
+        h.Binding.ReplyChunks = ["你好"];
+        h.Synth.Error = new NotSupportedException("no streaming");
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        h.Vad.LastSession!.EmitSpeech(false);
+        await PushUntilSubmittedAsync(h, 1);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Thinking).WaitAsync(Timeout);
+        h.FallbackProvider.Error = new InvalidOperationException("tts down");
+
+        await WaitUntilAsync(() => h.States.Count(s => s == ERealtimeVoiceState.Idle) >= 2,
+            $"TTS 失败后未回 Idle，状态序列 [{string.Join(",", h.States)}]");
+        Assert.Equal(ERealtimeVoiceState.Idle, h.SessionState());
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>P1-1：首块音频一入队就切 Speaking（不等整句流式合成读完），保护窗才从入队算起</summary>
+    [Fact]
+    public async Task Speaking_StartsOnFirstAudioEnqueue()
+    {
+        Harness h = new(true, false);
+        h.Binding.ReplyChunks = ["你好"];
+        h.Synth.HoldAfterFirstChunk = true; // 首包已读出，但整句还没读完
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        await PushUntilSubmittedAsync(h, 1);
+
+        await h.WaitForStateAsync(ERealtimeVoiceState.Speaking).WaitAsync(Timeout);
+        Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
+        Assert.Equal(1, h.Output.EnqueueCount); // 仅首包就已入队并切态
+        h.Synth.ReleaseFirstChunk();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>P1-2：抢话/打断取消不能永久关掉流式 TTS，也不该弹降级提示</summary>
+    [Fact]
+    public async Task CancellationDuringStreaming_DoesNotDisableStreaming()
+    {
+        Harness h = new(true, false);
+        h.Binding.ReplyChunks = ["第一句"];
+        h.Synth.Hold = true;
+        List<string> notices = [];
+        h.Session.Notice += notices.Add;
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        await PushUntilSubmittedAsync(h, 1);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Thinking).WaitAsync(Timeout);
+        await WaitUntilAsync(() => h.Synth.CallCount == 1, "流式合成未被调用");
+
+        await h.Session.RequestInterruptAsync();
+        await WaitUntilAsync(() => h.SessionState() == ERealtimeVoiceState.Idle, "打断后未回 Idle");
+        Assert.DoesNotContain(notices, n => n.Contains("整句") || n.Contains("回退"));
+
+        h.Synth.Hold = false;
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(2);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        h.Vad.LastSession.EmitSpeech(false);
+        await PushUntilSubmittedAsync(h, 2);
+        await WaitUntilAsync(() => h.Synth.CallCount >= 2, "取消后下一轮未再走流式");
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>P1-3：候选作废（如句段读完进 drain 保护窗）时，在途复核请求要取消，不占 ASR 锁</summary>
+    [Fact]
+    public async Task BargeIn_CandidateInvalidated_CancelsReviewTranscription()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错");
+        h.FallbackProvider.TranscriptionGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int before = TranscribeCount(h);
+        h.FallbackProvider.TranscribedText = "等一下停下";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(14);
+        await WaitUntilAsync(() => TranscribeCount(h) > before, "复核 ASR 未被触发");
+
+        h.Binding.ReleaseChunks(); // 句段读完 → drain 保护窗 → 候选被作废
+        await WaitUntilAsync(() => h.FallbackProvider.TranscriptionCancelledCount == 1,
+            "候选作废后复核请求未被取消");
+        Assert.Equal(0, h.Binding.InterruptCount);
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>P1-4：角色指定了非本地 Provider 时不能走流式（会把远程音色传给本地模型），要走句子级</summary>
+    [Fact]
+    public async Task RemoteProviderStyle_UsesSentenceLevelTts()
+    {
+        Harness h = new(true, false);
+        h.Binding.ReplyStyle = new SpeechStyle { Provider = "service:Edge", Voice = "edge-voice" };
+        h.Binding.ReplyChunks = ["你好"];
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        await PushUntilSubmittedAsync(h, 1);
+
+        await WaitUntilAsync(() => h.FallbackProvider.Requests.Count > 0, "未走句子级合成");
+        Assert.Equal(0, h.Synth.CallCount);
+        Assert.Equal("edge-voice", h.FallbackProvider.Requests[0].Voice);
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>P1-5：抢话清理 await 期间 VAD 才结束的，新话轮要知道已说完，不必等看门狗</summary>
+    [Fact]
+    public async Task BargeIn_SpeechEndedDuringInterruptAwait_CommitsWithoutWatchdog()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错",
+            x =>
+            {
+                x.Settings.VadWatchdogSilenceMs = 100_000; // 只靠 commitPending 才能及时提交
+                x.Binding.HoldInterrupt = true;
+            });
+        h.FallbackProvider.TranscribedText = "等一下停下";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(14);
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1, "抢话确认未进入清理");
+
+        // 清理卡在 InterruptTurnAsync 时 VAD 才报 SpeechEnded
+        h.Vad.LastSession.EmitSpeech(false);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(2);
+        h.FallbackProvider.TranscribedText = "新话轮识别";
+        h.Binding.ReleaseInterrupt();
+        await WaitUntilAsync(() => h.SessionState() == ERealtimeVoiceState.Listening, "未回 Listening");
+
+        await PushUntilSubmittedAsync(h, 2);
+        Assert.Equal("新话轮识别", h.Binding.SubmittedTexts[1]);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
 }

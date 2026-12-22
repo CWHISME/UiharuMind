@@ -120,8 +120,9 @@ internal sealed partial class RealtimeVoiceSession
     }
 
     // 一段 PCM 的整段识别（WAV 打包 → provider）；整条请求有上限，超时按「没听清」收尾
+    // forceLocal 用于 M3 抢话复核：固定走本地 provider，不走远程回退
     private async Task<string?> TranscribePcmAsync(ReadOnlyMemory<byte> pcm, CancellationToken cancellationToken,
-        bool quiet = false)
+        bool quiet = false, bool forceLocal = false)
     {
         if (pcm.IsEmpty) return null;
         using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -131,7 +132,7 @@ internal sealed partial class RealtimeVoiceSession
             byte[] wavBytes = WavEncoder.WrapPcm16(pcm.Span, 16000, 1);
             using MemoryStream wav = new(wavBytes);
             // 本地优先；本地缺 ASR 且允许远程回退时，用默认（可能是在线）provider
-            IAudioProvider asr = _settings.ProviderScope == ERealtimeProviderScope.Local
+            IAudioProvider asr = forceLocal || _settings.ProviderScope == ERealtimeProviderScope.Local
                 ? _router.Resolve(EAudioCapability.Asr, AudioCppProvider.LocalId)
                 : _router.Resolve(EAudioCapability.Asr);
             AudioTranscriptionResult result = await asr.TranscribeAsync(

@@ -17,6 +17,14 @@ internal sealed class FakeAudioProvider : IAudioProvider
 
     public Exception? Error { get; set; }
 
+    /// <summary>不为 null 时听写会卡在这里，直到取消（验证复核取消）</summary>
+    public TaskCompletionSource? TranscriptionGate { get; set; }
+
+    private int _transcriptionCancelled;
+
+    /// <summary>听写被取消的次数</summary>
+    public int TranscriptionCancelledCount => System.Threading.Volatile.Read(ref _transcriptionCancelled);
+
     public string Id => "fake";
 
     public string DisplayName => "fake";
@@ -41,6 +49,15 @@ internal sealed class FakeAudioProvider : IAudioProvider
         using MemoryStream buffer = new();
         await request.Audio.CopyToAsync(buffer, cancellationToken);
         lock (Transcriptions) Transcriptions.Add(buffer.ToArray());
+        if (TranscriptionGate != null)
+        {
+            try { await TranscriptionGate.Task.WaitAsync(cancellationToken); }
+            catch (OperationCanceledException)
+            {
+                System.Threading.Interlocked.Increment(ref _transcriptionCancelled);
+                throw;
+            }
+        }
         if (Error != null) throw Error;
         return new AudioTranscriptionResult(TranscribedText);
     }
@@ -312,18 +329,62 @@ internal sealed class FakeStreamingAsrSession(string finalText) : IStreamingAsrS
 }
 
 /// <summary>
-/// 可控的流式合成：回一段 PCM16
+/// 可控的流式合成：默认回一段 PCM16；可设成抛错/卡住（验证取消不污染能力缓存、首包未到不切 Speaking）
 /// </summary>
 internal sealed class FakeStreamingAudioSynthesizer : IStreamingAudioSynthesizer
 {
+    private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public int CallCount { get; private set; }
 
-    public Task<AudioSynthesisResult> SynthesizeStreamingAsync(
+    /// <summary>为 true 时 SynthesizeStreamingAsync 卡住，直到取消（模拟抢话/打断取消）</summary>
+    public bool Hold { get; set; }
+
+    /// <summary>为 true 时首包读出后卡住，直到 <see cref="ReleaseFirstChunk"/>（模拟单句还未读完）</summary>
+    public bool HoldAfterFirstChunk { get; set; }
+
+    public Exception? Error { get; set; }
+
+    public void ReleaseFirstChunk() => _gate.TrySetResult();
+
+    public async Task<AudioSynthesisResult> SynthesizeStreamingAsync(
         AudioSynthesisRequest request, CancellationToken cancellationToken)
     {
         CallCount++;
+        if (Hold) await _gate.Task.WaitAsync(cancellationToken);
+        if (Error != null) throw Error;
         byte[] pcm = new byte[640];
-        return Task.FromResult(new AudioSynthesisResult(new MemoryStream(pcm), EAudioFormat.Pcm16, 16000));
+        Stream stream = HoldAfterFirstChunk ? new GateAfterFirstReadStream(pcm, _gate.Task) : new MemoryStream(pcm);
+        return await Task.FromResult(new AudioSynthesisResult(stream, EAudioFormat.Pcm16, 16000));
+    }
+
+    // 第一次读出数据后，后续读取等闸门
+    private sealed class GateAfterFirstReadStream(byte[] data, Task gate) : Stream
+    {
+        private int _position;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => data.Length;
+        public override long Position { get => _position; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            ReadAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (_position > 0) await gate.WaitAsync(cancellationToken);
+            if (_position >= data.Length) return 0;
+            int take = Math.Min(count, data.Length - _position);
+            Array.Copy(data, _position, buffer, offset, take);
+            _position += take;
+            return take;
+        }
     }
 }
 
@@ -356,15 +417,31 @@ internal sealed class FakeRealtimeBinding : UiharuMind.Features.Audio.IRealtimeV
 
     public int InterruptCount { get; private set; }
 
+    /// <summary>为 true 时 InterruptTurnAsync 会卡住，直到 ReleaseInterrupt()（验证清理等待期间的 VAD 边界）</summary>
+    public bool HoldInterrupt { get; set; }
+
+    private readonly TaskCompletionSource _interruptGate =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public void ReleaseInterrupt() => _interruptGate.TrySetResult();
+
     public IReadOnlyList<string> ReplyChunks { get; set; } = [];
 
     /// <summary>为 true 时 ReadSpokenChunksAsync 会卡住，直到 ReleaseReply()，用来把状态钉在 Thinking</summary>
     public bool HoldReply { get; set; }
 
+    /// <summary>为 true 时读完第一句后卡住，直到 ReleaseChunks()（钉在 Speaking 且句段未读完）</summary>
+    public bool HoldChunksAfterFirst { get; set; }
+
     private readonly TaskCompletionSource _replyGate =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    private readonly TaskCompletionSource _chunkGate =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public void ReleaseReply() => _replyGate.TrySetResult();
+
+    public void ReleaseChunks() => _chunkGate.TrySetResult();
 
     public Task Submitted => _submitted.Task;
 
@@ -387,17 +464,20 @@ internal sealed class FakeRealtimeBinding : UiharuMind.Features.Audio.IRealtimeV
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
         if (HoldReply) await _replyGate.Task.WaitAsync(cancellationToken);
+        int index = 0;
         foreach (string chunk in ReplyChunks)
         {
             cancellationToken.ThrowIfCancellationRequested();
             yield return chunk;
+            if (HoldChunksAfterFirst && index == 0) await _chunkGate.Task.WaitAsync(cancellationToken);
+            index++;
         }
         await Task.CompletedTask;
     }
 
-    public Task InterruptTurnAsync()
+    public async Task InterruptTurnAsync()
     {
         InterruptCount++;
-        return Task.CompletedTask;
+        if (HoldInterrupt) await _interruptGate.Task;
     }
 }

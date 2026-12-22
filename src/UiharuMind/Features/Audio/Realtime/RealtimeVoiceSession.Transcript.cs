@@ -58,6 +58,7 @@ internal sealed partial class RealtimeVoiceSession
             ERealtimeVoiceState.Speaking or ERealtimeVoiceState.Interrupted)
         {
             ObserveSpeechWhileTurnBusy();
+            OnBargeInSpeechStarted();
             return;
         }
         if (!_inTurn)
@@ -96,6 +97,7 @@ internal sealed partial class RealtimeVoiceSession
 
     private void OnSpeechEnded()
     {
+        OnBargeInSpeechEnded();
         if (!_inTurn || _state != ERealtimeVoiceState.Listening) return;
         _commitPending = true;
         _silenceBlocks = 0;
@@ -220,6 +222,8 @@ internal sealed partial class RealtimeVoiceSession
         });
         _ttsFirstPacketNoted = false;
         _turnStartTick = Environment.TickCount64;
+        ResetReferenceText();
+        Volatile.Write(ref _replyChunksDone, false);
         CancellationToken turnToken = StartTurnCancellation();
         SetState(ERealtimeVoiceState.Thinking);
         _post(() => _onTranscript(Loc.Text(LangKey.RealtimeSent, text!)));
@@ -269,6 +273,8 @@ internal sealed partial class RealtimeVoiceSession
         _watchdogSilenceBlocks = 0;
         CancelPreview();
         _turnBuffer.Reset();
+        ResetBargeInState();
+        ResetReferenceText();
         RealtimeLiveAsrTurn? asrTurn = _asrTurn;
         _asrTurn = null;
         asrTurn?.Abort();

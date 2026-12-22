@@ -18,7 +18,6 @@ internal sealed partial class RealtimeVoiceSession
     // 读本轮回复句段 → 合成 → 入队播放；句段枚举由提交方先取好（基线已在那一刻定下）
     private async Task SpeakAsync(int gen, IAsyncEnumerable<string> chunks, CancellationToken cancellationToken)
     {
-        bool firstAudio = false;
         try
         {
             await foreach (string sentence in chunks.WithCancellation(cancellationToken).ConfigureAwait(false))
@@ -27,16 +26,19 @@ internal sealed partial class RealtimeVoiceSession
                 if (string.IsNullOrWhiteSpace(sentence)) continue;
 
                 bool ok = await SynthesizeAndEnqueueAsync(sentence, gen, cancellationToken).ConfigureAwait(false);
-                if (!ok || gen != Volatile.Read(ref _generation)) return;
-                if (!firstAudio)
+                if (gen != Volatile.Read(ref _generation)) return;
+                if (!ok)
                 {
-                    firstAudio = true;
-                    SetState(ERealtimeVoiceState.Speaking);
-                    // ttft 由 binding.FirstTokenArrived（LLM 首 token）记，这里只切状态，不再记 ttft
+                    // 单句合成失败就收尾：别把状态卡在 Thinking/Speaking（后续说话会被忙态吐掉）
+                    Log.Warning($"Realtime speak stopped: sentence synthesis failed (gen={gen}).");
+                    _metrics.LogTurn();
+                    SetState(ERealtimeVoiceState.Idle);
+                    return;
                 }
             }
 
             if (gen != Volatile.Read(ref _generation)) return;
+            Volatile.Write(ref _replyChunksDone, true); // 队尾 drain 期间 M3 不判抢话
             if (_output != null) await _output.WaitDrainedAsync(cancellationToken).ConfigureAwait(false);
             if (gen != Volatile.Read(ref _generation)) return;
             await Task.Delay(_settings.ResumeListeningDelayMs, cancellationToken).ConfigureAwait(false);
@@ -63,8 +65,14 @@ internal sealed partial class RealtimeVoiceSession
         AudioSynthesisRequest request = new(sentence, style?.Voice, style?.Speed,
             style?.Model, SpeechText.DetectLanguage(sentence), style?.Instruction);
 
-        if (_settings.TtsStreamingEnabled && _ttsStreamingSupported && _synthesizerFactory() is { } synth)
+        // 流式只对本地 audio.cpp 生效：角色指定了其它 Provider（在线服务）时直接走句子级，
+        // 那里会按 Provider 选；否则会把远程音色/模型名传给本地模型，落默认音色或报错
+        bool streamingAllowed = string.IsNullOrEmpty(style?.Provider) || style!.Provider == AudioCppProvider.LocalId;
+        bool streamTried = false;
+        if (_settings.TtsStreamingEnabled && _ttsStreamingSupported && streamingAllowed &&
+            _synthesizerFactory() is { } synth)
         {
+            streamTried = true;
             try
             {
                 AudioSynthesisResult result = await synth.SynthesizeStreamingAsync(request, cancellationToken)
@@ -73,6 +81,7 @@ internal sealed partial class RealtimeVoiceSession
                 byte[] buffer = new byte[4096];
                 int read;
                 bool firstPacket = true;
+                bool sentenceNoted = false;
                 while (true)
                 {
                     // 首包用 firstPacketTimeout（卡住不发则回退句子级）；后续包用 idleTimeout
@@ -99,23 +108,32 @@ internal sealed partial class RealtimeVoiceSession
                     float[] samples = new float[read / 2];
                     PcmCodec.Pcm16LeToFloat(buffer.AsMemory(0, read).Span, samples);
                     _output.Enqueue(samples, result.SampleRateHz ?? 48000);
-                    NoteFirstPacket();
+                    if (!sentenceNoted)
+                    {
+                        sentenceNoted = true;
+                        NoteSpokenSentence(sentence);
+                    }
+                    NoteFirstPacket(gen);
                 }
                 return true;
             }
             catch (NotSupportedException)
             {
-                _ttsStreamingSupported = false; // 本会话内不再试流式
+                _ttsStreamingSupported = false; // 确定性「不支持」才在本会话内不再试流式
+            }
+            catch (OperationCanceledException)
+            {
+                throw; // 抢话/打断取消不是降级信号，不能污染流式能力缓存
             }
             catch (Exception e)
             {
+                // 其它异常/首包超时只回退本句，下次仍可用流式
                 Log.Warning($"Realtime streaming TTS failed, fallback to sentence: {e.Message}");
-                _ttsStreamingSupported = false;
             }
         }
 
-        // 句子级回退：本地优先，允许时远程可回退（流式不支持/失败时只提示一次）
-        NotifyOnce(ref _ttsFallbackNoted, Loc.Text(LangKey.RealtimeVoiceTtsFallback));
+        // 句子级回退：本地优先，允许时远程可回退（流式真的尝试过后失败/不支持时只提示一次）
+        if (streamTried) NotifyOnce(ref _ttsFallbackNoted, Loc.Text(LangKey.RealtimeVoiceTtsFallback));
         try
         {
             // 角色声音指定了 provider 就按 id 选（流式路径是 audio.cpp 专有，仅句子级回支持）
@@ -131,7 +149,13 @@ internal sealed partial class RealtimeVoiceSession
             byte[] bytes = buffer.ToArray();
             if (result.Format == EAudioFormat.Pcm16)
                 bytes = WavEncoder.WrapPcm16(bytes, result.SampleRateHz ?? 16000, 1);
-            return await EnqueueDecodedAsync(bytes, gen, cancellationToken).ConfigureAwait(false);
+            bool enqueued = await EnqueueDecodedAsync(bytes, gen, cancellationToken).ConfigureAwait(false);
+            if (enqueued) NoteSpokenSentence(sentence);
+            return enqueued;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception e)
         {
@@ -140,12 +164,13 @@ internal sealed partial class RealtimeVoiceSession
         }
     }
 
-    // 本轮首块 TTS 音频到达（流式首包或句子级的整句）：只记一次，tts_first_packet_ms 不再一直是 -1
-    private void NoteFirstPacket()
+    // 本轮首块 TTS 音频到达（流式首包或句子级的整句）：只记一次，并在这一刻切 Speaking（保护窗从入队算起）
+    private void NoteFirstPacket(int gen)
     {
         if (_ttsFirstPacketNoted) return;
         _ttsFirstPacketNoted = true;
         _metrics.Note(m => m.TtsFirstPacketMs = Environment.TickCount64 - _turnStartTick);
+        if (gen == Volatile.Read(ref _generation)) SetState(ERealtimeVoiceState.Speaking);
     }
 
     // 把 WAV 字节解码为 mono float 入队（解码在 Core 的 WavDecoder，App 层只做入队）
@@ -159,7 +184,7 @@ internal sealed partial class RealtimeVoiceSession
         if (gen == Volatile.Read(ref _generation))
         {
             _output!.Enqueue(mono, sampleRate);
-            NoteFirstPacket();
+            NoteFirstPacket(gen);
         }
         return Task.FromResult(true);
     }
