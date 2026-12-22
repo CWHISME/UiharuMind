@@ -136,6 +136,7 @@ public class UtteranceTextTests
     [InlineData("你可以先查一下")]
     [InlineData("你好")]
     [InlineData("继续")]
+    [InlineData("嗯，你说的对。嗯。")] // 回声错字句：该由容错重叠拦，不当噪声丢掉
     public void IsNoiseOrAck_FalseForRealSpeech(string text)
     {
         Assert.False(UtteranceText.IsNoiseOrAck(text));

@@ -57,11 +57,36 @@ internal sealed partial class RealtimeVoiceSession
             await ForceSendFromBusyAsync().ConfigureAwait(false);
     }
 
-    // 忙态强制发送：ButtonOnly 只做纯打断（半双工，不收候选不复核）；VoiceWithHeadphones 有候选则复核后提交
+    // 忙态强制发送：清理链；耳机档或 AEC 生效且有候选 PCM 时复核后 seed 开新话轮并强提交，
+    // 无候选（或两者都没开）则纯打断；候选被复核判回声/附和/过短时也退化为纯打断
     private async Task ForceSendFromBusyAsync()
     {
         if (_state is not (ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking)) return;
-        if (_settings.BargeInMode != ERealtimeBargeInMode.VoiceWithHeadphones)
+        byte[]? seed = null;
+        bool endedByVad = false;
+        string reference = "";
+        if (VoiceBargeInAvailable)
+        {
+            lock (_turnGate)
+            {
+                if (_state is not (ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking)) return;
+                if (_bargeCandidateActive || _bargeConfirmed)
+                {
+                    ReadOnlyMemory<byte> pcm = _bargeBuffer.CurrentTurnPcm;
+                    if (!pcm.IsEmpty)
+                    {
+                        seed = pcm.ToArray();
+                        endedByVad = _bargeEndedByVad;
+                        reference = CurrentReferenceText();
+                    }
+                    _bargeCandidateActive = false;
+                    _bargeConfirmed = false;
+                    _bargeCandidateId++;
+                    CancelBargeReviewLocked();
+                }
+            }
+        }
+        if (seed == null)
         {
             Log.Debug($"realtime force_send_interrupt_only state={_state}");
             int interruptGen = await InterruptForCleanupAsync().ConfigureAwait(false);
@@ -69,52 +94,26 @@ internal sealed partial class RealtimeVoiceSession
             await FinishPureInterruptAsync(interruptGen).ConfigureAwait(false);
             return;
         }
-        byte[]? seed = null;
-        bool endedByVad = false;
-        string reference = "";
-        lock (_turnGate)
-        {
-            if (_state is not (ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking)) return;
-            if (_bargeCandidateActive || _bargeConfirmed)
-            {
-                ReadOnlyMemory<byte> pcm = _bargeBuffer.CurrentTurnPcm;
-                if (!pcm.IsEmpty)
-                {
-                    seed = pcm.ToArray();
-                    endedByVad = _bargeEndedByVad;
-                    reference = CurrentReferenceText();
-                }
-                _bargeCandidateActive = false;
-                _bargeConfirmed = false;
-                _bargeCandidateId++;
-                CancelBargeReviewLocked();
-            }
-        }
-        Log.Debug($"realtime force_send_busy has_seed={seed != null} seed_ms={(seed?.Length ?? 0) / Pcm16BytesPerMs}");
+        Log.Debug($"realtime force_send_busy has_seed=True seed_ms={seed.Length / Pcm16BytesPerMs}");
         int newGen = await InterruptForCleanupAsync().ConfigureAwait(false);
         if (Volatile.Read(ref _generation) != newGen || _sessionCts.IsCancellationRequested) return;
-        if (seed != null)
+        string? heard = await ReviewButtonCandidateAsync(seed).ConfigureAwait(false);
+        if (Volatile.Read(ref _generation) != newGen || _sessionCts.IsCancellationRequested) return;
+        string reason = ClassifyBargeInText(heard, reference, out double overlap, out double similarity);
+        if (reason.Length > 0)
         {
-            string? heard = await ReviewButtonCandidateAsync(seed).ConfigureAwait(false);
-            if (Volatile.Read(ref _generation) != newGen || _sessionCts.IsCancellationRequested) return;
-            string reason = ClassifyBargeInText(heard, reference, out double overlap);
-            if (reason.Length > 0)
-            {
-                Log.Debug($"realtime force_send_echo_dropped reason={reason} overlap={overlap:F2}");
-                await FinishPureInterruptAsync(newGen).ConfigureAwait(false);
-                return;
-            }
-            Log.Debug($"realtime force_send_commit seed_ms={seed.Length / Pcm16BytesPerMs}");
-            lock (_turnGate)
-            {
-                endedByVad |= _bargeEndedByVad;
-                ResetTurnState();
-                StartBargeInTurn(seed, speechAlreadyEnded: endedByVad);
-                BeginCommit(0, forceSubmit: true);
-            }
+            Log.Debug($"realtime force_send_echo_dropped reason={reason} overlap={overlap:F2} sim={similarity:F2}");
+            await FinishPureInterruptAsync(newGen).ConfigureAwait(false);
             return;
         }
-        await FinishPureInterruptAsync(newGen).ConfigureAwait(false);
+        Log.Debug($"realtime force_send_commit seed_ms={seed.Length / Pcm16BytesPerMs}");
+        lock (_turnGate)
+        {
+            endedByVad |= _bargeEndedByVad;
+            ResetTurnState();
+            StartBargeInTurn(seed, speechAlreadyEnded: endedByVad);
+            BeginCommit(0, forceSubmit: true);
+        }
     }
 
     // 8.3 清理链前半：过期 → Interrupted → 停合成/清播放 → 取消 Agent 轮

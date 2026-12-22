@@ -206,6 +206,8 @@ UiharuMind 站在这些项目之上，各自遵循自己的许可证：
 - [PuppeteerSharp](https://github.com/hardkoded/puppeteer-sharp) — 浏览器扩展驱动你自己装的 Chrome
 - [SharpHook](https://github.com/TolikPylypchuk/SharpHook) — 全局快捷键与输入模拟
 - [SoundFlow](https://github.com/LSXPrime/SoundFlow) — 音频播放与录音
+- [SoundFlow.Extensions.WebRtc.Apm](https://github.com/LSXPrime/SoundFlow/tree/master/Extensions/SoundFlow.Extensions.WebRtc.Apm)
+  — 回声消除（WebRTC APM，原生库 BSD-3-Clause）
 - [AngleSharp](https://github.com/AngleSharp/AngleSharp) — 读网页时的 HTML 解析
 - [SkiaSharp](https://github.com/mono/SkiaSharp) — 图像解码与绘制
 - [CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet)、[CliFx](https://github.com/Tyrrrz/CliFx) 与

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using UiharuMind.Core.AI.Audio;
@@ -12,7 +11,6 @@ namespace UiharuMind.Features.Audio;
 
 internal sealed partial class RealtimeVoiceSession
 {
-    private bool _ttsStreamingSupported = true; // 会话内缓存：不支持就不再每句试
     private bool _ttsFirstPacketNoted; // 本轮首包是否已记指标（BeginTurn 时重置）
 
     // 读本轮回复句段 → 合成 → 入队播放；句段枚举由提交方先取好（基线已在那一刻定下）
@@ -55,16 +53,40 @@ internal sealed partial class RealtimeVoiceSession
         }
     }
 
-    // 播报收尾：ButtonOnly 半双工直接回 Idle；VoiceWithHeadphones 的抢话确认在泵里自动走
+    // 播报/思考收尾：先回 Idle；耳机档或 AEC 生效时若 VAD 仍在说话且有忙态候选，
+    // 后台复核通过才把候选接成新话轮回 Listening（复核期间用户已另起一轮就作废）
     private void FinishSpeaking(int gen)
     {
         if (gen != Volatile.Read(ref _generation)) return;
+        byte[]? seed = null;
+        bool endedByVad = false;
+        string reference = "";
+        if (VoiceBargeInAvailable && _vad is { IsSpeaking: true })
+        {
+            lock (_turnGate)
+            {
+                if (gen == Volatile.Read(ref _generation) && _bargeCandidateActive && !_bargeConfirmed)
+                {
+                    ReadOnlyMemory<byte> pcm = _bargeBuffer.CurrentTurnPcm;
+                    if (!pcm.IsEmpty)
+                    {
+                        seed = pcm.ToArray();
+                        endedByVad = _bargeEndedByVad;
+                        reference = CurrentReferenceText();
+                    }
+                    _bargeCandidateActive = false;
+                    _bargeCandidateId++;
+                    CancelBargeReviewLocked();
+                }
+            }
+        }
         SetState(ERealtimeVoiceState.Idle);
+        if (seed != null) _ = Task.Run(() => ResumeFromBusyCandidateAsync(gen, seed, endedByVad, reference));
     }
 
     private long _turnStartTick; // 提交时刻，算 ttft
 
-    // 流式优先、句子级回退；逐句串行，首包即入队
+    // 合成细节在 Core 的 SpeechChunkStreamer（流式优先、不支持或失败回退句子级）；这里只管入队、切态与指标
     private async Task<bool> SynthesizeAndEnqueueAsync(string sentence, int gen, CancellationToken cancellationToken)
     {
         if (_output == null) return false;
@@ -72,105 +94,32 @@ internal sealed partial class RealtimeVoiceSession
         IAudioProvider tts = ResolveTtsProvider(style);
         AudioSynthesisRequest request = new(sentence, style?.Voice, style?.Speed,
             style?.Model, SpeechText.DetectLanguage(sentence), style?.Instruction);
-
-        // 流式只对本地 audio.cpp 生效：指定了其它 Provider 必须走句子级（那里按 Provider 选）；
-        // 同时只有选出的 provider 真支持流式（audio.cpp）才走它，不绕开设置里的服务与音色
-        bool streamingAllowed = string.IsNullOrEmpty(style?.Provider) || style!.Provider == AudioCppProvider.LocalId;
-        bool streamTried = false;
-        if (_settings.TtsStreamingEnabled && _ttsStreamingSupported && streamingAllowed &&
-            _synthesizerFactory(tts) is { } synth)
-        {
-            streamTried = true;
-            try
-            {
-                AudioSynthesisResult result = await synth.SynthesizeStreamingAsync(request, cancellationToken)
-                    .ConfigureAwait(false);
-                await using Stream audioStream = result.Audio;
-                byte[] buffer = new byte[4096];
-                byte[] carry = []; // 跨块残留的不完整 PCM 帧
-                int channels = result.Channels == 2 ? 2 : 1;
-                int frameBytes = 2 * channels;
-                int read;
-                bool firstPacket = true;
-                bool sentenceNoted = false;
-                while (true)
-                {
-                    // 首包用 firstPacketTimeout（卡住不发则回退句子级）；后续包用 idleTimeout
-                    // （相邻 delta 间隔过长则放弃本句剩余，不回退重播——已入队的音频不能撤销）
-                    ValueTask<int> readTask = audioStream.ReadAsync(buffer, cancellationToken);
-                    int timeoutMs = firstPacket ? _settings.TtsFirstPacketTimeoutMs : _settings.TtsIdleTimeoutMs;
-                    try
-                    {
-                        read = timeoutMs > 0
-                            ? await readTask.AsTask().WaitAsync(TimeSpan.FromMilliseconds(timeoutMs), cancellationToken)
-                                .ConfigureAwait(false)
-                            : await readTask.ConfigureAwait(false);
-                    }
-                    catch (TimeoutException)
-                    {
-                        // 首包超时由外层 catch 回退句子级；后续包超时只放弃本句剩余，避免重复播放
-                        if (firstPacket) throw;
-                        Log.Warning($"Realtime streaming TTS idle timeout, dropping rest of sentence.");
-                        break;
-                    }
-                    if (read <= 0) break;
-                    firstPacket = false;
-                    if (gen != Volatile.Read(ref _generation)) return false;
-                    byte[] chunk = new byte[carry.Length + read];
-                    if (carry.Length > 0) Buffer.BlockCopy(carry, 0, chunk, 0, carry.Length);
-                    Buffer.BlockCopy(buffer, 0, chunk, carry.Length, read);
-                    int frames = chunk.Length / frameBytes;
-                    if (frames > 0)
-                    {
-                        float[] samples = new float[frames];
-                        PcmCodec.Pcm16LeToMono(chunk.AsSpan(0, frames * frameBytes), samples, channels);
-                        _output.Enqueue(samples, result.SampleRateHz ?? 48000);
-                        if (!sentenceNoted)
-                        {
-                            sentenceNoted = true;
-                            NoteSpokenSentence(sentence);
-                        }
-                        NoteFirstPacket(gen);
-                    }
-
-                    int leftover = chunk.Length - frames * frameBytes;
-                    carry = leftover == 0 ? [] : chunk.AsSpan(frames * frameBytes, leftover).ToArray();
-                }
-                return true;
-            }
-            catch (NotSupportedException)
-            {
-                _ttsStreamingSupported = false; // 确定性「不支持」才在本会话内不再试流式
-            }
-            catch (OperationCanceledException)
-            {
-                throw; // 抢话/打断取消不是降级信号，不能污染流式能力缓存
-            }
-            catch (Exception e)
-            {
-                // 其它异常/首包超时只回退本句，下次仍可用流式
-                Log.Warning($"Realtime streaming TTS failed, fallback to sentence: {e.Message}");
-            }
-        }
-
-        // 句子级回退：本地优先，允许时远程可回退（流式真的尝试过后失败/不支持时只提示一次）
-        if (streamTried) NotifyOnce(ref _ttsFallbackNoted, Loc.Text(LangKey.RealtimeVoiceTtsFallback));
+        // 流式只对本地 audio.cpp 生效：指定了其它 Provider 必须走句子级（那里按 Provider 选），
+        // 否则会把远程音色传给本地模型、绕开设置里的服务
+        bool allowStreaming = string.IsNullOrEmpty(style?.Provider) || style!.Provider == AudioCppProvider.LocalId;
+        bool sentenceNoted = false;
         try
         {
-            AudioSynthesisResult result = await tts.SynthesizeAsync(request, cancellationToken).ConfigureAwait(false);
-            await using Stream audioStream = result.Audio;
-            using MemoryStream buffer = new();
-            await audioStream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
-            byte[] bytes = buffer.ToArray();
-            if (result.Format == EAudioFormat.Pcm16)
-                bytes = WavEncoder.WrapPcm16(bytes, result.SampleRateHz ?? 16000, 1);
-            bool enqueued = await EnqueueDecodedAsync(bytes, gen, cancellationToken).ConfigureAwait(false);
-            if (enqueued) NoteSpokenSentence(sentence);
-            return enqueued;
+            await foreach (AudioChunk chunk in _speechChunks
+                               .SynthesizeAsync(tts, request, allowStreaming, cancellationToken).ConfigureAwait(false))
+            {
+                if (gen != Volatile.Read(ref _generation)) return false;
+                if (!sentenceNoted)
+                {
+                    sentenceNoted = true;
+                    Log.Debug($"realtime tts path={(chunk.Streamed ? "stream" : "sentence")} " +
+                              $"model={request.Model ?? "-"} voice={request.Voice ?? "-"} chars={sentence.Length}");
+                    NoteSpokenSentence(sentence);
+                }
+                _output.Enqueue(chunk.Samples, chunk.SampleRateHz);
+                NoteFirstPacket(gen);
+            }
+            cancellationToken.ThrowIfCancellationRequested(); // 取消把合成截断的不算成功
+            return true;
         }
         catch (OperationCanceledException)
         {
-            throw;
+            throw; // 抢话/打断取消不是失败，不能当成合成出错
         }
         catch (Exception e)
         {
@@ -194,21 +143,5 @@ internal sealed partial class RealtimeVoiceSession
         _ttsFirstPacketNoted = true;
         _metrics.Note(m => m.TtsFirstPacketMs = Environment.TickCount64 - _turnStartTick);
         if (gen == Volatile.Read(ref _generation)) SetState(ERealtimeVoiceState.Speaking);
-    }
-
-    // 把 WAV 字节解码为 mono float 入队（解码在 Core 的 WavDecoder，App 层只做入队）
-    private Task<bool> EnqueueDecodedAsync(byte[] wavBytes, int gen, CancellationToken cancellationToken)
-    {
-        if (!WavDecoder.TryDecodeToFloat(wavBytes, out float[] mono, out int sampleRate))
-        {
-            Log.Warning("Realtime WAV decode failed: unsupported format.");
-            return Task.FromResult(false);
-        }
-        if (gen == Volatile.Read(ref _generation))
-        {
-            _output!.Enqueue(mono, sampleRate);
-            NoteFirstPacket(gen);
-        }
-        return Task.FromResult(true);
     }
 }

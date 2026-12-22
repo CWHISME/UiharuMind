@@ -160,7 +160,10 @@ internal sealed class FakeAudioOutput : IAudioOutput
 {
     public bool IsOpen { get; private set; } = true;
 
-    public TimeSpan Backlog => TimeSpan.Zero;
+    public TimeSpan Backlog { get; set; } = TimeSpan.Zero;
+
+    /// <summary>不为 null 时 WaitDrainedAsync 会卡在这里（模拟设备还在排空，钉住播报尾段）</summary>
+    public TaskCompletionSource? DrainGate { get; set; }
 
     public long PlayedSamples { get; private set; }
 
@@ -178,10 +181,10 @@ internal sealed class FakeAudioOutput : IAudioOutput
         TotalSamplesEnqueued += mono.Length;
     }
 
-    public Task WaitDrainedAsync(CancellationToken cancellationToken)
+    public async Task WaitDrainedAsync(CancellationToken cancellationToken)
     {
         WaitDrainedCalled = true;
-        return Task.CompletedTask;
+        if (DrainGate != null) await DrainGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public void Clear() => ClearCount++;
@@ -206,6 +209,62 @@ internal sealed class FakeStreamingAudioPlayer(IAudioOutput output) : IStreaming
     {
         OpenCount++;
         return Task.FromResult(Output);
+    }
+}
+
+/// <summary>
+/// 不碰设备的全双工会话：采集推帧走 <see cref="FakeAudioCapture"/>，播放走 <see cref="FakeAudioOutput"/>
+/// </summary>
+internal sealed class FakeFullDuplexAudio : IFullDuplexAudio
+{
+    public FakeAudioCapture Capture { get; } = new();
+
+    public FakeAudioOutput Output { get; } = new();
+
+    public int DisposeCount { get; private set; }
+
+    IAudioOutput IFullDuplexAudio.Output => Output;
+
+    public bool IsCapturing => Capture.IsCapturing;
+
+    public event PcmSamplesHandler? SamplesAvailable
+    {
+        add => Capture.SamplesAvailable += value;
+        remove => Capture.SamplesAvailable -= value;
+    }
+
+    public void Start() => Capture.Start();
+
+    public void Stop() => Capture.Stop();
+
+    public ValueTask DisposeAsync()
+    {
+        DisposeCount++;
+        return Output.DisposeAsync();
+    }
+}
+
+/// <summary>
+/// 可设成打不开的全双工工厂：默认失败（让老用例继续走分离的回退路径），<see cref="Fail"/> 置 false 后返回固定会话
+/// </summary>
+internal sealed class FakeFullDuplexAudioFactory : IFullDuplexAudioFactory
+{
+    public FakeFullDuplexAudio Duplex { get; } = new();
+
+    public bool Fail { get; set; } = true;
+
+    public string FailReason { get; set; } = "device_unavailable";
+
+    public int OpenCount { get; private set; }
+
+    public FullDuplexAudioOptions? LastOptions { get; private set; }
+
+    public Task<IFullDuplexAudio> OpenAsync(FullDuplexAudioOptions options, CancellationToken cancellationToken)
+    {
+        OpenCount++;
+        LastOptions = options;
+        if (Fail) throw new FullDuplexAudioException(FailReason, "fake full-duplex failure");
+        return Task.FromResult<IFullDuplexAudio>(Duplex);
     }
 }
 

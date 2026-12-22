@@ -17,6 +17,7 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
 {
     private readonly IAudioCapture _capture;
     private readonly IStreamingAudioPlayer _player;
+    private readonly IFullDuplexAudioFactory _fullDuplex;
     private readonly AudioRouter _router;
     private readonly IDictationService _dictation;
     private readonly IReadAloudService _readAloud;
@@ -37,13 +38,14 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
 
     /// <summary></summary>
     public RealtimeVoiceService(
-        IAudioCapture capture, IStreamingAudioPlayer player, AudioRouter router,
+        IAudioCapture capture, IStreamingAudioPlayer player, IFullDuplexAudioFactory fullDuplex, AudioRouter router,
         IDictationService dictation, IReadAloudService readAloud, RealtimeVoiceGate gate,
         Action<Action> post, Func<IVadDetector> vadFactory, Func<IStreamingTranscriber?> transcriberFactory,
         Func<IAudioProvider, IStreamingAudioSynthesizer?> synthesizerFactory, RealtimeVoiceSettingConfig settings)
     {
         _capture = capture;
         _player = player;
+        _fullDuplex = fullDuplex;
         _router = router;
         _dictation = dictation;
         _readAloud = readAloud;
@@ -117,7 +119,7 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
             _readAloud.Stop();
 
             RealtimeVoiceSession session = new(
-                _capture, _player, _router, _vadFactory, _transcriberFactory, _synthesizerFactory,
+                _capture, _player, _fullDuplex, _router, _vadFactory, _transcriberFactory, _synthesizerFactory,
                 _settings, binding, _post, OnSessionState, OnSessionLevel, OnSessionTranscript);
             session.Notice += message => _post(() => Notice?.Invoke(message));
             // 管道挂了就结束会话：否则闸门占着、界面还显示在听，却已经什么都没在做
@@ -132,6 +134,8 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
             }
             catch (Exception e)
             {
+                // 启动半途失败也要收掉已开的设备（全双工/APM/采集），不能只 Dispose 留着设备占着
+                await session.StopAsync().ConfigureAwait(false);
                 await session.DisposeAsync().ConfigureAwait(false);
                 _crossProcessLease?.Dispose();
                 _crossProcessLease = null;

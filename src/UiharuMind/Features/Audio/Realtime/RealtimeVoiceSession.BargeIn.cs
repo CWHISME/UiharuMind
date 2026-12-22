@@ -8,15 +8,19 @@ using UiharuMind.Core.Core.SimpleLog;
 namespace UiharuMind.Features.Audio;
 
 /// <summary>
-/// M3 语音抢话（仅 <see cref="ERealtimeBargeInMode.VoiceWithHeadphones"/>）：Thinking/Speaking 期间
-/// 泵继续把帧喂给候选缓冲，VAD 起音持续到确认窗后送后台短识别复核（填充词/过短/回声重叠都放行），
-/// 确认抢话后走 8.3 清理链并以候选 PCM 作为新话轮开头。泵线程只做本地计数与派发，ASR 与清理在后台任务。
+/// M3 语音抢话：<see cref="ERealtimeBargeInMode.VoiceWithHeadphones"/> 或回声消除真的生效（<see cref="VoiceBargeInAvailable"/>）时，
+/// Thinking/Speaking 期间泵继续把帧喂给候选缓冲。
+/// 自动确认/复核打断只在用户显式开了语音打断（<see cref="ERealtimeBargeInMode.VoiceWithHeadphones"/>）时发生；
+/// AEC 生效只让候选可用（服务于强行发送与播报收尾接续，这两条都由用户触发且仍过复核），
+/// 默认 ButtonOnly 下不让残余回声自己把自己打断。
+/// 泵线程只做本地计数与派发，ASR 与清理在后台任务。
 /// </summary>
 internal sealed partial class RealtimeVoiceSession
 {
     private const int RefMaxSentences = 3; // 参考文本滚动环容量（句）
     private const int RefMaxChars = 400; // 参考文本滚动环字符上限
     private const int BargeInReviewTimeoutMs = 2500; // 复核短识别上限：失败就放行，不占着 ASR 锁
+    private const int TailDrainGuardMs = 200; // 句段读完且待播≤这么久（队尾 drain 保护）才不当做还在播报
 
     private readonly PcmTurnBuffer _bargeBuffer; // 泵独占：候选段（含 pre-roll）
     private readonly object _refGate = new();
@@ -33,14 +37,26 @@ internal sealed partial class RealtimeVoiceSession
     private bool _replyChunksDone; // SpeakAsync 写、泵读：本轮句段已读完，进入队尾 drain
     private CancellationTokenSource? _bargeReviewCts; // 每个候选的复核取消源（泵/后台持 _turnGate 操作）
 
-    // 捕获忙态起音（泵线程持 _turnGate）：仅 VoiceWithHeadphones 收候选；
-    // ButtonOnly 播报期半双工不收（无 AEC，外放自己的 TTS 会被当成输入）
+    // 忙态语音打断是否可用：耳机档，或全双工 + AEC 已经真的生效（只决定能不能收候选）
+    private bool VoiceBargeInAvailable =>
+        _settings.BargeInMode == ERealtimeBargeInMode.VoiceWithHeadphones || _aecActive;
+
+    // 自动确认/复核打断是否开启：只有用户显式开了语音打断（耳机档）才算；AEC 自己不触发自动打断
+    private bool VoiceBargeInAuto => _settings.BargeInMode == ERealtimeBargeInMode.VoiceWithHeadphones;
+
+    // 队尾 drain 保护：句段读完且待播已排到尾声才不当做还在播报。
+    // _replyChunksDone 只表示「所有句子已合成入队」，流式合成比播放快，长回复后半程队列里还有很长要播
+    private bool AtTailDrain =>
+        _replyChunksDone && (_output?.Backlog ?? TimeSpan.Zero) <= TimeSpan.FromMilliseconds(TailDrainGuardMs);
+
+    // 捕获忙态起音（泵线程持 _turnGate）：耳机档或 AEC 生效时收候选；
+    // 都不满足时（ButtonOnly 且回声消除没起来）播报期半双工不收（外放自己的 TTS 会被当成输入）
     private void OnBargeInSpeechStarted()
     {
-        if (_settings.BargeInMode != ERealtimeBargeInMode.VoiceWithHeadphones) return;
+        if (!VoiceBargeInAvailable) return;
         if (_state is not (ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking)) return;
         if (_bargeCandidateActive || _bargeConfirmed) return;
-        if (_replyChunksDone) return; // 队尾 drain 期间不判
+        if (AtTailDrain) return; // 队尾 drain 期间不判
         if (_state == ERealtimeVoiceState.Speaking && _speakingBlocks * BlockMs <= _settings.BargeInGuardMs)
             return; // 首块音频入队后的保护窗内不判
         StartBargeCandidate();
@@ -57,7 +73,7 @@ internal sealed partial class RealtimeVoiceSession
         _bargePeakLevel = 0;
         _bargeOnsetTick = Environment.TickCount64;
         _bargeBuffer.BeginTurn(); // pre-roll 作为候选开头，后续块由 AppendBargeInAudio 累积
-        Log.Debug($"realtime busy_candidate_start state={_state} mode={_settings.BargeInMode}");
+        Log.Debug($"realtime busy_candidate_start state={_state} mode={_settings.BargeInMode} aec={_aecActive} auto={VoiceBargeInAuto}");
     }
 
     // 泵线程（持 _turnGate）：VAD 结束当前候选段；没到确认窗就结束的短段不送复核
@@ -78,24 +94,24 @@ internal sealed partial class RealtimeVoiceSession
         }
     }
 
-    // 泵线程（持 _turnGate）：仅 VoiceWithHeadphones 在忙态喂候选缓冲
+    // 泵线程（持 _turnGate）：耳机档或 AEC 生效时在忙态喂候选缓冲
     private void AppendBargeInAudio(ReadOnlySpan<byte> pcm16)
     {
-        if (_settings.BargeInMode != ERealtimeBargeInMode.VoiceWithHeadphones) return;
+        if (!VoiceBargeInAvailable) return;
         if (_state is not (ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking)) return;
-        if (_replyChunksDone) return;
+        if (AtTailDrain) return;
         _bargeBuffer.Append(pcm16);
     }
 
-    // 泵线程（持 _turnGate）：按块推进候选确认窗；仅 VoiceWithHeadphones，不 await 网络
+    // 泵线程（持 _turnGate）：按块推进候选；自动确认/复核只在耳机档走，不 await 网络
     private void TickBargeIn(float level)
     {
         if (_state == ERealtimeVoiceState.Speaking) _speakingBlocks++;
         else _speakingBlocks = 0;
 
-        bool armed = _settings.BargeInMode == ERealtimeBargeInMode.VoiceWithHeadphones
+        bool armed = VoiceBargeInAvailable
                      && _state is ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking
-                     && !_replyChunksDone;
+                     && !AtTailDrain;
         if (!armed)
         {
             if (_bargeCandidateActive) AbandonBargeCandidate();
@@ -110,6 +126,8 @@ internal sealed partial class RealtimeVoiceSession
             _bargeBuffer.EndTurn(); // 候选到最长收集时长，停止累积等复核结论
             _bargeEndedByVad = true;
         }
+        // 自动确认/复核只在用户显式开了语音打断时发生；AEC 生效只收候选（强发 / 收尾接续由用户触发）
+        if (!VoiceBargeInAuto) return;
         if (_bargeConfirmed) return;
         if (_bargeBlocks * BlockMs < _settings.BargeInConfirmMs) return;
         if (_settings.BargeInEnergyGateLevel > 0 && _bargePeakLevel < _settings.BargeInEnergyGateLevel)
@@ -186,10 +204,10 @@ internal sealed partial class RealtimeVoiceSession
                 .ConfigureAwait(false);
             if (!IsBargeCandidateCurrent(gen, candidateId)) return;
 
-            string reason = ClassifyBargeInText(heard, CurrentReferenceText(), out _);
+            string reason = ClassifyBargeInText(heard, CurrentReferenceText(), out double overlap, out double similarity);
             if (reason.Length > 0)
             {
-                Log.Debug($"realtime bargein_ignored reason={reason}");
+                Log.Debug($"realtime bargein_ignored reason={reason} overlap={overlap:F2} sim={similarity:F2}");
                 lock (_turnGate)
                 {
                     if (IsBargeCandidateCurrentLocked(gen, candidateId)) AbandonBargeCandidate();
@@ -208,13 +226,17 @@ internal sealed partial class RealtimeVoiceSession
         }
     }
 
-    // 复核判定：返回空串表示确认是用户抢话，否则返回忽略原因；overlap 供日志记录
-    private string ClassifyBargeInText(string? heard, string referenceText, out double overlap)
+    // 复核判定：返回空串表示确认是用户抢话，否则返回忽略原因；overlap / similarity 供日志记录调阈值
+    private string ClassifyBargeInText(string? heard, string referenceText, out double overlap, out double similarity)
     {
         overlap = SpeechOverlap.Overlap(heard, referenceText);
+        similarity = SpeechOverlap.FuzzyOverlap(heard, referenceText);
         if (SpeechOverlap.IsTooShort(heard)) return "too_short";
         if (SpeechOverlap.IsFillerOnly(heard)) return "filler";
-        if (overlap >= _settings.BargeInOverlapThreshold) return "echo";
+        if (UtteranceText.IsNoiseOrAck(heard)) return "noise";
+        if (SpeechOverlap.IsCrossLanguageHallucination(heard, referenceText)) return "foreign";
+        float threshold = _settings.BargeInOverlapThreshold; // 按 float 比，避免 0.6f 比 double 0.6 大一点而漏判边界
+        if ((float)overlap >= threshold || (float)similarity >= threshold) return "echo";
         return "";
     }
 
@@ -302,6 +324,30 @@ internal sealed partial class RealtimeVoiceSession
         using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(_sessionCts.Token);
         timeout.CancelAfter(BargeInReviewTimeoutMs);
         return await TranscribePcmAsync(seed, timeout.Token, quiet: true, forceLocal: true).ConfigureAwait(false);
+    }
+
+    // 后台任务：播报收尾时 VAD 仍在说话且忙态候选有音频 → 先复核（回声/附和/过短就丢），
+    // 通过才把候选当新话轮起点回 Listening；复核期间用户已另起一轮或代际变了就作废
+    private async Task ResumeFromBusyCandidateAsync(int gen, byte[] seed, bool endedByVad, string reference)
+    {
+        string? heard = await ReviewButtonCandidateAsync(seed).ConfigureAwait(false);
+        if (Volatile.Read(ref _generation) != gen || _sessionCts.IsCancellationRequested) return;
+        string reason = ClassifyBargeInText(heard, reference, out double overlap, out double similarity);
+        if (reason.Length > 0)
+        {
+            Log.Debug($"realtime busy_candidate_echo_dropped reason={reason} overlap={overlap:F2} sim={similarity:F2}");
+            return; // 留在 Idle
+        }
+        lock (_turnGate)
+        {
+            if (Volatile.Read(ref _generation) != gen || _sessionCts.IsCancellationRequested) return;
+            if (_state != ERealtimeVoiceState.Idle || _inTurn) return; // 复核期间用户已另起一轮
+            endedByVad |= _bargeEndedByVad;
+            Log.Debug($"realtime resume_from_busy_candidate seed_ms={seed.Length / Pcm16BytesPerMs}");
+            ResetTurnState();
+            StartBargeInTurn(seed, speechAlreadyEnded: endedByVad);
+        }
+        if (!string.IsNullOrEmpty(heard)) _post(() => _onTranscript(heard!));
     }
 
     // 记录参考文本（当前在播/已入队句），供回声重叠判定；新轮与清轮时重置

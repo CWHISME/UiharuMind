@@ -1,3 +1,5 @@
+using UiharuMind.Core.Core.SimpleLog;
+
 namespace UiharuMind.Core.AI.Audio;
 
 /// <summary>
@@ -10,8 +12,11 @@ public sealed class AudioCppProvider : IAudioProvider, IStreamingTranscriber, IS
 
     private readonly AudioCppEngine _engine;
     private readonly AudioCppVoiceResolver _voices;
+    private readonly AudioCppStreamingFormatCache _streamingFormats; //流式 TTS 输出格式，按模型探测并缓存
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(120) };
     private OpenAiCompatibleAudioClient? _client; //随 server 地址换，共用 _http，换掉不影响在途请求
+
+    private const string StreamingFormatProbeText = "嗯"; //探测只为一字出 WAV 头，越短越快
 
     /// <summary>
     /// 走应用档案的那一个：朗读、听写、语音模型页签与智能体合成共用（第一次用才建）
@@ -22,6 +27,7 @@ public sealed class AudioCppProvider : IAudioProvider, IStreamingTranscriber, IS
     {
         _engine = engine;
         _voices = new AudioCppVoiceResolver(engine);
+        _streamingFormats = new AudioCppStreamingFormatCache(ProbeStreamingFormatAsync);
     }
 
     /// <summary>
@@ -120,7 +126,8 @@ public sealed class AudioCppProvider : IAudioProvider, IStreamingTranscriber, IS
     }
 
     /// <summary>
-    /// 流式合成一段文本：模型家族须含 streaming 能力；采样率按 M0 实测（audio.cpp 输出 48 kHz）返回。
+    /// 流式合成一段文本：模型家族须含 streaming 能力；audio.cpp 的 SSE 包里没有采样率/声道元数据，
+    /// 输出格式按模型探测并缓存（第一次用该模型时发一次极短的离线 WAV 合成读 WAV 头）
     /// </summary>
     public async Task<AudioSynthesisResult> SynthesizeStreamingAsync(
         AudioSynthesisRequest request, CancellationToken cancellationToken)
@@ -134,23 +141,74 @@ public sealed class AudioCppProvider : IAudioProvider, IStreamingTranscriber, IS
 
         OpenAiCompatibleAudioClient client = await GetClientAsync(model, cancellationToken).ConfigureAwait(false);
         string? voice = await _voices.ResolveAsync(model, request.Voice, client, cancellationToken).ConfigureAwait(false);
-        Dictionary<string, string> options = TunedOptions(model, family);
-        // voxcpm2 流式必须关掉 retry_badcase（spec 默认是 true，仅离线可用）
-        if (family.Family == "voxcpm2") options["retry_badcase"] = "false";
-        if (!string.IsNullOrWhiteSpace(request.Instruction) && family.InstructionOption is { } option)
-            options[option] = request.Instruction;
+        Dictionary<string, string> options = StreamingOptions(model, family, request.Instruction);
+        // 先探测再起流：离线合成会占模型槽，顺序做免得和流式请求抢锁
+        AudioCppStreamingFormat format = await _streamingFormats.GetAsync(model.Id, voice, cancellationToken)
+            .ConfigureAwait(false);
+        Log.Debug($"audio.cpp tts stream model={model.Id} voice_req={request.Voice ?? "-"} voice_used={voice ?? "-"} " +
+                  $"rate={format.SampleRateHz} ch={format.Channels} text_chars={request.Text.Length} head={HeadOf(request.Text)}");
 
         AudioSynthesisResult result = await client.SynthesizeStreamingAsync(model.Id, request.Text, voice,
-            EAudioCppStreamFormat.Sse, StreamingOutputSampleRateHz, cancellationToken,
+            EAudioCppStreamFormat.Sse, format.SampleRateHz, cancellationToken,
             seed: null, speed: family.AcceptsSpeed ? request.Speed : null, options: options).ConfigureAwait(false);
-        return result with { Channels = StreamingOutputChannels };
+        return result with { Channels = format.Channels };
     }
 
-    /// <summary>audio.cpp 流式 TTS 输出采样率（M0 实测 48 kHz）</summary>
-    private const int StreamingOutputSampleRateHz = 48000;
+    /// <summary>
+    /// 流式合成请求的模型参数：用户改过的 + voxcpm2 必须关掉 retry_badcase（spec 默认 true，仅离线可用）+ 语气描述
+    /// </summary>
+    private Dictionary<string, string> StreamingOptions(AudioCppModelEntry model, AudioCppFamily family,
+        string? instruction)
+    {
+        Dictionary<string, string> options = TunedOptions(model, family);
+        if (family.Family == "voxcpm2") options["retry_badcase"] = "false";
+        if (!string.IsNullOrWhiteSpace(instruction) && family.InstructionOption is { } option)
+            options[option] = instruction;
+        return options;
+    }
 
-    /// <summary>audio.cpp 流式 TTS 输出声道数（M0 实测为双声道，左右近似相同的 PCM16）</summary>
-    private const int StreamingOutputChannels = 2;
+    // 探测某模型的流式输出格式：发一次极短的非流式 WAV 合成，读 WAV 头（流式 PCM 的格式与离线 WAV 一致）。
+    // 先不带音色（更快）；模型不配音色就不合成时，再用已解析的那个音色重试一次
+    private async Task<AudioCppStreamingFormat?> ProbeStreamingFormatAsync(string modelId, string? voice,
+        CancellationToken cancellationToken)
+    {
+        AudioCppModelEntry model = FindModel(modelId);
+        AudioCppFamily? family = _engine.Models.GetFamily(model);
+        OpenAiCompatibleAudioClient client = await GetClientAsync(model, cancellationToken).ConfigureAwait(false);
+        Dictionary<string, string> options = family == null
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : StreamingOptions(model, family, null);
+        AudioCppStreamingFormat? format =
+            await ProbeFormatAsync(client, model.Id, options, null, cancellationToken).ConfigureAwait(false);
+        if (format == null && !string.IsNullOrWhiteSpace(voice))
+            format = await ProbeFormatAsync(client, model.Id, options, voice, cancellationToken).ConfigureAwait(false);
+        return format;
+    }
+
+    // 日志只带开头一小截，不打整句
+    private static string HeadOf(string text) => text.Length <= 20 ? text : text[..20];
+
+    private static async Task<AudioCppStreamingFormat?> ProbeFormatAsync(OpenAiCompatibleAudioClient client,
+        string modelId, Dictionary<string, string> options, string? voice, CancellationToken cancellationToken)
+    {
+        try
+        {
+            AudioSynthesisResult result = await client.SynthesizeAsync(modelId, StreamingFormatProbeText, voice,
+                EAudioFormat.Wav, cancellationToken, options: options).ConfigureAwait(false);
+            await using Stream audio = result.Audio;
+            using MemoryStream buffer = new();
+            await audio.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
+            return WavDecoder.TryReadFormat(buffer.GetBuffer().AsSpan(0, (int)buffer.Length),
+                out int sampleRate, out int channels)
+                ? new AudioCppStreamingFormat(sampleRate, channels)
+                : null;
+        }
+        catch (Exception e)
+        {
+            Log.Debug($"audio.cpp streaming format probe request failed model={modelId}: {e.Message}");
+            return null;
+        }
+    }
 
     /// <summary>
     /// 当前合成模型的音色

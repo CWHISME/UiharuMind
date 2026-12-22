@@ -11,6 +11,7 @@ namespace UiharuMind.Core.AI.Audio;
 public static class SpeechOverlap
 {
     private const string FillerChars = "嗯哦噢啊呃额唔诶哎哈";
+    private const int MinFuzzyTokens = 3; // 容错重叠度至少这么多个词才有意义（太短容易被偶发尾字命中误判）
 
     private static readonly HashSet<string> FillerWords = new(StringComparer.Ordinal)
     {
@@ -95,6 +96,80 @@ public static class SpeechOverlap
         foreach (string token in a)
             if (b.Contains(token)) intersection++;
         return (double)intersection / Math.Min(a.Count, b.Count);
+    }
+
+    /// <summary>
+    /// 容错重叠度：ASR 把回声转写错一两个字时用。CJK 二字组允许错首字（末字对上即算命中），
+    /// 拉丁仍按词集合精确比对；分母同 <see cref="Overlap"/>。听方词数不足 <c>MinFuzzyTokens</c>
+    /// （归一化后太短）时返回 0，避免短句靠偶发尾字误判。
+    /// </summary>
+    /// <param name="left">第一段文本（heard）</param>
+    /// <param name="right">第二段文本（参考）</param>
+    /// <returns>容错重叠度 0..1；任一方为空返回 0</returns>
+    public static double FuzzyOverlap(string? left, string? right)
+    {
+        HashSet<string> heard = Tokens(left);
+        HashSet<string> reference = Tokens(right);
+        if (heard.Count == 0 || reference.Count == 0) return 0;
+        int referenceHasCjk = 0;
+        foreach (string token in reference)
+            if (ContainsCjk(token)) referenceHasCjk++;
+        if (referenceHasCjk == 0)
+        {
+            // 拉丁：不给“错一字”宽限，按词精确比对
+            int exact = 0;
+            foreach (string token in heard)
+                if (reference.Contains(token)) exact++;
+            return (double)Math.Min(exact, Math.Min(heard.Count, reference.Count)) /
+                   Math.Min(heard.Count, reference.Count);
+        }
+        if (heard.Count < MinFuzzyTokens) return 0;
+        HashSet<char> referenceTails = [];
+        foreach (string token in reference) referenceTails.Add(token[^1]);
+        int matched = 0;
+        foreach (string token in heard)
+            if (ContainsCjk(token) && referenceTails.Contains(token[^1])) matched++;
+        int denominator = Math.Min(heard.Count, reference.Count);
+        return (double)Math.Min(matched, denominator) / denominator;
+    }
+
+    /// <summary>
+    /// 跨语种幻觉：参考文本以 CJK 为主而 heard 完全不含 CJK（或参考以拉丁为主而 heard 全是 CJK）。
+    /// 低信噪比回声常被 ASR 吐成另一种语言的乱串，按回声处理。
+    /// </summary>
+    /// <param name="heard">识别文本</param>
+    /// <param name="reference">参考文本</param>
+    /// <returns>跨语种返回 true；任一方没有可比字符时返回 false</returns>
+    public static bool IsCrossLanguageHallucination(string? heard, string? reference)
+    {
+        if (string.IsNullOrWhiteSpace(heard) || string.IsNullOrWhiteSpace(reference)) return false;
+        (int referenceCjk, int referenceLatin) = CountScript(reference);
+        (int heardCjk, int heardLatin) = CountScript(heard);
+        int referenceTotal = referenceCjk + referenceLatin;
+        int heardTotal = heardCjk + heardLatin;
+        if (referenceTotal == 0 || heardTotal == 0) return false;
+        bool referenceIsCjk = referenceCjk * 2 >= referenceTotal; // CJK 占比 ≥ 0.5
+        if (referenceIsCjk) return heardCjk == 0 && heardLatin > 0;
+        return referenceLatin > 0 && heardLatin == 0 && heardCjk > 0;
+    }
+
+    private static bool ContainsCjk(string token)
+    {
+        foreach (char c in token)
+            if ((c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF)) return true;
+        return false;
+    }
+
+    private static (int Cjk, int Latin) CountScript(string text)
+    {
+        int cjk = 0;
+        int latin = 0;
+        foreach (char c in text)
+        {
+            if ((c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF)) cjk++;
+            else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) latin++;
+        }
+        return (cjk, latin);
     }
 
     /// <summary>

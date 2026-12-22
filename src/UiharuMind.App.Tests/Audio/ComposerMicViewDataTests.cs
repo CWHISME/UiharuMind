@@ -112,20 +112,31 @@ public class ComposerMicViewDataTests
     }
 
     [Fact]
-    public async Task Hold_ConfirmText_DependsOnBargeInMode()
+    public async Task Hold_ConfirmText_DependsOnBargeInModeAndAec()
     {
         Harness plain = new(new RealtimeVoiceSettingConfig());
         plain.Messages.ConfirmResult = false;
         await plain.Mic.HoldCommand.ExecuteAsync(null);
         string speakerText = plain.Messages.Confirms[^1];
 
-        Harness barge = new(new RealtimeVoiceSettingConfig
+        // AEC 默认开：带语音打断也用普通确认文案（不提耳机）
+        Harness aecBarge = new(new RealtimeVoiceSettingConfig
         {
             BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones
         });
-        barge.Messages.ConfirmResult = false;
-        await barge.Mic.HoldCommand.ExecuteAsync(null);
-        string bargeText = barge.Messages.Confirms[^1];
+        aecBarge.Messages.ConfirmResult = false;
+        await aecBarge.Mic.HoldCommand.ExecuteAsync(null);
+        Assert.Equal(speakerText, aecBarge.Messages.Confirms[^1]);
+
+        // 关掉 AEC 才沿用带耳机的那套文案
+        Harness headphonesBarge = new(new RealtimeVoiceSettingConfig
+        {
+            BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones,
+            AecEnabled = false
+        });
+        headphonesBarge.Messages.ConfirmResult = false;
+        await headphonesBarge.Mic.HoldCommand.ExecuteAsync(null);
+        string bargeText = headphonesBarge.Messages.Confirms[^1];
 
         Assert.NotEqual(speakerText, bargeText);
         Assert.Contains("打断", bargeText);

@@ -222,6 +222,8 @@ UiharuMind stands on these projects — each keeps its own license:
 - [PuppeteerSharp](https://github.com/hardkoded/puppeteer-sharp) — the browser extension drives your own Chrome
 - [SharpHook](https://github.com/TolikPylypchuk/SharpHook) — global hotkeys and input simulation
 - [SoundFlow](https://github.com/LSXPrime/SoundFlow) — audio playback and recording
+- [SoundFlow.Extensions.WebRtc.Apm](https://github.com/LSXPrime/SoundFlow/tree/master/Extensions/SoundFlow.Extensions.WebRtc.Apm)
+  — echo cancellation (WebRTC APM, BSD-3-Clause native library)
 - [AngleSharp](https://github.com/AngleSharp/AngleSharp) — HTML parsing for reading pages
 - [SkiaSharp](https://github.com/mono/SkiaSharp) — image decoding and drawing
 - [CommunityToolkit.Mvvm](https://github.com/CommunityToolkit/dotnet), [CliFx](https://github.com/Tyrrrz/CliFx) and

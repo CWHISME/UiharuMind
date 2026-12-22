@@ -89,8 +89,8 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     /// <summary>打断方式：仅按钮 / 戴耳机语音（M3；M1 恒为 ButtonOnly）</summary>
     public ERealtimeBargeInMode BargeInMode { get; set; } = ERealtimeBargeInMode.ButtonOnly;
 
-    /// <summary>M3 语音打断的候选确认窗（毫秒）</summary>
-    public int BargeInConfirmMs { get; set; } = 280;
+    /// <summary>M3 语音打断的候选确认窗（毫秒）：给复核多一点音频，ASR 才不至于靠 0.3 s 的片段瞎猜</summary>
+    public int BargeInConfirmMs { get; set; } = 500;
 
     /// <summary>M3 自声/回声的文本重叠阈值（0..1）</summary>
     public float BargeInOverlapThreshold { get; set; } = 0.6f;
@@ -112,6 +112,12 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
 
     /// <summary>M3 可选能量门限：候选段峰值块电平低于它就不送复核；0 表示关闭（默认）</summary>
     public float BargeInEnergyGateLevel { get; set; }
+
+    /// <summary>实时语音回声消除（全双工设备 + WebRTC APM）：关掉或不可用时回退到分离的采集/播放路径</summary>
+    public bool AecEnabled { get; set; } = true;
+
+    /// <summary>回声消除的估计处理延迟（毫秒），用于对齐近端与远端信号</summary>
+    public int AecLatencyMs { get; set; } = 40;
 
     /// <summary>当前档位对应的总提交静音（毫秒）</summary>
     [JsonIgnore]

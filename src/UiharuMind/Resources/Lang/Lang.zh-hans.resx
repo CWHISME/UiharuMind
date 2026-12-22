@@ -6864,6 +6864,9 @@
     <data name="RealtimeVoiceTtsFallback" xml:space="preserve">
         <value>流式合成不可用，已切回整句合成</value>
     </data>
+    <data name="RealtimeVoiceAecFallback" xml:space="preserve">
+        <value>回声消除不可用，已切回普通音频通道</value>
+    </data>
     <data name="RealtimeVoiceVadProcessLost" xml:space="preserve">
         <value>VAD 子进程异常，已重启或降级</value>
     </data>
@@ -6899,10 +6902,10 @@
     </data>
 
     <data name="RealtimeBargeIn" xml:space="preserve">
-        <value>语音打断（需戴耳机）</value>
+        <value>语音打断</value>
     </data>
     <data name="RealtimeBargeInDesc" xml:space="preserve">
-        <value>戴耳机时，思考或播报期间直接说话即可打断并开始下一句；外放时请勿开启（会把扬声器的声音当成抢话）。下次进入实时语音生效。</value>
+        <value>思考或播报期间直接说话即可打断并开始下一句。外放需要回声消除生效；回声消除回退时（开始会话时会提示）建议戴耳机。下次进入实时语音生效。</value>
     </data>
     <data name="RealtimeBargeInFast" xml:space="preserve">
         <value>极速打断</value>

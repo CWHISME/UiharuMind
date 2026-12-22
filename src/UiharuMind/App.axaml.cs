@@ -128,6 +128,7 @@ public partial class App : Application, ILogger, IDisposable
                 .AddSingleton<IAudioRecorder, SoundFlowAudioRecorder>()
                 .AddSingleton<IAudioCapture, SoundFlowAudioCapture>()
                 .AddSingleton<IStreamingAudioPlayer, SoundFlowStreamingAudioPlayer>()
+                .AddSingleton<IFullDuplexAudioFactory, SoundFlowFullDuplexAudioFactory>()
                 .AddSingleton<RealtimeVoiceGate>()
                 .AddSingleton(_ => AudioRouter.Shared)
                 .AddSingleton<IReadAloudService>(sp => new ReadAloudService(
@@ -135,7 +136,8 @@ public partial class App : Application, ILogger, IDisposable
                     sp.GetRequiredService<IAudioPlayer>(), messages,
                     (failed, language) => sp.GetRequiredService<AudioRouter>().Fallback(EAudioCapability.Tts, failed, language),
                     () => AudioSettingConfig.Current.ReadAloudSpeed,
-                    () => sp.GetRequiredService<RealtimeVoiceGate>().IsActive))
+                    () => sp.GetRequiredService<RealtimeVoiceGate>().IsActive,
+                    sp.GetRequiredService<IStreamingAudioPlayer>(), RealtimeVoiceSettingConfig.Current))
                 .AddSingleton(sp => new CharacterSpeechStyles(id => CharacterManager.Instance.GetCharacterData(id),
                     id => sp.GetRequiredService<AudioRouter>().Services(EAudioCapability.Tts).Any(x => x.Id == id && x.IsConfigured),
                     model => AudioCppEngine.Shared.Models.GetModels().Any(x => x.Id == model)))
@@ -150,6 +152,7 @@ public partial class App : Application, ILogger, IDisposable
                 .AddSingleton<IRealtimeVoiceService>(sp => new RealtimeVoiceService(
                     sp.GetRequiredService<IAudioCapture>(),
                     sp.GetRequiredService<IStreamingAudioPlayer>(),
+                    sp.GetRequiredService<IFullDuplexAudioFactory>(),
                     sp.GetRequiredService<AudioRouter>(),
                     sp.GetRequiredService<IDictationService>(),
                     sp.GetRequiredService<IReadAloudService>(),

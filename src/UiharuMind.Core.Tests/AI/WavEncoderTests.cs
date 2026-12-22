@@ -35,6 +35,29 @@ public class WavEncoderTests
     }
 
     [Theory]
+    [InlineData(16000, 1)]
+    [InlineData(48000, 1)]
+    [InlineData(48000, 2)]
+    public void ReadFormat_ReadsRateAndChannels_WithoutDecoding(int sampleRate, int channels)
+    {
+        // 流式 TTS 输出格式探测：voxcpm1 16k 单声道、voxcpm2 48k 单声道、moss_tts_nano 48k 双声道
+        byte[] wav = WavEncoder.Encode(new float[channels * 8], sampleRate, channels);
+
+        Assert.True(WavDecoder.TryReadFormat(wav, out int rate, out int ch));
+        Assert.Equal(sampleRate, rate);
+        Assert.Equal(channels, ch);
+    }
+
+    [Fact]
+    public void ReadFormat_RejectsNonWavAndNonPcm()
+    {
+        Assert.False(WavDecoder.TryReadFormat("not a wav"u8, out _, out _));
+        byte[] wav = WavEncoder.Encode(new float[8], 16000, 1);
+        wav[20] = 3; //格式标签不是 PCM(1)
+        Assert.False(WavDecoder.TryReadFormat(wav, out _, out _));
+    }
+
+    [Theory]
     [InlineData("""{"error":{"message":"cannot load","type":"insufficient_memory"}}""", "cannot load", "insufficient_memory")]
     [InlineData("""{"error":{"message":"bad voice"}}""", "bad voice", null)]
     [InlineData("oops", "Audio request failed: 503 oops", null)]

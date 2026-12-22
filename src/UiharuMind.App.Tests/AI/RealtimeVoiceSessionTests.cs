@@ -22,6 +22,7 @@ public class RealtimeVoiceSessionTests
         public FakeAudioCapture Capture { get; } = new();
         public FakeAudioOutput Output { get; } = new();
         public FakeStreamingAudioPlayer Player { get; }
+        public FakeFullDuplexAudioFactory FullDuplex { get; } = new(); // 默认失败：老用例继续走分离的回退路径
         public FakeVadDetector Vad { get; }
         public FakeStreamingTranscriber Transcriber { get; } = new();
         public FakeStreamingAudioSynthesizer Synth { get; } = new();
@@ -61,7 +62,7 @@ public class RealtimeVoiceSessionTests
                 _ => FallbackProvider, hasLocal: (_, _) => true);
             Settings.UtteranceJoinGapMs = 0; // 老用例保持「静音到点即提交」；组装用例自己设窗口
             Session = new RealtimeVoiceSession(
-                Capture, Player, Router, () => Vad, () => Transcriber, provider => provider.IsLocal ? Synth : null,
+                Capture, Player, FullDuplex, Router, () => Vad, () => Transcriber, provider => provider.IsLocal ? Synth : null,
                 Settings, Binding, action => action(),
                 OnState, _ => Interlocked.Increment(ref _levelCount), OnTranscript);
         }
@@ -88,12 +89,17 @@ public class RealtimeVoiceSessionTests
             return StateChanged.Task;
         }
 
+        /// <summary>实际在用的采集：全双工打开成功时走全双工那一侧，否则走分离的回退路径</summary>
+        public FakeAudioCapture ActiveCapture => Settings.AecEnabled && !FullDuplex.Fail
+            ? FullDuplex.Duplex.Capture
+            : Capture;
+
         public async Task PushSilenceFramesAsync(int count)
         {
             float[] frame = new float[320]; // 20 ms
             for (int i = 0; i < count; i++)
             {
-                Capture.Push(frame);
+                ActiveCapture.Push(frame);
                 // 让 VAD 事件消费任务有机会处理这一帧推入的事件（模拟 20 ms 音频节奏）
                 await Task.Delay(1);
             }
@@ -366,6 +372,24 @@ public class RealtimeVoiceSessionTests
         return h;
     }
 
+    // AEC 生效（全双工假实现跑成功）+ ButtonOnly（外放）进入 Speaking 的入口
+    private static async Task<Harness> EnterSpeakingWithAecAsync(string replyText, Action<Harness>? configure = null)
+    {
+        Harness h = new(true, false);
+        h.FullDuplex.Fail = false;
+        h.FallbackProvider.TranscribedText = "测试识别";
+        h.Binding.ReplyChunks = [replyText];
+        h.Binding.HoldChunksAfterFirst = true;
+        configure?.Invoke(h);
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        await PushUntilSubmittedAsync(h, 1);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Speaking).WaitAsync(Timeout);
+        await h.PushSilenceFramesAsync(10);
+        return h;
+    }
+
     private static async Task PushUntilAsync(Harness h, Func<bool> condition, string message)
     {
         using CancellationTokenSource cts = new(Timeout);
@@ -393,7 +417,7 @@ public class RealtimeVoiceSessionTests
 
         h.Vad.LastSession!.EmitSpeech(true);
         await Task.Delay(20); // 让 VAD 事件转到泵的队列
-        await h.PushSilenceFramesAsync(14); // 确认窗 280 ms
+        await h.PushSilenceFramesAsync(26); // 确认窗 500 ms
 
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
             $"真抢话未打断或未回 Listening，状态序列 [{string.Join(",", h.States)}]");
@@ -418,7 +442,7 @@ public class RealtimeVoiceSessionTests
 
         h.Vad.LastSession!.EmitSpeech(true);
         await Task.Delay(20);
-        await h.PushSilenceFramesAsync(14);
+        await h.PushSilenceFramesAsync(26);
 
         await WaitUntilAsync(() => TranscribeCount(h) > before, "复核 ASR 未被触发");
         await Task.Delay(60); // 等复核回写判定
@@ -441,7 +465,7 @@ public class RealtimeVoiceSessionTests
 
         h.Vad.LastSession!.EmitSpeech(true);
         await Task.Delay(20);
-        await h.PushSilenceFramesAsync(14);
+        await h.PushSilenceFramesAsync(26);
 
         await WaitUntilAsync(() => TranscribeCount(h) > before, "复核 ASR 未被触发");
         await Task.Delay(60);
@@ -488,7 +512,7 @@ public class RealtimeVoiceSessionTests
 
         h.Vad.LastSession!.EmitSpeech(true);
         await Task.Delay(20);
-        await h.PushSilenceFramesAsync(10); // 200 ms < 280 ms
+        await h.PushSilenceFramesAsync(10); // 200 ms < 500 ms
         h.Vad.LastSession.EmitSpeech(false);
         await Task.Delay(20);
         await h.PushSilenceFramesAsync(2); // 让 SpeechEnded 被泵消费并丢弃候选
@@ -517,7 +541,7 @@ public class RealtimeVoiceSessionTests
         h.FallbackProvider.TranscribedText = "先别说了";
         h.Vad.LastSession!.EmitSpeech(true);
         await Task.Delay(20);
-        await h.PushSilenceFramesAsync(14);
+        await h.PushSilenceFramesAsync(26);
 
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
             $"Thinking 期抢话未打断，状态序列 [{string.Join(",", h.States)}]");
@@ -537,7 +561,7 @@ public class RealtimeVoiceSessionTests
 
         h.Vad.LastSession!.EmitSpeech(true);
         await Task.Delay(20);
-        await h.PushSilenceFramesAsync(14);
+        await h.PushSilenceFramesAsync(26);
 
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1, "极速打断未生效");
         Assert.Equal(before, TranscribeCount(h)); // 没送复核
@@ -651,7 +675,7 @@ public class RealtimeVoiceSessionTests
 
         h.Vad.LastSession!.EmitSpeech(true);
         await Task.Delay(20);
-        await h.PushSilenceFramesAsync(14);
+        await h.PushSilenceFramesAsync(26);
         await WaitUntilAsync(() => TranscribeCount(h) > before, "复核 ASR 未被触发");
 
         h.Binding.ReleaseChunks(); // 句段读完 → drain 保护窗 → 候选被作废
@@ -693,7 +717,7 @@ public class RealtimeVoiceSessionTests
 
         h.Vad.LastSession!.EmitSpeech(true);
         await Task.Delay(20);
-        await h.PushSilenceFramesAsync(14);
+        await h.PushSilenceFramesAsync(26);
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1, "抢话确认未进入清理");
 
         // 清理卡在 InterruptTurnAsync 时 VAD 才报 SpeechEnded
@@ -885,7 +909,7 @@ public class RealtimeVoiceSessionTests
         await h.Session.StopAsync();
     }
 
-    /// <summary>ButtonOnly 忙态强发：只纯打断、不收集候选不提交（半双工）</summary>
+    /// <summary>ButtonOnly 且 AEC 未生效：忙态强发只纯打断、不收集候选不提交（半双工）</summary>
     [Fact]
     public async Task ForceSend_Speaking_ButtonOnly_OnlyInterruptsWithoutCandidate()
     {
@@ -940,7 +964,7 @@ public class RealtimeVoiceSessionTests
         await h.Session.StopAsync();
     }
 
-    /// <summary>ButtonOnly 忙态不收集候选：VAD 再起音也不累积，强发只打断不提交</summary>
+    /// <summary>ButtonOnly 且 AEC 未生效：忙态不收集候选：VAD 再起音也不累积，强发只打断不提交</summary>
     [Fact]
     public async Task ButtonOnly_BusySpeechNotCollected_ForceSendOnlyInterrupts()
     {
@@ -990,7 +1014,7 @@ public class RealtimeVoiceSessionTests
         await h.Session.StopAsync();
     }
 
-    /// <summary>播报结束回 Idle 时 VAD 还在说话：ButtonOnly 不再从候选接续，直接回 Idle 等下一次起音</summary>
+    /// <summary>播报结束回 Idle 时 VAD 还在说话：ButtonOnly 且 AEC 未生效时不再从候选接续，直接回 Idle 等下一次起音</summary>
     [Fact]
     public async Task ReplyEnds_WhileVadSpeaking_ButtonOnly_ReturnsIdle()
     {
@@ -1009,6 +1033,241 @@ public class RealtimeVoiceSessionTests
         Assert.Equal(1, h.States.Count(s => s == ERealtimeVoiceState.Listening)); // 不从候选起新话轮
         Assert.Single(h.Binding.SubmittedTexts);
         Assert.Equal(ERealtimeVoiceState.Idle, h.SessionState());
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    // ---- AEC 生效：候选可用（强发/收尾接续），自动打断仍只认耳机档 ----
+
+    /// <summary>AEC 生效 + ButtonOnly（外放）：忙态照常收候选，但不自动打断/复核；强发时用上候选</summary>
+    [Fact]
+    public async Task Aec_ButtonOnly_BusySpeech_CollectsCandidate_ButDoesNotAutoInterrupt()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.ButtonOnly);
+        int before = TranscribeCount(h);
+        h.FallbackProvider.TranscribedText = "等一下停下";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(30); // 600 ms > 确认窗 500 ms：若会自动打断早已触发
+        await Task.Delay(60);
+
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(before, TranscribeCount(h)); // 没送复核
+        Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
+
+        // 候选确实收集到了：强行发送能带上它复核并提交
+        await h.Session.RequestForceSendAsync();
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.Binding.SubmittedTexts.Count == 2,
+            $"AEC 下忙态强发未带上候选提交，状态序列 [{string.Join(",", h.States)}]");
+        Assert.Equal("等一下停下", h.Binding.SubmittedTexts[1]);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>AEC 生效 + 耳机档：用户显式开了语音打断，忙态仍自动确认/复核打断并 seed 新话轮</summary>
+    [Fact]
+    public async Task Aec_VoiceWithHeadphones_BusySpeech_InterruptsAndStartsNewListeningTurn()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones);
+        h.FallbackProvider.TranscribedText = "等一下停下";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(26); // 确认窗 500 ms
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"AEC + 耳机档真抢话未打断或未回 Listening，状态序列 [{string.Join(",", h.States)}]");
+        Assert.True(h.FullDuplex.Duplex.Output.ClearCount >= 1);
+        Assert.Contains("等一下停下", h.Transcripts);
+
+        // 新话轮带着候选 PCM 继续跑
+        h.FallbackProvider.TranscribedText = "新话轮识别";
+        h.Vad.LastSession.EmitSpeech(false);
+        await PushUntilSubmittedAsync(h, 2);
+        Assert.Equal("新话轮识别", h.Binding.SubmittedTexts[1]);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>AEC 生效 + 耳机档：候选是回声（与在播文本重叠）→ 复核拒绝，不打断</summary>
+    [Fact]
+    public async Task Aec_VoiceWithHeadphones_BusySpeech_EchoOverlap_DoesNotInterrupt()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones);
+        int before = TranscribeCount(h);
+        h.FallbackProvider.TranscribedText = "今天天气真不错";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(26);
+
+        await WaitUntilAsync(() => TranscribeCount(h) > before, "复核 ASR 未被触发");
+        await Task.Delay(60);
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
+        Assert.Single(h.Binding.SubmittedTexts);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>复核：ASR 把回声吐成纯拉丁乱串（跨语种幻觉）→ 判回声，不打断</summary>
+    [Fact]
+    public async Task Aec_VoiceWithHeadphones_CrossLanguageHallucination_DoesNotInterrupt()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones);
+        int before = TranscribeCount(h);
+        h.FallbackProvider.TranscribedText = "When the last one day out.";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(26);
+
+        await WaitUntilAsync(() => TranscribeCount(h) > before, "复核 ASR 未被触发");
+        await Task.Delay(60);
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>复核：带错字的回声（逐字不同但容错相似度高）→ 判回声，不打断</summary>
+    [Fact]
+    public async Task Aec_VoiceWithHeadphones_FuzzyEcho_DoesNotInterrupt()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("你说得对，我确实有工具，不过查天气得先知道你在哪儿呀",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones);
+        int before = TranscribeCount(h);
+        h.FallbackProvider.TranscribedText = "嗯，你说的对。嗯。";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(26);
+
+        await WaitUntilAsync(() => TranscribeCount(h) > before, "复核 ASR 未被触发");
+        await Task.Delay(60);
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>AEC 生效 + ButtonOnly：忙态强发带候选 → 复核通过 → 打断并提交新话轮</summary>
+    [Fact]
+    public async Task Aec_ButtonOnly_ForceSendWithCandidate_ReviewsAndSubmits()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.ButtonOnly);
+        h.FallbackProvider.TranscribedText = "新话轮识别。";
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(6); // 确认窗未到但已有候选音频
+
+        await h.Session.RequestForceSendAsync();
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.Binding.SubmittedTexts.Count == 2,
+            $"AEC 下忙态强发未完成，状态序列 [{string.Join(",", h.States)}]");
+        Assert.Equal("新话轮识别。", h.Binding.SubmittedTexts[1]);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>AEC 生效 + ButtonOnly：忙态强发候选是回声 → 退化为纯打断，不提交</summary>
+    [Fact]
+    public async Task Aec_ButtonOnly_ForceSendEchoCandidate_FallsBackToInterruptOnly()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.ButtonOnly);
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(6);
+        h.FallbackProvider.TranscribedText = "今天天气真不错"; // 回声
+
+        await h.Session.RequestForceSendAsync();
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Idle,
+            $"回声候选强发未退化为纯打断，状态序列 [{string.Join(",", h.States)}]");
+        Assert.Single(h.Binding.SubmittedTexts);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>AEC 生效 + ButtonOnly：播报结束 VAD 还在说话 → 复核通过后从候选接续回 Listening</summary>
+    [Fact]
+    public async Task Aec_ButtonOnly_ReplyEnds_WhileVadSpeaking_ResumesFromCandidate()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.ButtonOnly);
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(8); // 确认窗未到（160 ms < 500 ms），候选留在缓冲里
+        h.FallbackProvider.TranscribedText = "播报中说的话。";
+
+        h.Binding.ReleaseChunks();
+        await WaitUntilAsync(() => h.States.Count(s => s == ERealtimeVoiceState.Listening) >= 2,
+            $"播报结束未从候选接续回 Listening，状态序列 [{string.Join(",", h.States)}]");
+        Assert.Equal(ERealtimeVoiceState.Listening, h.SessionState());
+        Assert.Equal(0, h.Binding.InterruptCount); // 播报已自然结束，接续不需要再打断一轮
+
+        // 接续的新话轮能正常判停提交
+        h.Vad.LastSession.EmitSpeech(false);
+        await PushUntilSubmittedAsync(h, 2);
+        Assert.Equal("播报中说的话。", h.Binding.SubmittedTexts[1]);
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>AEC 生效 + ButtonOnly：播报收尾候选是回声 → 复核拒绝，留在 Idle</summary>
+    [Fact]
+    public async Task Aec_ButtonOnly_ReplyEnds_WhileVadSpeaking_EchoCandidateStaysIdle()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.ButtonOnly);
+        int before = TranscribeCount(h);
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(8);
+        h.FallbackProvider.TranscribedText = "今天天气真不错"; // 回声
+
+        h.Binding.ReleaseChunks();
+        await WaitUntilAsync(() => TranscribeCount(h) > before, "播报收尾的候选复核未被触发");
+        await Task.Delay(80);
+        Assert.Equal(1, h.States.Count(s => s == ERealtimeVoiceState.Listening)); // 不接续
+        Assert.Single(h.Binding.SubmittedTexts);
+        Assert.Equal(ERealtimeVoiceState.Idle, h.SessionState());
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>
+    /// 队尾保护按播放排空判断：句段已读完（_replyChunksDone=true）但待播还长时，仍要正常收集候选并可抢话
+    /// （流式合成比播放快，长回复后半程不能因「句段读完」就不判）
+    /// </summary>
+    [Fact]
+    public async Task BargeIn_ReplyChunksDone_ButLongBacklog_StillJudges()
+    {
+        Harness h = new(true, false);
+        h.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+        h.Binding.ReplyChunks = ["今天天气真不错"];
+        h.Output.Backlog = TimeSpan.FromSeconds(10); // 队列里还有很久要播
+        h.Output.DrainGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        await PushUntilSubmittedAsync(h, 1);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Speaking).WaitAsync(Timeout);
+        await h.PushSilenceFramesAsync(6); // 越过保护窗；句段已读完，进入等排空
+        await WaitUntilAsync(() => h.Output.WaitDrainedCalled, "句段读完未进入等排空");
+        await h.PushSilenceFramesAsync(2);
+
+        h.FallbackProvider.TranscribedText = "等一下停下";
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(26);
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"句段读完但待播还长时未继续判抢话，状态序列 [{string.Join(",", h.States)}]");
+        h.Output.DrainGate.TrySetResult();
         h.Binding.ReleaseChunks();
         await h.Session.StopAsync();
     }
@@ -1090,4 +1349,93 @@ public class RealtimeVoiceSessionTests
         await h.Session.StopAsync();
     }
 
+    // ---- 全双工 + AEC ----
+
+    /// <summary>AecEnabled 关掉时直接走分离路径（不开全双工），并轻提示一次</summary>
+    [Fact]
+    public async Task AecDisabled_UsesSplitPath_AndNotifiesOnce()
+    {
+        Harness h = new(true, false);
+        h.Settings.AecEnabled = false;
+        List<string> notices = [];
+        h.Session.Notice += notices.Add;
+        await h.Session.StartAsync(CancellationToken.None);
+
+        Assert.Equal(0, h.FullDuplex.OpenCount);
+        Assert.Equal(1, h.Player.OpenCount);
+        Assert.Equal(1, h.Capture.StartCount);
+        Assert.Single(notices);
+
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        await PushUntilSubmittedAsync(h, 1);
+        Assert.Single(h.Binding.SubmittedTexts);
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>全双工开不起来（设备不可用 / APM 不可用）时回退到旧路径，行为不变</summary>
+    [Fact]
+    public async Task FullDuplexOpenFailure_FallsBackToSplitPath()
+    {
+        Harness h = new(true, false);
+        h.FullDuplex.Fail = true;
+        h.FullDuplex.FailReason = "apm_unavailable";
+        List<string> notices = [];
+        h.Session.Notice += notices.Add;
+        await h.Session.StartAsync(CancellationToken.None);
+
+        Assert.Equal(1, h.FullDuplex.OpenCount);
+        Assert.Equal(1, h.Player.OpenCount);
+        Assert.Equal(1, h.Capture.StartCount);
+        Assert.Single(notices);
+
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        await PushUntilSubmittedAsync(h, 1);
+        Assert.Single(h.Binding.SubmittedTexts);
+        await h.Session.StopAsync();
+        Assert.Equal(1, h.Capture.StopCount);
+        Assert.False(h.Output.IsOpen);
+    }
+
+    /// <summary>全双工打开成功时：采集与播报都走全双工设备，不再开分离的采集/播放；停会话一并释放</summary>
+    [Fact]
+    public async Task FullDuplex_AecPath_StreamsCaptureAndPlaysThroughDuplex()
+    {
+        Harness h = new(true, false);
+        h.FullDuplex.Fail = false;
+        h.Settings.AecLatencyMs = 55;
+        h.Binding.ReplyChunks = ["一句回复"];
+        await h.Session.StartAsync(CancellationToken.None);
+
+        FakeAudioCapture capture = h.FullDuplex.Duplex.Capture;
+        FakeAudioOutput output = h.FullDuplex.Duplex.Output;
+        Assert.Equal(1, h.FullDuplex.OpenCount);
+        Assert.Equal(55, h.FullDuplex.LastOptions!.Value.AecLatencyMs);
+        Assert.Equal(0, h.Player.OpenCount);
+        Assert.Equal(0, h.Capture.StartCount);
+        Assert.True(capture.IsCapturing);
+
+        for (int i = 0; i < 6; i++)
+        {
+            capture.Push(new float[320]);
+            await Task.Delay(1);
+        }
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        using CancellationTokenSource cts = new(Timeout);
+        while (h.Binding.SubmittedTexts.Count < 1 && !cts.IsCancellationRequested)
+        {
+            capture.Push(new float[320]);
+            await Task.Delay(1);
+        }
+        Assert.Single(h.Binding.SubmittedTexts);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Speaking).WaitAsync(Timeout);
+        Assert.True(output.EnqueueCount >= 1, "播报音频没有进全双工设备的输出");
+        Assert.Equal(0, h.Output.EnqueueCount);
+
+        await h.Session.StopAsync();
+        Assert.Equal(1, capture.StopCount);
+        Assert.Equal(1, h.FullDuplex.Duplex.DisposeCount);
+        Assert.False(output.IsOpen);
+    }
 }

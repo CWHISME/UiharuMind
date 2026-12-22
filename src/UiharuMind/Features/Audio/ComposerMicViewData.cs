@@ -119,7 +119,8 @@ public partial class ComposerMicViewData : ObservableObject, IDisposable
         }
         if (_settings.ConfirmOnStart)
         {
-            string confirmText = _settings.BargeInMode == ERealtimeBargeInMode.VoiceWithHeadphones
+            // 回声消除默认开：AEC 生效时外放也能语音打断，确认文案不再提耳机；只有关掉 AEC 才沿用带耳机的那套
+            string confirmText = _settings.BargeInMode == ERealtimeBargeInMode.VoiceWithHeadphones && !_settings.AecEnabled
                 ? Loc.Text(LangKey.RealtimeConfirmTextBargeIn)
                 : Loc.Text(LangKey.RealtimeConfirmText);
             bool ok = await _messages.ConfirmAsync(confirmText, Loc.Text(LangKey.RealtimeConfirmTitle));

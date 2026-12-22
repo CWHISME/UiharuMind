@@ -62,6 +62,8 @@
       <PackageReference Include="SharpHook" Version="8.0.3" />
       <!-- 播放与录音（ADR 0071）：MIT，miniaudio 原生库三端都随包带 -->
       <PackageReference Include="SoundFlow" Version="1.4.2" />
+      <!-- 实时语音的回声消除（WebRTC APM）：C# 包装 MIT、原生库 BSD-3，原生库随包带 -->
+      <PackageReference Include="SoundFlow.Extensions.WebRtc.Apm" Version="1.4.2" />
       <!-- Avalonia.FreeDesktop 已传递引入同一版本，这里显式声明是因为 Core 不引用 Avalonia，
            而 Wayland 下的截图必须经 xdg-desktop-portal 的 D-Bus 接口 -->
       <PackageReference Include="Tmds.DBus.Protocol" Version="0.95.2" />

@@ -22,10 +22,11 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
 
     private readonly IAudioCapture _capture;
     private readonly IStreamingAudioPlayer _player;
+    private readonly IFullDuplexAudioFactory _fullDuplex;
     private readonly AudioRouter _router;
     private readonly Func<IVadDetector> _vadFactory;
     private readonly Func<IStreamingTranscriber?> _transcriberFactory;
-    private readonly Func<IAudioProvider, IStreamingAudioSynthesizer?> _synthesizerFactory;
+    private readonly SpeechChunkStreamer _speechChunks; //句子 → 音频块的合成出口（流式优先、整段回退）
     private readonly RealtimeVoiceSettingConfig _settings;
     private readonly RealtimeVoiceMetrics _metrics;
     private readonly IRealtimeVoiceBinding _binding;
@@ -49,6 +50,8 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
     private CancellationTokenSource? _turnCts; // 持 _turnGate 访问
     private volatile ERealtimeVoiceState _state = ERealtimeVoiceState.Idle;
     private IAudioOutput? _output;
+    private IFullDuplexAudio? _duplex; // 全双工 + AEC 路径；null 表示走分离的采集/播放（含回退）
+    private bool _aecActive; // 全双工 + APM 是否真的起来了（打开成功）；回退时为 false
     private IVadSession? _vad;
     private Task? _pumpTask; // 后台消费任务（PCM + VAD），Stop/Dispose 时收齐
     private bool _disposed;
@@ -58,6 +61,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
     private int _ttsFallbackNoted;
     private int _vadLostNoted;
     private int _captureOverflowNoted;
+    private int _aecFallbackNoted;
 
     /// <summary>首次降级时的轻提示（VAD/ASR/TTS 回退、VAD 丢失、管道中断），只告知不改变状态</summary>
     public event Action<string>? Notice;
@@ -73,7 +77,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
 
     /// <summary></summary>
     public RealtimeVoiceSession(
-        IAudioCapture capture, IStreamingAudioPlayer player, AudioRouter router,
+        IAudioCapture capture, IStreamingAudioPlayer player, IFullDuplexAudioFactory fullDuplex, AudioRouter router,
         Func<IVadDetector> vadFactory, Func<IStreamingTranscriber?> transcriberFactory,
         Func<IAudioProvider, IStreamingAudioSynthesizer?> synthesizerFactory, RealtimeVoiceSettingConfig settings,
         IRealtimeVoiceBinding binding, Action<Action> post,
@@ -81,11 +85,19 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
     {
         _capture = capture;
         _player = player;
+        _fullDuplex = fullDuplex;
         _router = router;
         _vadFactory = vadFactory;
         _transcriberFactory = transcriberFactory;
-        _synthesizerFactory = synthesizerFactory;
         _settings = settings;
+        _speechChunks = new SpeechChunkStreamer(new SpeechChunkOptions
+        {
+            StreamingEnabled = () => _settings.TtsStreamingEnabled,
+            StreamingOf = synthesizerFactory,
+            FirstPacketTimeoutMs = () => _settings.TtsFirstPacketTimeoutMs,
+            IdleTimeoutMs = () => _settings.TtsIdleTimeoutMs,
+            OnStreamFallback = () => NotifyOnce(ref _ttsFallbackNoted, Loc.Text(LangKey.RealtimeVoiceTtsFallback))
+        });
         _metrics = new RealtimeVoiceMetrics();
         _binding = binding;
         _post = post;
@@ -111,7 +123,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
         _sessionStartTick = Environment.TickCount64;
         _lastVadEventTick = _sessionStartTick;
         _lastVadDiagTick = _sessionStartTick;
-        _output = await _player.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await OpenAudioAsync(cancellationToken).ConfigureAwait(false);
         IVadDetector detector = _vadFactory();
         if (detector is EnergyVadDetector)
             NotifyOnce(ref _vadFallbackNoted, Loc.Text(LangKey.RealtimeVoiceVadFallback));
@@ -120,12 +132,46 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
             MinSpeechMs: _settings.VadMinSpeechMs, MinSilenceMs: _settings.VadMinSilenceMs,
             MaxSpeechMs: _settings.VadMaxSpeechMs, PreRollMs: _settings.PreRollMs), cancellationToken).ConfigureAwait(false);
         _binding.FirstTokenArrived += OnFirstTokenArrived;
-        _capture.SamplesAvailable += OnSamples;
-        _capture.Start();
+        if (_duplex != null) _duplex.Start();
+        else _capture.Start();
         Task pcm = Task.Run(() => ConsumePcmAsync(_sessionCts.Token));
         Task vad = Task.Run(() => ConsumeVadAsync(_sessionCts.Token));
         _pumpTask = Task.WhenAll(pcm, vad);
         SetState(ERealtimeVoiceState.Idle);
+    }
+
+    // 音频底层：优先全双工 + AEC；配置关掉、设备开不起来或 APM 不可用时回退到分离的采集/播放路径
+    private async Task OpenAudioAsync(CancellationToken cancellationToken)
+    {
+        if (!_settings.AecEnabled)
+        {
+            Log.Warning("realtime aec_fallback reason=disabled");
+            NotifyOnce(ref _aecFallbackNoted, Loc.Text(LangKey.RealtimeVoiceAecFallback));
+        }
+        else
+        {
+            try
+            {
+                IFullDuplexAudio duplex = await _fullDuplex
+                    .OpenAsync(new FullDuplexAudioOptions(_settings.AecLatencyMs), cancellationToken)
+                    .ConfigureAwait(false);
+                _duplex = duplex;
+                _aecActive = true;
+                _output = duplex.Output;
+                duplex.SamplesAvailable += OnSamples;
+                Log.Debug($"realtime aec_ready latency_ms={_settings.AecLatencyMs}");
+                return;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                string reason = (e as FullDuplexAudioException)?.Reason ?? "open_failed";
+                Log.Warning($"realtime aec_fallback reason={reason} error={e.Message}");
+                NotifyOnce(ref _aecFallbackNoted, Loc.Text(LangKey.RealtimeVoiceAecFallback));
+            }
+        }
+
+        _output = await _player.OpenAsync(cancellationToken).ConfigureAwait(false);
+        _capture.SamplesAvailable += OnSamples;
     }
 
     /// <summary>停止会话：generation++、取消会话、释放设备与 VAD；不取消 Agent 轮</summary>
@@ -138,9 +184,17 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
             Interlocked.Increment(ref _generation);
             _sessionCts.Cancel();
             CancelTurn();
-            _capture.SamplesAvailable -= OnSamples;
             _binding.FirstTokenArrived -= OnFirstTokenArrived;
-            _capture.Stop();
+            if (_duplex != null)
+            {
+                _duplex.SamplesAvailable -= OnSamples;
+                _duplex.Stop();
+            }
+            else
+            {
+                _capture.SamplesAvailable -= OnSamples;
+                _capture.Stop();
+            }
             // 先收齐后台消费任务，再释放 CTS/设备，避免它们访问已释放的资源
             if (_pumpTask != null)
             {
@@ -149,7 +203,8 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
                 catch (OperationCanceledException) { }
             }
             lock (_turnGate) ResetTurnState(); // 收尾时撤掉未结束的 live 识别
-            if (_output != null) await _output.DisposeAsync().ConfigureAwait(false);
+            if (_duplex != null) await _duplex.DisposeAsync().ConfigureAwait(false); // 一并释放其播放输出
+            else if (_output != null) await _output.DisposeAsync().ConfigureAwait(false);
             if (_vad != null)
             {
                 long overflow = _vad.OverflowFrames;

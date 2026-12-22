@@ -6869,6 +6869,9 @@ Enable it?</value>
     <data name="RealtimeVoiceTtsFallback" xml:space="preserve">
         <value>Streaming synthesis unavailable; switched to sentence-by-sentence synthesis</value>
     </data>
+    <data name="RealtimeVoiceAecFallback" xml:space="preserve">
+        <value>Echo cancellation unavailable; switched to the standard audio path</value>
+    </data>
     <data name="RealtimeVoiceVadProcessLost" xml:space="preserve">
         <value>VAD process lost; restarted or degraded</value>
     </data>
@@ -6904,10 +6907,10 @@ Enable it?</value>
     </data>
 
     <data name="RealtimeBargeIn" xml:space="preserve">
-        <value>Voice interruption (headphones required)</value>
+        <value>Voice interruption</value>
     </data>
     <data name="RealtimeBargeInDesc" xml:space="preserve">
-        <value>With headphones on, speaking during thinking or playback interrupts it and starts the next turn. Do not enable on speakers (they will be mistaken for your barge-in). Takes effect on next real-time session.</value>
+        <value>While thinking or playing, speaking interrupts it and starts the next turn. On speakers this needs echo cancellation to be active; if echo cancellation falls back (you will see a notice when a session starts), use headphones instead. Takes effect on next real-time session.</value>
     </data>
     <data name="RealtimeBargeInFast" xml:space="preserve">
         <value>Instant interruption</value>

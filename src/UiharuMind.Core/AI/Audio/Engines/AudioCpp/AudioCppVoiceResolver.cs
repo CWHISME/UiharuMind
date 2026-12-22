@@ -1,3 +1,5 @@
+using UiharuMind.Core.Core.SimpleLog;
+
 namespace UiharuMind.Core.AI.Audio;
 
 /// <summary>
@@ -40,17 +42,30 @@ internal sealed class AudioCppVoiceResolver
     public async Task<string?> ResolveAsync(AudioCppModelEntry model, string? requested,
         OpenAiCompatibleAudioClient client, CancellationToken cancellationToken)
     {
-        if (!string.IsNullOrWhiteSpace(requested)) return requested;
-        if (_engine.Settings.TtsVoices.TryGetValue(model.Id, out string? saved)) return saved;
+        if (!string.IsNullOrWhiteSpace(requested)) return Resolved(model, requested, "requested");
+        // 设置里存了空串（界面上清空过）当作没选，继续往下解析
+        if (_engine.Settings.TtsVoices.TryGetValue(model.Id, out string? saved) && !string.IsNullOrWhiteSpace(saved))
+            return Resolved(model, saved, "settings");
         IReadOnlyList<string> native = await ListNativeAsync(model, client, cancellationToken).ConfigureAwait(false);
-        if (native.Count > 0) return native[0];
+        if (native.Count > 0) return Resolved(model, native[0], "native");
 
         AudioCppFamily? family = _engine.Models.GetFamily(model);
         VoiceLibrary? library = _engine.Voices;
-        if (family is not { CanClone: true } || library == null) return null;
+        if (family is not { CanClone: true } || library == null) return Resolved(model, null, "none");
         if (family.NeedsReference)
-            return library.List().FirstOrDefault()?.Name ?? throw new AudioVoiceRequiredException(model.Id);
-        return await SeedAsync(model, family, library, client, cancellationToken).ConfigureAwait(false);
+        {
+            string? first = library.List().FirstOrDefault()?.Name ?? throw new AudioVoiceRequiredException(model.Id);
+            return Resolved(model, first, "library_first");
+        }
+        return Resolved(model, await SeedAsync(model, family, library, client, cancellationToken).ConfigureAwait(false),
+            "seed");
+    }
+
+    // 音色选择的诊断日志："第一句男声变回设定音色" 这类问题靠它看请求实际带了什么
+    private static string? Resolved(AudioCppModelEntry model, string? voice, string source)
+    {
+        Log.Debug($"audio.cpp voice resolve model={model.Id} voice={voice ?? "-"} src={source}");
+        return voice;
     }
 
     /// <summary>

@@ -168,6 +168,49 @@ public class RealtimeVoiceCoreTests
         Assert.Empty(PcmFormatConverter.ToDevice([], 16000));
     }
 
+    // 全双工播放设备是 48 kHz 单声道：单声道版本按源采样率插值到目标采样率
+    [Fact]
+    public void PcmFormatConverter_ToMono_Upsamples16kTo48k()
+    {
+        float[] mono = new float[16000]; // 1 s
+        Array.Fill(mono, 0.5f);
+        float[] device = PcmFormatConverter.ToMono(mono, 16000, 48000);
+        Assert.Equal(48000, device.Length);
+        Assert.All(device, x => Assert.Equal(0.5f, x, 3));
+    }
+
+    [Fact]
+    public void PcmFormatConverter_ToMono_SameRate_IsCopy_AndEmptyIsEmpty()
+    {
+        float[] mono = [0.1f, -0.2f, 0.3f];
+        float[] same = PcmFormatConverter.ToMono(mono, 48000, 48000);
+        Assert.Equal(mono, same);
+        Assert.Empty(PcmFormatConverter.ToMono([], 16000, 48000));
+    }
+
+    // 全双工采集侧 48 kHz → 16 kHz：每 3 个源采样取均值，末尾不足一组丢弃
+    [Fact]
+    public void PcmFormatConverter_DownsampleMono_48kTo16k_AveragesGroups()
+    {
+        float[] source = [0f, 0.3f, 0.6f, 0.9f, 0.6f, 0.3f]; // 两组
+        float[] destination = new float[2];
+        int written = PcmFormatConverter.DownsampleMono(source, 3, destination);
+        Assert.Equal(2, written);
+        Assert.Equal(0.3f, destination[0], 4);
+        Assert.Equal(0.6f, destination[1], 4);
+    }
+
+    [Fact]
+    public void PcmFormatConverter_DownsampleMono_IgnoresIncompleteTail()
+    {
+        float[] source = [1f, 1f, 1f, 0.5f, 0.5f]; // 一组 + 2 个残留
+        float[] destination = new float[2];
+        int written = PcmFormatConverter.DownsampleMono(source, 3, destination);
+        Assert.Equal(1, written);
+        Assert.Equal(1f, destination[0], 4);
+        Assert.Throws<ArgumentOutOfRangeException>(() => PcmFormatConverter.DownsampleMono(source, 0, destination));
+    }
+
     // P2#13：WavDecoder 与 WavEncoder 对称，单声道/多声道往返
     [Fact]
     public void WavDecoder_RoundTrips_MonoAndStereo()

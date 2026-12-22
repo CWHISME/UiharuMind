@@ -28,18 +28,21 @@ public sealed class SoundFlowStreamingAudioPlayer : IStreamingAudioPlayer
         {
             throw new AudioDeviceException($"No playback device: {e.Message}", e);
         }
-        return Task.FromResult<IAudioOutput>(new SoundFlowAudioOutput(device, DeviceFormat));
+        return Task.FromResult<IAudioOutput>(new SoundFlowAudioOutput(device, device.MasterMixer, DeviceFormat));
     }
 }
 
 /// <summary>
 /// 常驻输出会话：<see cref="QueueDataProvider"/> 常驻挂到播放器上，入队即播，Clear 立即静音。
+/// 设备可以是独立播放设备，也可以是全双工设备（取其 MasterMixer 与启停，声道数取 format）。
 /// </summary>
 internal sealed class SoundFlowAudioOutput : IAudioOutput
 {
     private static readonly TimeSpan TailDrain = TimeSpan.FromMilliseconds(120);
     private static readonly TimeSpan DrainGrace = TimeSpan.FromSeconds(5); // 排空等待的余量上限：设备卡住也不无限等
-    private readonly AudioPlaybackDevice _device;
+    private readonly AudioDevice _device;
+    private readonly Mixer _mixer;
+    private readonly int _channels;
     private readonly QueueDataProvider _provider;
     private readonly SoundPlayer _player;
     private readonly Lock _gate = new();
@@ -47,14 +50,25 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
     private bool _disposed;
 
     /// <summary></summary>
-    public SoundFlowAudioOutput(AudioPlaybackDevice device, AudioFormat format)
+    public SoundFlowAudioOutput(AudioDevice device, Mixer mixer, AudioFormat format)
     {
         _device = device;
+        _mixer = mixer;
+        _channels = format.Channels;
         _provider = new QueueDataProvider(format, format.SampleRate * 30, QueueFullBehavior.Block);
         _player = new SoundPlayer(SoundFlowRuntime.Engine, format, _provider);
-        _device.MasterMixer.AddComponent(_player);
+        _mixer.AddComponent(_player);
         _device.Start();
         _player.Play();
+    }
+
+    /// <summary>是否仍有已入队未播完的音频（诊断用）</summary>
+    internal bool IsPlaying
+    {
+        get
+        {
+            lock (_gate) return !_disposed && _provider.SamplesAvailable > 0;
+        }
     }
 
     /// <summary>设备是否仍打开</summary>
@@ -74,7 +88,7 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
             lock (_gate)
             {
                 return _disposed ? TimeSpan.Zero :
-                    TimeSpan.FromSeconds(_provider.SamplesAvailable / (double)(_provider.SampleRate * 2));
+                    TimeSpan.FromSeconds(_provider.SamplesAvailable / (double)(_provider.SampleRate * _channels));
             }
         }
     }
@@ -91,7 +105,9 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
     /// <summary>入队一段单声道 float，内部转成设备格式</summary>
     public void Enqueue(ReadOnlySpan<float> mono, int sampleRateHz)
     {
-        float[] device = PcmFormatConverter.ToDevice(mono, sampleRateHz);
+        float[] device = _channels == 1
+            ? PcmFormatConverter.ToMono(mono, sampleRateHz, _provider.SampleRate)
+            : PcmFormatConverter.ToDevice(mono, sampleRateHz);
         if (device.Length == 0) return;
         lock (_gate)
         {
@@ -145,7 +161,7 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
             if (_disposed) return ValueTask.CompletedTask;
             _disposed = true;
             _player.Stop();
-            _device.MasterMixer.RemoveComponent(_player);
+            _mixer.RemoveComponent(_player);
             _device.Stop();
             _player.Dispose();
             _provider.Dispose();

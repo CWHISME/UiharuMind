@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using UiharuMind.Core.AI.Audio;
@@ -87,17 +88,23 @@ public sealed class ReadAloudService : IReadAloudService
     private readonly Func<IAudioProvider, string?, IAudioProvider?>? _fallback;
     private readonly Func<float>? _speed;
     private readonly Func<bool>? _blocked; //实时语音占用时拒绝朗读/试听
+    private readonly IStreamingAudioPlayer? _streaming; //常驻流式输出；null 退回一次性播放器
+    private readonly RealtimeVoiceSettingConfig _streamingSettings; //流式开关与超时口径（与实时语音同一份）
     private CancellationTokenSource? _session;
+    private volatile IAudioOutput? _liveOutput; //正在流式播放的输出（Stop 时立刻静音）
 
     /// <param name="tts">合成用的 provider：指定的 id → provider，null 为默认（每次念时现取，免得启动就碰语音引擎）</param>
-    /// <param name="player">播放</param>
+    /// <param name="player">播放（本地文件、以及没有常驻流式输出时的退路）</param>
     /// <param name="messages">失败提示</param>
     /// <param name="fallback">默认的在线服务失败时换哪个（失败的、文字语种 → 备用，没有为 null）；null 不换</param>
     /// <param name="speed">语速倍率（每次念时现取）；null 为原速</param>
     /// <param name="blocked">实时语音占用时拒绝朗读/试听；null 不限制</param>
+    /// <param name="streaming">常驻流式输出；null 每句交给一次性播放器</param>
+    /// <param name="streamingSettings">流式开关与超时口径；null 用默认（流式开）</param>
     public ReadAloudService(Func<string?, IAudioProvider> tts, IAudioPlayer player, IMessageService messages,
         Func<IAudioProvider, string?, IAudioProvider?>? fallback = null, Func<float>? speed = null,
-        Func<bool>? blocked = null)
+        Func<bool>? blocked = null, IStreamingAudioPlayer? streaming = null,
+        RealtimeVoiceSettingConfig? streamingSettings = null)
     {
         _tts = tts;
         _player = player;
@@ -105,6 +112,8 @@ public sealed class ReadAloudService : IReadAloudService
         _fallback = fallback;
         _speed = speed;
         _blocked = blocked;
+        _streaming = streaming;
+        _streamingSettings = streamingSettings ?? new RealtimeVoiceSettingConfig();
     }
 
     public object? Owner { get; private set; }
@@ -145,41 +154,76 @@ public sealed class ReadAloudService : IReadAloudService
         return SpeakAsync(owner, chunks, null, style, false);
     }
 
-    // 合成下一段的同时播这一段；语种没给就按第一段判，之后整路不变（免得半路换模型、换声音）
+    // 逐句合成：合成出口共用构造（流式优先、不支持或失败回退整段），块到即交给出声目标；
+    // 语种没给就按第一段判，之后整路不变（免得半路换模型、换声音）
     private async Task<bool> SpeakAsync(object owner, IAsyncEnumerable<string> chunks, string? language,
         SpeechStyle? style, bool preview)
     {
         if (_blocked?.Invoke() == true) return false;
         CancellationTokenSource session = Begin(owner, EReadAloudState.Preparing);
         IAsyncEnumerator<string> source = chunks.GetAsyncEnumerator(session.Token);
-        Task<AudioSynthesisResult?>? next = null;
+        IReadAloudSink? sink = null;
+        StreamingReadAloudSink? live = null;
         bool finished = false;
         try
         {
             IAudioProvider tts = preview ? _tts(style?.Provider) : WithFallback(_tts(style?.Provider));
-            AudioSynthesisRequest? request = null;
-
-            async Task<AudioSynthesisResult?> SynthesizeNextAsync()
+            SpeechChunkStreamer streamer = new(new SpeechChunkOptions
             {
-                if (!await source.MoveNextAsync()) return null;
-                request ??= new AudioSynthesisRequest("", style?.Voice, Speed(style?.Speed), style?.Model,
-                    language ?? SpeechText.DetectLanguage(source.Current), style?.Instruction);
-                return await tts.SynthesizeAsync(request with { Text = source.Current }, session.Token);
+                StreamingEnabled = () => _streamingSettings.TtsStreamingEnabled,
+                StreamingOf = provider => provider as IStreamingAudioSynthesizer,
+                FirstPacketTimeoutMs = () => _streamingSettings.TtsFirstPacketTimeoutMs,
+                IdleTimeoutMs = () => _streamingSettings.TtsIdleTimeoutMs
+            });
+            if (_streaming != null)
+            {
+                live = await StreamingReadAloudSink.OpenAsync(_streaming, session.Token).ConfigureAwait(false);
+                _liveOutput = live.Output;
+                sink = live;
+            }
+            else
+            {
+                sink = new PlayerReadAloudSink(_player); // 没接常驻输出：每句拼成 WAV 交给一次性播放器
             }
 
-            next = SynthesizeNextAsync();
-            while (await next is { } audio)
+            // 这一句的第一块到了就切 Speaking
+            async IAsyncEnumerable<AudioChunk> SpeakingAsync(IAsyncEnumerable<AudioChunk> inner,
+                [EnumeratorCancellation] CancellationToken cancellationToken)
             {
-                next = SynthesizeNextAsync();
-                await using (audio.Audio)
+                bool speaking = false;
+                await foreach (AudioChunk chunk in inner.WithCancellation(cancellationToken).ConfigureAwait(false))
                 {
-                    SetState(owner, EReadAloudState.Speaking);
-                    // 被别处的播放（如试听）打断也算停
-                    if (!await _player.PlayAsync(audio, session.Token)) break;
+                    if (!speaking)
+                    {
+                        speaking = true;
+                        SetState(owner, EReadAloudState.Speaking);
+                    }
+                    yield return chunk;
                 }
             }
 
-            finished = next.IsCompletedSuccessfully && next.Result == null;
+            AudioSynthesisRequest? request = null;
+            bool interrupted = false;
+            while (await source.MoveNextAsync().ConfigureAwait(false))
+            {
+                request ??= new AudioSynthesisRequest("", style?.Voice, Speed(style?.Speed), style?.Model,
+                    language ?? SpeechText.DetectLanguage(source.Current), style?.Instruction);
+                IAsyncEnumerable<AudioChunk> audio = SpeakingAsync(
+                    streamer.SynthesizeAsync(tts, request with { Text = source.Current }, true, session.Token),
+                    session.Token);
+                // 被别处的播放（如试听）打断也算停
+                if (!await sink.PlayAsync(audio, session.Token).ConfigureAwait(false))
+                {
+                    interrupted = true;
+                    break;
+                }
+            }
+
+            if (!interrupted)
+            {
+                await sink.WaitFinishedAsync(session.Token).ConfigureAwait(false);
+                finished = true;
+            }
         }
         catch (OperationCanceledException) when (session.IsCancellationRequested)
         {
@@ -193,8 +237,24 @@ public sealed class ReadAloudService : IReadAloudService
         }
         finally
         {
-            if (!finished) session.Cancel(); //半路停下：还在等字、在合成的下一段一并放弃
-            Discard(next, source);
+            if (live != null && ReferenceEquals(_liveOutput, live.Output)) _liveOutput = null;
+            if (!finished) session.Cancel(); //半路停下：还在等字、在合成的一句一并放弃
+            try
+            {
+                if (sink != null) await sink.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"Read aloud release failed: {e.Message}");
+            }
+            try
+            {
+                await source.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // 半路停下时来源可能已经不干净，收尾不再往上抛
+            }
             End(session);
         }
 
@@ -254,6 +314,7 @@ public sealed class ReadAloudService : IReadAloudService
         CancellationTokenSource? session = _session;
         if (session == null) return;
         _session = null;
+        _liveOutput?.Clear(); // 先静音再取消：朗读循环醒来会立刻释放输出（并把 _liveOutput 置空）
         session.Cancel();
         SetState(null, EReadAloudState.Idle);
     }
@@ -295,17 +356,6 @@ public sealed class ReadAloudService : IReadAloudService
             _messages.ShowNotification(Loc.Text(LangKey.ReadAloudFellBack, failed.DisplayName, AudioErrorText.Describe(e)),
                 severity: MessageSeverity.Warning);
         });
-    }
-
-    // 停在半路时下一段可能还在等字或在合成：等它出来把流关掉、异常看掉，再关段的来源（等着取的时候不能关）
-    private static void Discard(Task<AudioSynthesisResult?>? pending, IAsyncEnumerator<string> source)
-    {
-        (pending ?? Task.FromResult<AudioSynthesisResult?>(null)).ContinueWith(async t =>
-        {
-            if (t.IsCompletedSuccessfully) t.Result?.Audio.Dispose();
-            else _ = t.Exception;
-            await source.DisposeAsync();
-        }, TaskScheduler.Default);
     }
 
     private void SetState(object? owner, EReadAloudState state)

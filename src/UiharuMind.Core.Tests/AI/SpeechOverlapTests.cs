@@ -91,4 +91,51 @@ public class SpeechOverlapTests
     {
         Assert.False(SpeechOverlap.IsTooShort(text));
     }
+
+    // 抢话复核的容错相似度：ASR 把回声转写错一两个字（的/得）仍能判回声
+    [Fact]
+    public void FuzzyOverlap_ToleratesOneCharTypoInEcho()
+    {
+        string heard = "嗯，你说的对。嗯。";
+        string reference = "你说得对，我确实有工具，不过查天气得先知道你在哪儿呀";
+        // 逐字二字组只有「你说」命中（1/5），容错后「你说」「的对」「嗯你」命中（3/5）
+        Assert.Equal(0.2, SpeechOverlap.Overlap(heard, reference), 3);
+        Assert.True(SpeechOverlap.FuzzyOverlap(heard, reference) >= 0.6);
+    }
+
+    [Fact]
+    public void FuzzyOverlap_SharedTopicOnly_IsNotEcho()
+    {
+        string heard = "请告诉我，天气怎么样？";
+        string reference = "嗯，那咱们就继续吧～不过天气这事儿，我还是需要知道你所在的城市才能查";
+        Assert.True(SpeechOverlap.Overlap(heard, reference) < 0.6);
+        Assert.True(SpeechOverlap.FuzzyOverlap(heard, reference) < 0.6);
+    }
+
+    [Fact]
+    public void FuzzyOverlap_TooShortHeard_ReturnsZero()
+    {
+        // 两字短句不参与容错匹配（避免偶发尾字命中误判）
+        Assert.Equal(0.0, SpeechOverlap.FuzzyOverlap("停下", "你先等一下再告诉我"));
+        Assert.Equal(0.0, SpeechOverlap.FuzzyOverlap("", "你说得对"));
+    }
+
+    [Fact]
+    public void FuzzyOverlap_SameSentence_IsOne()
+    {
+        Assert.Equal(1.0, SpeechOverlap.FuzzyOverlap("今天天气真不错", "今天天气真不错"));
+    }
+
+    [Fact]
+    public void IsCrossLanguageHallucination_DetectsScriptMismatch()
+    {
+        string cjk = "今天天气真不错";
+        string latin = "When the last one day out.";
+        Assert.True(SpeechOverlap.IsCrossLanguageHallucination(latin, cjk));
+        Assert.True(SpeechOverlap.IsCrossLanguageHallucination("你好你好的", "today the weather is nice"));
+        Assert.False(SpeechOverlap.IsCrossLanguageHallucination(cjk, cjk));
+        Assert.False(SpeechOverlap.IsCrossLanguageHallucination("hello world", "hello there"));
+        Assert.False(SpeechOverlap.IsCrossLanguageHallucination(latin, ""));
+        Assert.False(SpeechOverlap.IsCrossLanguageHallucination("嗯", cjk)); // heard 无拉丁也不算跨语种
+    }
 }
