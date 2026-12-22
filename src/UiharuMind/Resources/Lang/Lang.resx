@@ -6771,7 +6771,7 @@ Enable it?</value>
         <value>Click for voice input, long-press for real-time chat</value>
     </data>
     <data name="RealtimeMicActiveTip" xml:space="preserve">
-        <value>Real-time voice is active; click to end</value>
+        <value>Real-time voice is active: click to send now, long-press to end</value>
     </data>
     <data name="RealtimeStateIdle" xml:space="preserve">
         <value>Listening</value>

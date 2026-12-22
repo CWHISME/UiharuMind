@@ -82,13 +82,13 @@ public partial class ComposerMicViewData : ObservableObject, IDisposable
         ? Loc.Text(LangKey.RealtimeMicActiveTip)
         : Loc.Text(LangKey.RealtimeMicTip);
 
-    /// <summary>短按：实时中退出，否则听写切换</summary>
+    /// <summary>短按：实时中立刻发送当前话轮（长按才是结束），否则听写切换</summary>
     [RelayCommand(AllowConcurrentExecutions = true)]
     private async Task Toggle()
     {
         if (_realtime.IsActive)
         {
-            await _realtime.StopAsync();
+            await _realtime.RequestForceSend();
             return;
         }
         // ToggleCommand 内部已按 录音→停止 / 空闲→开始 分派

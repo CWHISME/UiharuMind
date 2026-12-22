@@ -60,6 +60,13 @@ public sealed class PcmTurnBuffer
     /// <summary>结束当前话轮（停止累积；内容保留到下次 BeginTurn/Reset）</summary>
     public void EndTurn() => _inTurn = false;
 
+    /// <summary>恢复当前话轮累积（保留已有内容，用于按钮候选 VAD 重新起音续接）</summary>
+    public void ResumeTurn()
+    {
+        _inTurn = true;
+        IsFull = false;
+    }
+
     /// <summary>清空并可选写入抢话候选段，作为下一话轮开头</summary>
     public void Reset(ReadOnlySpan<byte> seedPcm16Le = default)
     {

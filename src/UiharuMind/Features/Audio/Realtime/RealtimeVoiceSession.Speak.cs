@@ -32,7 +32,7 @@ internal sealed partial class RealtimeVoiceSession
                     // 单句合成失败就收尾：别把状态卡在 Thinking/Speaking（后续说话会被忙态吐掉）
                     Log.Warning($"Realtime speak stopped: sentence synthesis failed (gen={gen}).");
                     _metrics.LogTurn();
-                    SetState(ERealtimeVoiceState.Idle);
+                    FinishSpeaking(gen);
                     return;
                 }
             }
@@ -45,14 +45,22 @@ internal sealed partial class RealtimeVoiceSession
             if (gen != Volatile.Read(ref _generation)) return;
             // 每轮播报收尾打一行结构化指标（方案 13.2）；只在代际仍有效时打，避免过期轮污染日志
             _metrics.LogTurn();
-            SetState(ERealtimeVoiceState.Idle);
+            FinishSpeaking(gen);
         }
         catch (OperationCanceledException) { }
         catch (Exception e)
         {
             Log.Warning($"Realtime speak failed: {e.Message}");
-            if (gen == Volatile.Read(ref _generation)) SetState(ERealtimeVoiceState.Idle);
+            if (gen == Volatile.Read(ref _generation)) FinishSpeaking(gen);
         }
+    }
+
+    // 播报/思考收尾：ButtonOnly 下若 VAD 仍在说话且有忙态候选，把它接成新话轮回 Listening；否则回 Idle
+    private void FinishSpeaking(int gen)
+    {
+        if (gen != Volatile.Read(ref _generation)) return;
+        if (TryResumeListeningFromBusyCandidate(gen)) return;
+        SetState(ERealtimeVoiceState.Idle);
     }
 
     private long _turnStartTick; // 提交时刻，算 ttft
@@ -62,15 +70,16 @@ internal sealed partial class RealtimeVoiceSession
     {
         if (_output == null) return false;
         SpeechStyle? style = _binding.ReplyStyle; // 角色声音；null 用 provider 默认
+        IAudioProvider tts = ResolveTtsProvider(style);
         AudioSynthesisRequest request = new(sentence, style?.Voice, style?.Speed,
             style?.Model, SpeechText.DetectLanguage(sentence), style?.Instruction);
 
-        // 流式只对本地 audio.cpp 生效：角色指定了其它 Provider（在线服务）时直接走句子级，
-        // 那里会按 Provider 选；否则会把远程音色/模型名传给本地模型，落默认音色或报错
+        // 流式只对本地 audio.cpp 生效：指定了其它 Provider 必须走句子级（那里按 Provider 选）；
+        // 同时只有选出的 provider 真支持流式（audio.cpp）才走它，不绕开设置里的服务与音色
         bool streamingAllowed = string.IsNullOrEmpty(style?.Provider) || style!.Provider == AudioCppProvider.LocalId;
         bool streamTried = false;
         if (_settings.TtsStreamingEnabled && _ttsStreamingSupported && streamingAllowed &&
-            _synthesizerFactory() is { } synth)
+            _synthesizerFactory(tts) is { } synth)
         {
             streamTried = true;
             try
@@ -79,6 +88,9 @@ internal sealed partial class RealtimeVoiceSession
                     .ConfigureAwait(false);
                 await using Stream audioStream = result.Audio;
                 byte[] buffer = new byte[4096];
+                byte[] carry = []; // 跨块残留的不完整 PCM 帧
+                int channels = result.Channels == 2 ? 2 : 1;
+                int frameBytes = 2 * channels;
                 int read;
                 bool firstPacket = true;
                 bool sentenceNoted = false;
@@ -105,15 +117,25 @@ internal sealed partial class RealtimeVoiceSession
                     if (read <= 0) break;
                     firstPacket = false;
                     if (gen != Volatile.Read(ref _generation)) return false;
-                    float[] samples = new float[read / 2];
-                    PcmCodec.Pcm16LeToFloat(buffer.AsMemory(0, read).Span, samples);
-                    _output.Enqueue(samples, result.SampleRateHz ?? 48000);
-                    if (!sentenceNoted)
+                    byte[] chunk = new byte[carry.Length + read];
+                    if (carry.Length > 0) Buffer.BlockCopy(carry, 0, chunk, 0, carry.Length);
+                    Buffer.BlockCopy(buffer, 0, chunk, carry.Length, read);
+                    int frames = chunk.Length / frameBytes;
+                    if (frames > 0)
                     {
-                        sentenceNoted = true;
-                        NoteSpokenSentence(sentence);
+                        float[] samples = new float[frames];
+                        PcmCodec.Pcm16LeToMono(chunk.AsSpan(0, frames * frameBytes), samples, channels);
+                        _output.Enqueue(samples, result.SampleRateHz ?? 48000);
+                        if (!sentenceNoted)
+                        {
+                            sentenceNoted = true;
+                            NoteSpokenSentence(sentence);
+                        }
+                        NoteFirstPacket(gen);
                     }
-                    NoteFirstPacket(gen);
+
+                    int leftover = chunk.Length - frames * frameBytes;
+                    carry = leftover == 0 ? [] : chunk.AsSpan(frames * frameBytes, leftover).ToArray();
                 }
                 return true;
             }
@@ -136,12 +158,6 @@ internal sealed partial class RealtimeVoiceSession
         if (streamTried) NotifyOnce(ref _ttsFallbackNoted, Loc.Text(LangKey.RealtimeVoiceTtsFallback));
         try
         {
-            // 角色声音指定了 provider 就按 id 选（流式路径是 audio.cpp 专有，仅句子级回支持）
-            IAudioProvider tts = !string.IsNullOrEmpty(style?.Provider)
-                ? _router.Resolve(EAudioCapability.Tts, style!.Provider)
-                : _settings.ProviderScope == ERealtimeProviderScope.Local
-                    ? _router.Resolve(EAudioCapability.Tts, AudioCppProvider.LocalId)
-                    : _router.Resolve(EAudioCapability.Tts);
             AudioSynthesisResult result = await tts.SynthesizeAsync(request, cancellationToken).ConfigureAwait(false);
             await using Stream audioStream = result.Audio;
             using MemoryStream buffer = new();
@@ -163,6 +179,14 @@ internal sealed partial class RealtimeVoiceSession
             return false;
         }
     }
+
+    // 角色声音指定了 provider 就按 id 选；否则按 provider 范围取本地或设置里默认的（在线服务带它自己的音色）
+    private IAudioProvider ResolveTtsProvider(SpeechStyle? style) =>
+        !string.IsNullOrEmpty(style?.Provider)
+            ? _router.Resolve(EAudioCapability.Tts, style!.Provider)
+            : _settings.ProviderScope == ERealtimeProviderScope.Local
+                ? _router.Resolve(EAudioCapability.Tts, AudioCppProvider.LocalId)
+                : _router.Resolve(EAudioCapability.Tts);
 
     // 本轮首块 TTS 音频到达（流式首包或句子级的整句）：只记一次，并在这一刻切 Speaking（保护窗从入队算起）
     private void NoteFirstPacket(int gen)

@@ -140,13 +140,17 @@ public sealed class AudioCppProvider : IAudioProvider, IStreamingTranscriber, IS
         if (!string.IsNullOrWhiteSpace(request.Instruction) && family.InstructionOption is { } option)
             options[option] = request.Instruction;
 
-        return await client.SynthesizeStreamingAsync(model.Id, request.Text, voice,
+        AudioSynthesisResult result = await client.SynthesizeStreamingAsync(model.Id, request.Text, voice,
             EAudioCppStreamFormat.Sse, StreamingOutputSampleRateHz, cancellationToken,
             seed: null, speed: family.AcceptsSpeed ? request.Speed : null, options: options).ConfigureAwait(false);
+        return result with { Channels = StreamingOutputChannels };
     }
 
     /// <summary>audio.cpp 流式 TTS 输出采样率（M0 实测 48 kHz）</summary>
     private const int StreamingOutputSampleRateHz = 48000;
+
+    /// <summary>audio.cpp 流式 TTS 输出声道数（M0 实测为双声道，左右近似相同的 PCM16）</summary>
+    private const int StreamingOutputChannels = 2;
 
     /// <summary>
     /// 当前合成模型的音色

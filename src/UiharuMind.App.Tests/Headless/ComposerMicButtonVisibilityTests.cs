@@ -40,6 +40,8 @@ public class ComposerMicButtonVisibilityTests
 
     private sealed class FakeRealtime : IRealtimeVoiceService
     {
+        private IRealtimeVoiceBinding? _hosting;
+
         public ERealtimeVoiceState State { get; private set; } = ERealtimeVoiceState.Idle;
         public bool IsActive { get; private set; }
         public double Level => 0;
@@ -49,11 +51,28 @@ public class ComposerMicButtonVisibilityTests
         public event Action<string>? TranscriptChanged;
         public event Action<string>? Notice;
         public bool CanStart(out string? reason) { reason = null; return !IsActive; }
-        public bool IsHosting(IRealtimeVoiceBinding binding) => false;
+        public bool IsHosting(IRealtimeVoiceBinding binding) => IsActive && ReferenceEquals(_hosting, binding);
+
+        public void Start(IRealtimeVoiceBinding binding)
+        {
+            _hosting = binding;
+            IsActive = true;
+            State = ERealtimeVoiceState.Listening;
+            StateChanged?.Invoke();
+        }
+
         public Task<RealtimeStartResult> StartAsync(IRealtimeVoiceBinding b, CancellationToken c) => Task.FromResult(RealtimeStartResult.Ok);
-        public Task StopAsync() => Task.CompletedTask;
+        public Task StopAsync()
+        {
+            IsActive = false;
+            _hosting = null;
+            State = ERealtimeVoiceState.Idle;
+            StateChanged?.Invoke();
+            return Task.CompletedTask;
+        }
         public Task RequestCommit() => Task.CompletedTask;
         public Task RequestInterrupt() => Task.CompletedTask;
+        public Task RequestForceSend() => Task.CompletedTask;
     }
 
     private static IServiceProvider BuildServices() => new ServiceCollection()
@@ -85,9 +104,52 @@ public class ComposerMicButtonVisibilityTests
         }
     });
 
-    private static void AssertMicButtonShown()
+    /// <summary>实时中：麦克风必须真实有效可用（IsEffectivelyEnabled），其它工具按钮真被禁用</summary>
+    [Fact]
+    public void MicButton_StaysEffectivelyEnabled_WhileRealtimeActive_OtherToolsDisabled() => HeadlessUi.Run(() =>
     {
-        using ConversationViewModel vm = new(new RecordingMessageService());
+        FakeRealtime realtime = new();
+        IServiceProvider services = new ServiceCollection()
+            .AddSingleton<IDictationService>(new FakeDictation())
+            .AddSingleton<IRealtimeVoiceService>(realtime)
+            .AddSingleton<IMessageService>(new RecordingMessageService())
+            .BuildServiceProvider();
+        IServiceProvider? previous = SetServices(services);
+        try
+        {
+            using ConversationViewModel vm = new(new RecordingMessageService());
+            vm.AttachRealtimeVoice(realtime);
+            realtime.Start(vm.CreateRealtimeBinding());
+            Assert.True(vm.IsRealtimeVoiceActive);
+
+            Window window = ShowConversation(vm);
+            try
+            {
+                ComposerToolRow row = window.GetVisualDescendants().OfType<ComposerToolRow>().First();
+                ContentControl mic = row.FindControl<ContentControl>("DictationButton")!;
+                Assert.True(mic.IsVisible, "实时中麦克风应显示");
+                Assert.True(mic.IsEffectivelyEnabled, "实时中麦克风不能因祖先禁用而变灰");
+                HoldButton micButton = mic.GetVisualDescendants().OfType<HoldButton>().First(b => b.IsVisible);
+                Assert.True(micButton.IsEffectivelyEnabled);
+
+                List<ThemedIconButton> others = row.GetVisualDescendants().OfType<ThemedIconButton>()
+                    .Where(b => !mic.IsVisualAncestorOf(b)).ToList();
+                Assert.NotEmpty(others);
+                Assert.All(others, b => Assert.False(b.IsEffectivelyEnabled, "实时中其它工具按钮应禁用"));
+            }
+            finally
+            {
+                window.Close();
+            }
+        }
+        finally
+        {
+            SetServices(previous!);
+        }
+    });
+
+    private static Window ShowConversation(ConversationViewModel vm)
+    {
         ConversationView view = new();
         Window window = new() { Width = 900, Height = 640, Content = view };
         // 浮窗真实时序：先显示（控件附加视觉树，此刻 DataContext 还是 null），之后才设会话 VM
@@ -97,17 +159,30 @@ public class ComposerMicButtonVisibilityTests
         Dispatcher.UIThread.RunJobs();
         window.UpdateLayout();
         Dispatcher.UIThread.RunJobs();
+        return window;
+    }
 
-        ComposerToolRow row = window.GetVisualDescendants().OfType<ComposerToolRow>().First();
-        ContentControl mic = row.FindControl<ContentControl>("DictationButton")!;
-        Assert.True(mic.IsVisible, "有听写服务时麦克风按钮应显示");
-        Assert.IsType<ComposerMicViewData>(mic.Content);
+    private static void AssertMicButtonShown()
+    {
+        using ConversationViewModel vm = new(new RecordingMessageService());
+        Window window = ShowConversation(vm);
+        try
+        {
+            ComposerToolRow row = window.GetVisualDescendants().OfType<ComposerToolRow>().First();
+            ContentControl mic = row.FindControl<ContentControl>("DictationButton")!;
+            Assert.True(mic.IsVisible, "有听写服务时麦克风按钮应显示");
+            Assert.IsType<ComposerMicViewData>(mic.Content);
 
-        var holds = mic.GetVisualDescendants().OfType<HoldButton>().ToList();
-        Assert.NotEmpty(holds);
-        Assert.Contains(holds, h => h.IsVisible);
-        // 套上 ThemedIconButton 的 ControlTheme 后，按钮模板才会把 Icon 渲染成 Svg 节点；
-        // 这正是 M1 换 HoldButton 后「按钮在、能点，但图标看不见」的那条链
-        Assert.Contains(holds, h => h.GetVisualDescendants().OfType<ThemedSvgIcon>().Any());
+            var holds = mic.GetVisualDescendants().OfType<HoldButton>().ToList();
+            Assert.NotEmpty(holds);
+            Assert.Contains(holds, h => h.IsVisible);
+            // 套上 ThemedIconButton 的 ControlTheme 后，按钮模板才会把 Icon 渲染成 Svg 节点；
+            // 这正是 M1 换 HoldButton 后「按钮在、能点，但图标看不见」的那条链
+            Assert.Contains(holds, h => h.GetVisualDescendants().OfType<ThemedSvgIcon>().Any());
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 }

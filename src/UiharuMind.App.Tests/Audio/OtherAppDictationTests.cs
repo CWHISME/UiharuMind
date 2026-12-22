@@ -58,6 +58,48 @@ public class OtherAppDictationTests
         _service.Cancel();
     }
 
+    private sealed class FakeRealtime : IRealtimeVoiceService
+    {
+        public bool IsActive => true;
+        public int ForceSendCount { get; private set; }
+        public ERealtimeVoiceState State => ERealtimeVoiceState.Listening;
+        public double Level => 0;
+        public string HeardText => "";
+        public event Action? StateChanged;
+        public event Action<double>? LevelChanged;
+        public event Action<string>? TranscriptChanged;
+        public event Action<string>? Notice;
+        public bool CanStart(out string? reason) { reason = null; return false; }
+        public bool IsHosting(IRealtimeVoiceBinding binding) => false;
+        public Task<RealtimeStartResult> StartAsync(IRealtimeVoiceBinding binding, CancellationToken cancellationToken) =>
+            Task.FromResult(RealtimeStartResult.Fail("active"));
+        public Task StopAsync() => Task.CompletedTask;
+        public Task RequestCommit() => Task.CompletedTask;
+        public Task RequestInterrupt() => Task.CompletedTask;
+        public Task RequestForceSend() { ForceSendCount++; return Task.CompletedTask; }
+    }
+
+    [Fact]
+    public void HoldKey_DuringRealtime_TakesPrecedenceOverOtherAppDictation()
+    {
+        bool ownAppActive = false;
+        ForegroundAppDictationTarget otherApps = new(() => ownAppActive, _ => Task.CompletedTask);
+        TimeSpan now = TimeSpan.Zero;
+        SettingConfig settings = new()
+        {
+            DictationHoldKey = "VcRightAlt", DictationHoldEnabled = true, DictationInOtherApps = true
+        };
+        FakeRealtime realtime = new();
+        using DictationHotkey hotkey = new(_service, () => settings, action => action(), () => now, otherApps, realtime);
+
+        hotkey.OnKeyDown(KeyCode.VcRightAlt);
+        hotkey.OnKeyUp(KeyCode.VcRightAlt);
+
+        Assert.Equal(1, realtime.ForceSendCount);
+        Assert.Equal(EDictationState.Idle, _service.State);
+        Assert.Null(_service.Target);
+    }
+
     [Fact]
     public async Task Paste_BorrowsTheClipboard_RestoresIt_AndKeepsHistoryOut()
     {

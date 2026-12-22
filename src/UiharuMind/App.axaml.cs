@@ -157,14 +157,15 @@ public partial class App : Application, ILogger, IDisposable
                     action => Dispatcher.UIThread.Post(action),
                     () => (IVadDetector?)AudioCppVadDetector.TryCreate(AudioCppEngine.Shared) ?? new EnergyVadDetector(),
                     () => AudioCppProvider.Shared as IStreamingTranscriber,
-                    () => AudioCppProvider.Shared as IStreamingAudioSynthesizer,
+                    provider => provider as IStreamingAudioSynthesizer,
                     RealtimeVoiceSettingConfig.Current))
                 .AddSingleton(_ => new ForegroundAppDictationTarget(() => desktop.Windows.Any(x => x.IsActive),
                     new ForegroundPaster(new AvaloniaPasteboard(DummyWindow.Clipboard!), Clipboard.IgnoreChangesFor,
                         () => InputSimulateManager.Instance.SendPaste()).PasteAsync))
                 .AddSingleton(sp => new DictationHotkey(InputManager.Instance, sp.GetRequiredService<IDictationService>(),
                     () => SettingConfig.Current, action => Dispatcher.UIThread.Post(action),
-                    sp.GetRequiredService<ForegroundAppDictationTarget>()))
+                    sp.GetRequiredService<ForegroundAppDictationTarget>(),
+                    sp.GetRequiredService<IRealtimeVoiceService>()))
                 .BuildServiceProvider();
             // 按住说话挂在全局键盘钩子上，随应用起；在别的应用里听写时屏幕下方有悬浮提示
             Services.GetRequiredService<DictationHotkey>();

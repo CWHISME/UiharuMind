@@ -20,6 +20,13 @@ internal sealed partial class RealtimeVoiceSession
     private bool _commitPending; // 泵独占：已过 VAD 静音边界，等客户端追加静音
     private int _speechBlocks; // 泵独占：当前话轮块数（硬超时用）
     private int _watchdogSilenceBlocks; // 泵独占：连续低于电平阈值的块数（VAD 不上报时兜底）
+    // 话语组装（未闭合文本进 join 窗口）：泵独占
+    private bool _joinWaiting; // 正在等用户续说/窗口到点
+    private int _joinSilenceBlocks; // 窗口已等块数
+    private string? _pendingText; // 已识别但未闭合的文本
+    private long _pendingCommitWaitMs; // 该段判停已等静音
+    private long _pendingAsrFinalMs; // 该段识别耗时
+    private long _pendingAsrFallbackMs;
 
     // 后台读 VAD 事件流并转投 _vadQueue：事件处理留在泵线程，两侧不同时改话轮状态
     private async Task ConsumeVadAsync(CancellationToken cancellationToken)
@@ -46,6 +53,7 @@ internal sealed partial class RealtimeVoiceSession
         while (_vadQueue.Reader.TryRead(out VadEvent? ev))
         {
             if (ev == null) continue;
+            _lastVadEventTick = Environment.TickCount64;
             if (ev.Kind == EVadEventKind.SpeechStarted) OnSpeechStarted();
             else OnSpeechEnded();
         }
@@ -61,6 +69,7 @@ internal sealed partial class RealtimeVoiceSession
             OnBargeInSpeechStarted();
             return;
         }
+        if (_joinWaiting) ClearJoinWindow(); // 窗口内再开口：拼成同一话轮
         if (!_inTurn)
         {
             _inTurn = true;
@@ -72,6 +81,7 @@ internal sealed partial class RealtimeVoiceSession
             // elapsed_ms 接近 0 就是开流瞬态起了一轮（真机上报过：没人说话就发了一句 Yeah. Yeah.）
             Log.Debug($"realtime vad_started elapsed_ms={Environment.TickCount64 - _sessionStartTick}");
             StartLiveAsr(); // BeginTurn 后此刻的内容正好是本轮的 pre-roll
+            _post(() => _onTranscript("")); // 新话轮先清掉上一句的「已发送：…」字幕
             SetState(ERealtimeVoiceState.Listening);
         }
         // 静音后回升：取消提交计时，继续同一话轮
@@ -81,7 +91,8 @@ internal sealed partial class RealtimeVoiceSession
     }
 
     // 判停通过后又见起音（VAD 已确认 ≥ MinSpeechMs 的持续语音）：Thinking 期间即「首块音频入队前」，
-    // 记一次过早提交并打出观察时刻（方案 7.6/13.2）；Speaking 期间属 M3 抢话的度量范围，只留观察日志
+    // 记一次过早提交并打出观察时刻（方案 7.6/13.2）；Speaking 期间属 M3 抢话的度量范围；
+    // Transcribing/Interrupted 也被忙态吐掉，留一条 speech_while_busy 别让「被吞」无声无息
     private void ObserveSpeechWhileTurnBusy()
     {
         long sinceSubmitMs = Environment.TickCount64 - _turnStartTick;
@@ -93,6 +104,8 @@ internal sealed partial class RealtimeVoiceSession
         }
         if (_state == ERealtimeVoiceState.Speaking)
             Log.Debug($"realtime speech_while_speaking state={_state} since_submit_ms={sinceSubmitMs}");
+        else
+            Log.Debug($"realtime speech_while_busy state={_state} since_submit_ms={sinceSubmitMs}");
     }
 
     private void OnSpeechEnded()
@@ -110,7 +123,16 @@ internal sealed partial class RealtimeVoiceSession
         _speechBlocks++;
         if (_speechBlocks * BlockMs >= _settings.VadMaxSpeechMs)
         {
-            BeginCommit(_silenceBlocks * (long)BlockMs);
+            if (_joinWaiting) CommitJoinWindow(_silenceBlocks * (long)BlockMs);
+            else BeginCommit(_silenceBlocks * (long)BlockMs, forceSubmit: true);
+            return;
+        }
+        if (_joinWaiting)
+        {
+            // 组装窗口：等用户续说；到点仍无语音就提交已有文本（不走看门狗）
+            _joinSilenceBlocks++;
+            if (_joinSilenceBlocks * BlockMs >= _settings.UtteranceJoinGapMs)
+                CommitJoinWindow(_pendingCommitWaitMs + _joinSilenceBlocks * (long)BlockMs);
             return;
         }
         if (_commitPending)
@@ -146,13 +168,14 @@ internal sealed partial class RealtimeVoiceSession
         lock (_turnGate)
         {
             if (_state != ERealtimeVoiceState.Listening || !_inTurn) return Task.CompletedTask;
-            BeginCommit(_silenceBlocks * (long)BlockMs);
+            if (_joinWaiting) CommitJoinWindow(_pendingCommitWaitMs + _joinSilenceBlocks * (long)BlockMs);
+            else BeginCommit(_silenceBlocks * (long)BlockMs, forceSubmit: true);
         }
         return Task.CompletedTask;
     }
 
     // 唯一提交入口（持 _turnGate）：只做同步状态切换与 PCM 快照，其余全交后台
-    private void BeginCommit(long commitWaitMs)
+    private void BeginCommit(long commitWaitMs, bool forceSubmit = false)
     {
         if (!_inTurn) return;
         int gen = Volatile.Read(ref _generation);
@@ -161,6 +184,9 @@ internal sealed partial class RealtimeVoiceSession
         _silenceBlocks = 0;
         _speechBlocks = 0;
         _watchdogSilenceBlocks = 0;
+        _joinWaiting = false;
+        _joinSilenceBlocks = 0;
+        _pendingText = null;
         Task? preview = CancelPreview(); // 预览与最终识别串行，先把它撤掉
         // PcmTurnBuffer 不是线程安全的：整段回退用这里快照下来的 PCM，后台不再读它
         ReadOnlyMemory<byte> turnPcm = _turnBuffer.CurrentTurnPcm;
@@ -171,12 +197,12 @@ internal sealed partial class RealtimeVoiceSession
         RealtimeLiveAsrTurn? asrTurn = _asrTurn;
         _asrTurn = null;
         SetState(ERealtimeVoiceState.Transcribing);
-        _ = Task.Run(() => CompleteTurnAsync(gen, commitWaitMs, turnPcm, asrTurn, preview));
+        _ = Task.Run(() => CompleteTurnAsync(gen, commitWaitMs, turnPcm, asrTurn, preview, forceSubmit));
     }
 
-    // 后台：等预览退出 → 等 final（或整段回退）→ 关 ASR → 提交 → 起读句
+    // 后台：等预览退出 → 等 final（或整段回退）→ 文字判定（噪声/闭合/进 join 窗口）→ 提交或回听
     private async Task CompleteTurnAsync(int gen, long commitWaitMs, ReadOnlyMemory<byte> turnPcm,
-        RealtimeLiveAsrTurn? asrTurn, Task? preview)
+        RealtimeLiveAsrTurn? asrTurn, Task? preview, bool forceSubmit)
     {
         await AwaitPreviewAsync(preview).ConfigureAwait(false);
         string? text;
@@ -193,6 +219,7 @@ internal sealed partial class RealtimeVoiceSession
         long asrFinalMs = Environment.TickCount64 - asrStart;
 
         if (gen != Volatile.Read(ref _generation)) return;
+        Log.Debug($"realtime asr_text chars={text?.Length ?? 0} text={text}");
         if (string.IsNullOrWhiteSpace(text))
         {
             _post(() => _onTranscript(Loc.Text(LangKey.RealtimeNotHeard)));
@@ -208,7 +235,107 @@ internal sealed partial class RealtimeVoiceSession
             SetState(ERealtimeVoiceState.Idle);
             return;
         }
+        if (UtteranceText.IsNoiseOrAck(text))
+        {
+            // 以文字为准：噪声/附和词不提交、不提示（空文本仍走上面的「没听清」）
+            Log.Debug($"realtime dropped noise_or_ack chars={text.Length}");
+            _metrics.BeginTurn(gen);
+            _metrics.Note(m =>
+            {
+                m.CommitWaitMs = commitWaitMs;
+                m.AsrFinalMs = asrFinalMs;
+                m.AsrFallbackMs = asrFallbackMs;
+            });
+            _metrics.LogTurn();
+            SetState(ERealtimeVoiceState.Idle);
+            return;
+        }
+        bool needsJoin = !forceSubmit && _settings.UtteranceJoinGapMs > 0 &&
+                         UtteranceText.Classify(text) != EUtteranceClosure.Closed;
+        if (needsJoin)
+        {
+            EnterJoinWindow(gen, text, commitWaitMs, asrFinalMs, asrFallbackMs, turnPcm);
+            return;
+        }
+        await SubmitRecognizedTextAsync(gen, text, commitWaitMs, asrFinalMs, asrFallbackMs).ConfigureAwait(false);
+    }
 
+    // 未闭合文本进 join 窗口（后台任务调用，状态切换与缓冲操作持 _turnGate）
+    private void EnterJoinWindow(int gen, string text, long commitWaitMs, long asrFinalMs, long asrFallbackMs,
+        ReadOnlyMemory<byte> turnPcm)
+    {
+        lock (_turnGate)
+        {
+            if (gen != Volatile.Read(ref _generation)) return;
+            if (_state is ERealtimeVoiceState.Interrupted or ERealtimeVoiceState.Idle) return;
+            _inTurn = true;
+            _turnBuffer.Reset(turnPcm.ToArray()); // 保留上一段 PCM，新语音继续在其后累积
+            _commitPending = false;
+            _silenceBlocks = 0;
+            _speechBlocks = (int)(turnPcm.Length / Pcm16BytesPerMs / BlockMs); // 合并后仍受 30 s 硬上限约束
+            _watchdogSilenceBlocks = 0;
+            _previewBlocks = 0;
+            _previewCts ??= new CancellationTokenSource();
+            _joinWaiting = true;
+            _joinSilenceBlocks = 0;
+            _pendingText = text;
+            _pendingCommitWaitMs = commitWaitMs;
+            _pendingAsrFinalMs = asrFinalMs;
+            _pendingAsrFallbackMs = asrFallbackMs;
+            StartLiveAsr();
+            _post(() => _onTranscript("")); // join 窗口新一段先清掉上一句字幕
+            SetState(ERealtimeVoiceState.Listening);
+        }
+        Log.Debug($"realtime join_window open gap_ms={_settings.UtteranceJoinGapMs} chars={text.Length} text={text}");
+    }
+
+    // 持 _turnGate：窗口内再开口，清掉等待状态（缓冲里的旧 PCM 保留，继续拼）
+    private void ClearJoinWindow()
+    {
+        if (!_joinWaiting) return;
+        _joinWaiting = false;
+        _joinSilenceBlocks = 0;
+        _pendingText = null;
+        Log.Debug("realtime join_window merged");
+    }
+
+    // 持 _turnGate：join 窗口到点/手动提交，把已有文本交后台提交，不再重识别
+    private void CommitJoinWindow(long commitWaitMs)
+    {
+        if (!_joinWaiting) return;
+        int gen = Volatile.Read(ref _generation);
+        string text = _pendingText ?? "";
+        long asrFinalMs = _pendingAsrFinalMs;
+        long asrFallbackMs = _pendingAsrFallbackMs;
+        _joinWaiting = false;
+        _joinSilenceBlocks = 0;
+        _pendingText = null;
+        _inTurn = false;
+        _commitPending = false;
+        _silenceBlocks = 0;
+        _speechBlocks = 0;
+        _watchdogSilenceBlocks = 0;
+        CancelPreview();
+        _turnBuffer.EndTurn();
+        _turnBuffer.Reset();
+        RealtimeLiveAsrTurn? asrTurn = _asrTurn;
+        _asrTurn = null;
+        asrTurn?.Abort();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            SetState(ERealtimeVoiceState.Idle);
+            return;
+        }
+        Log.Debug($"realtime join_window timeout commit_wait_ms={commitWaitMs} chars={text.Length} text={text}");
+        SetState(ERealtimeVoiceState.Transcribing);
+        _ = Task.Run(() => SubmitRecognizedTextAsync(gen, text, commitWaitMs, asrFinalMs, asrFallbackMs));
+    }
+
+    // 后台：把已确定的提交文本送进会话（唯一提交点），起读句与 Agent 并发跑
+    private async Task SubmitRecognizedTextAsync(int gen, string text, long commitWaitMs, long asrFinalMs,
+        long asrFallbackMs)
+    {
+        if (gen != Volatile.Read(ref _generation)) return;
         // ADR 0117：提交也自增 generation——让上一轮在途的 ASR/TTS/读句回调过期，
         // 防止两轮回复串音。本轮用新 gen 跑读句，旧轮会因 gen 不等而退出。
         int speakGen = Interlocked.Increment(ref _generation);
@@ -226,14 +353,14 @@ internal sealed partial class RealtimeVoiceSession
         Volatile.Write(ref _replyChunksDone, false);
         CancellationToken turnToken = StartTurnCancellation();
         SetState(ERealtimeVoiceState.Thinking);
-        _post(() => _onTranscript(Loc.Text(LangKey.RealtimeSent, text!)));
+        _post(() => _onTranscript(Loc.Text(LangKey.RealtimeSent, text)));
         try
         {
             // 先取读句枚举（这一刻给现有气泡记账：它们算旧消息），再发起提交；
             // SubmitAsync 只发起不等整轮，读句与 Agent 轮并发跑
             IAsyncEnumerable<string> chunks = _binding.ReadSpokenChunksAsync(turnToken);
             _ = Task.Run(() => SpeakAsync(speakGen, chunks, turnToken));
-            await _binding.SubmitAsync(text!, turnToken).ConfigureAwait(false);
+            await _binding.SubmitAsync(text, turnToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -271,6 +398,9 @@ internal sealed partial class RealtimeVoiceSession
         _silenceBlocks = 0;
         _speechBlocks = 0;
         _watchdogSilenceBlocks = 0;
+        _joinWaiting = false;
+        _joinSilenceBlocks = 0;
+        _pendingText = null;
         CancelPreview();
         _turnBuffer.Reset();
         ResetBargeInState();

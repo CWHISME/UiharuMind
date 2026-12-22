@@ -98,4 +98,7 @@ public interface IRealtimeVoiceService
 
     /// <summary>手动打断当前回复</summary>
     Task RequestInterrupt();
+
+    /// <summary>立刻发送当前话轮：Listening 直接提交；Thinking/Speaking 则打断并以忙态收集到的语音开新话轮提交</summary>
+    Task RequestForceSend();
 }

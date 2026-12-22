@@ -52,8 +52,9 @@ public sealed record AudioSynthesisRequest(string Text, string? Voice = null, fl
 
 /// <summary>一次合成结果：字节流 + 格式。流由调用方负责释放；Pcm16 时 <see cref="SampleRateHz"/> 必填</summary>
 /// <param name="PlaybackSpeed">合成时没能变的语速，播放时补（变速不变调）；模型自己会变速的为 1</param>
+/// <param name="Channels">Pcm16 裸流的声道数；1 为单声道，2 为交错双声道</param>
 public sealed record AudioSynthesisResult(Stream Audio, EAudioFormat Format, int? SampleRateHz = null,
-    float PlaybackSpeed = 1f);
+    float PlaybackSpeed = 1f, int Channels = 1);
 
 /// <summary>一次听写请求：音频流 + 格式。流由调用方负责释放</summary>
 /// <param name="Audio">音频流</param>

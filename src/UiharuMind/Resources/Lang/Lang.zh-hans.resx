@@ -6766,7 +6766,7 @@
         <value>点一下听写，长按开始实时语音对话</value>
     </data>
     <data name="RealtimeMicActiveTip" xml:space="preserve">
-        <value>实时语音进行中，点一下结束</value>
+        <value>实时语音进行中：点一下立刻发送，长按结束</value>
     </data>
     <data name="RealtimeStateIdle" xml:space="preserve">
         <value>在听</value>

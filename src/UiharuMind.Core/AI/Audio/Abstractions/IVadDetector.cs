@@ -27,8 +27,14 @@ public interface IVadSession : IAsyncDisposable
     /// <summary>输入积压丢帧数（排障用 vad_overflow）；不实现的为 0</summary>
     long OverflowFrames => 0;
 
+    /// <summary>会话内部状态诊断串（排障用，如门限/底噪/是否在说话）；不实现的返回 null</summary>
+    string? DescribeState() => null;
+
     /// <summary>结束当前流（退出时用）：关闭输入、清理资源</summary>
     ValueTask CompleteAsync(CancellationToken cancellationToken);
+
+    /// <summary>VAD 当前是否处于「说话中」（未发 SpeechEnded）；不实现的为 false</summary>
+    bool IsSpeaking => false;
 }
 
 /// <summary>能开流式 VAD 会话的实现</summary>
@@ -45,5 +51,5 @@ public interface IVadDetector
 /// <param name="ResumeSpeechMs">说话中需连续这么久的语音才算真的重新开口（能量 VAD 用）</param>
 public sealed record VadOptions(
     float Threshold = 0.5f, int SmoothWindowMs = 50, int MinSpeechMs = 150,
-    int MinSilenceMs = 300, int MaxSpeechMs = 20_000, int SpeechStartPadMs = 50, int PreRollMs = 300,
+    int MinSilenceMs = 300, int MaxSpeechMs = 30_000, int SpeechStartPadMs = 50, int PreRollMs = 300,
     int ResumeSpeechMs = 350);

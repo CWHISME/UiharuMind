@@ -24,13 +24,13 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     public int VadSmoothWindowMs { get; set; } = 50;
 
     /// <summary>起音确认最短语音（毫秒）</summary>
-    public int VadMinSpeechMs { get; set; } = 250;
+    public int VadMinSpeechMs { get; set; } = 150;
 
     /// <summary>VAD 静音边界（毫秒）</summary>
     public int VadMinSilenceMs { get; set; } = 400;
 
-    /// <summary>最长话轮（毫秒）</summary>
-    public int VadMaxSpeechMs { get; set; } = 20_000;
+    /// <summary>最长话轮（毫秒；对齐 MostStar max_voice=30 s）</summary>
+    public int VadMaxSpeechMs { get; set; } = 30_000;
 
     /// <summary>起音前保留的音频（毫秒）</summary>
     public int PreRollMs { get; set; } = 300;
@@ -80,8 +80,8 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     /// </summary>
     public int[] BusyRetryDelaysMs { get; set; } = [150, 300, 600];
 
-    /// <summary>仅整段回退时可选的预览识别（只进字幕，不提交）</summary>
-    public bool PreviewTranscribeEnabled { get; set; }
+    /// <summary>仅整段回退时可选的预览识别（只进字幕，不提交）；默认开，说话时就能看到字幕</summary>
+    public bool PreviewTranscribeEnabled { get; set; } = true;
 
     /// <summary>长按后是否弹确认框（默认始终弹）</summary>
     public bool ConfirmOnStart { get; set; } = true;
@@ -98,11 +98,20 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     /// <summary>M3 不做文本复核的极速打断（默认关）</summary>
     public bool BargeInFastMode { get; set; }
 
+    /// <summary>
+    /// 话语组装：识别文本未结构闭合时等用户继续说的窗口（毫秒）；窗口内再开口就拼成同一话轮，
+    /// 到点仍无语音就提交已有文本。0 表示不做组装（静音到点即提交）。
+    /// </summary>
+    public int UtteranceJoinGapMs { get; set; } = 3000;
+
     /// <summary>M3 播报首块音频入队后不判抢话的保护窗（毫秒）</summary>
     public int BargeInGuardMs { get; set; } = 150;
 
     /// <summary>M3 抢话候选段的最长收集时长（毫秒，含 pre-roll 之外的语音部分）</summary>
     public int BargeInCandidateMaxMs { get; set; } = 1200;
+
+    /// <summary>ButtonOnly 忙态候选（供「按一下强制发送」用）最长收集时长（毫秒，够说一整句）</summary>
+    public int ButtonBargeCandidateMaxMs { get; set; } = 15_000;
 
     /// <summary>M3 可选能量门限：候选段峰值块电平低于它就不送复核；0 表示关闭（默认）</summary>
     public float BargeInEnergyGateLevel { get; set; }

@@ -48,14 +48,20 @@ public class RealtimeVoiceSessionTests
 
         public AudioRouter Router { get; }
 
-        public Harness(params bool[] vadScript)
+        public Harness(params bool[] vadScript) : this(vadScript, AudioSettingConfig.Current,
+            AudioServiceSettingConfig.Current)
+        {
+        }
+
+        public Harness(bool[] vadScript, AudioSettingConfig audioSettings, AudioServiceSettingConfig services)
         {
             Player = new FakeStreamingAudioPlayer(Output);
             Vad = new FakeVadDetector(vadScript);
-            Router = new AudioRouter(() => FallbackProvider, AudioSettingConfig.Current,
-                AudioServiceSettingConfig.Current, hasLocal: (_, _) => true);
+            Router = new AudioRouter(() => FallbackProvider, audioSettings, services,
+                _ => FallbackProvider, hasLocal: (_, _) => true);
+            Settings.UtteranceJoinGapMs = 0; // 老用例保持「静音到点即提交」；组装用例自己设窗口
             Session = new RealtimeVoiceSession(
-                Capture, Player, Router, () => Vad, () => Transcriber, () => Synth,
+                Capture, Player, Router, () => Vad, () => Transcriber, provider => provider.IsLocal ? Synth : null,
                 Settings, Binding, action => action(),
                 OnState, _ => Interlocked.Increment(ref _levelCount), OnTranscript);
         }
@@ -358,6 +364,13 @@ public class RealtimeVoiceSessionTests
         await h.WaitForStateAsync(ERealtimeVoiceState.Speaking).WaitAsync(Timeout);
         await h.PushSilenceFramesAsync(10); // 越过首块 150 ms 保护窗
         return h;
+    }
+
+    private static async Task PushUntilAsync(Harness h, Func<bool> condition, string message)
+    {
+        using CancellationTokenSource cts = new(Timeout);
+        while (!condition() && !cts.IsCancellationRequested) await h.PushSilenceFramesAsync(1);
+        Assert.True(condition(), message);
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, string message)
@@ -694,6 +707,339 @@ public class RealtimeVoiceSessionTests
         await PushUntilSubmittedAsync(h, 2);
         Assert.Equal("新话轮识别", h.Binding.SubmittedTexts[1]);
         h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    // ---- 以文字为准 + 话语组装（join 窗口）----
+
+    /// <summary>结构闭合的文本：识别完立即提交，不进 join 窗口</summary>
+    [Fact]
+    public async Task Utterance_ClosedText_SubmitsImmediately()
+    {
+        Harness h = new(true, false);
+        h.Settings.UtteranceJoinGapMs = 3000;
+        h.FallbackProvider.TranscribedText = "测试识别吗？";
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        h.Vad.LastSession!.EmitSpeech(false);
+        await PushUntilSubmittedAsync(h, 1);
+        Assert.Equal("测试识别吗？", h.Binding.SubmittedTexts[0]);
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>未闭合文本进 join 窗口：窗口内没再说话，到点提交已有文本</summary>
+    [Fact]
+    public async Task Utterance_OpenText_EntersJoinWindow_ThenCommitsOnTimeout()
+    {
+        Harness h = new(true, false);
+        h.Settings.UtteranceJoinGapMs = 200; // 10 块
+        h.FallbackProvider.TranscribedText = "你可以先查一下当";
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        h.Vad.LastSession!.EmitSpeech(false);
+
+        await PushUntilAsync(h, () => h.States.Count(s => s == ERealtimeVoiceState.Listening) >= 2,
+            $"未进入 join 窗口，状态序列 [{string.Join(",", h.States)}]");
+        Assert.Empty(h.Binding.SubmittedTexts);
+
+        await h.PushSilenceFramesAsync(12); // 超过 200 ms 窗口
+        await WaitUntilAsync(() => h.Binding.SubmittedTexts.Count == 1, "join 窗口到点未提交");
+        Assert.Equal("你可以先查一下当", h.Binding.SubmittedTexts[0]);
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>未闭合进窗口后用户再开口：前后两段 PCM 拼成同一话轮，重新识别后提交合并文本</summary>
+    [Fact]
+    public async Task Utterance_NewSpeechInJoinWindow_MergesAndSubmits()
+    {
+        Harness h = new(true, false);
+        h.Settings.UtteranceJoinGapMs = 3000;
+        h.FallbackProvider.TranscribedText = "你可以先查一下当";
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        h.Vad.LastSession!.EmitSpeech(false);
+
+        await PushUntilAsync(h, () => h.States.Count(s => s == ERealtimeVoiceState.Listening) >= 2,
+            $"未进入 join 窗口，状态序列 [{string.Join(",", h.States)}]");
+        Assert.Empty(h.Binding.SubmittedTexts);
+
+        // 窗口内继续说话，说完后给出闭合的合并文本
+        h.FallbackProvider.TranscribedText = "你可以先查一下当前版本吗？";
+        h.Vad.LastSession.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(2);
+        h.Vad.LastSession.EmitSpeech(false);
+        await PushUntilSubmittedAsync(h, 1);
+
+        Assert.Single(h.Binding.SubmittedTexts);
+        Assert.Equal("你可以先查一下当前版本吗？", h.Binding.SubmittedTexts[0]);
+        lock (h.FallbackProvider.Transcriptions)
+        {
+            Assert.Equal(2, h.FallbackProvider.Transcriptions.Count);
+            // 第二次识别覆盖合并后的 PCM（含上一段），字节数更大
+            Assert.True(h.FallbackProvider.Transcriptions[1].Length > h.FallbackProvider.Transcriptions[0].Length);
+        }
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>噪声/附和词不提交也不提示；空文本维持「没听清」</summary>
+    [Theory]
+    [InlineData("嗯嗯")]
+    [InlineData("咳")]
+    public async Task Utterance_NoiseOrAck_DroppedWithoutSubmit(string text)
+    {
+        Harness h = new(true, false);
+        h.Settings.UtteranceJoinGapMs = 3000;
+        h.FallbackProvider.TranscribedText = text;
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        h.Vad.LastSession!.EmitSpeech(false);
+
+        await PushUntilAsync(h, () => h.States.Count(s => s == ERealtimeVoiceState.Idle) >= 2,
+            $"噪声/附和词未回 Idle，状态序列 [{string.Join(",", h.States)}]");
+        Assert.Empty(h.Binding.SubmittedTexts);
+        Assert.DoesNotContain(h.Transcripts, t => t.Contains("已发送"));
+        await h.Session.StopAsync();
+    }
+
+    [Fact]
+    public async Task Utterance_EmptyText_StillNotHeard()
+    {
+        Harness h = new(true, false);
+        h.Settings.UtteranceJoinGapMs = 3000;
+        h.FallbackProvider.TranscribedText = "";
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        h.Vad.LastSession!.EmitSpeech(false);
+
+        await PushUntilAsync(h, () => h.States.Count(s => s == ERealtimeVoiceState.Idle) >= 2,
+            $"空识别未回 Idle，状态序列 [{string.Join(",", h.States)}]");
+        Assert.Empty(h.Binding.SubmittedTexts);
+        Assert.Contains(h.Transcripts, t => t.Contains("没听清"));
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>20 s 硬上限：未闭合文本也不会无限挂着，到点直接提交</summary>
+    [Fact]
+    public async Task Utterance_HardMaxSpeech_StillSubmitsOpenText()
+    {
+        Harness h = new(true, false);
+        h.Settings.UtteranceJoinGapMs = 3000;
+        h.Settings.VadMaxSpeechMs = 400; // 20 块
+        h.FallbackProvider.TranscribedText = "你可以先查一下当";
+        await h.Session.StartAsync(CancellationToken.None);
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(2);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        await h.PushSilenceFramesAsync(30);
+
+        await h.Binding.Submitted.WaitAsync(Timeout);
+        Assert.Equal("你可以先查一下当", h.Binding.SubmittedTexts[0]);
+        await h.Session.StopAsync();
+    }
+
+    // ---- 强行发送（按一下听写按钮）与 ButtonOnly 忙态候选 ----
+
+    /// <summary>Listening 强行发送：跳过闭合判定/join 窗口，立即提交</summary>
+    [Fact]
+    public async Task ForceSend_Listening_SubmitsImmediatelySkippingJoin()
+    {
+        Harness h = new(true, false);
+        h.Settings.UtteranceJoinGapMs = 3000;
+        h.FallbackProvider.TranscribedText = "你可以先查一下当"; // 未闭合
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+
+        await h.Session.RequestForceSendAsync();
+        await h.Binding.Submitted.WaitAsync(Timeout);
+        Assert.Equal("你可以先查一下当", h.Binding.SubmittedTexts[0]);
+        Assert.Equal(1, h.States.Count(s => s == ERealtimeVoiceState.Listening)); // 没进 join 窗口重开 Listening
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>join 窗口内强行发送：直接提交已有文本，不等窗口到点</summary>
+    [Fact]
+    public async Task ForceSend_InJoinWindow_CommitsPendingTextImmediately()
+    {
+        Harness h = new(true, false);
+        h.Settings.UtteranceJoinGapMs = 3000;
+        h.FallbackProvider.TranscribedText = "你可以先查一下当";
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        h.Vad.LastSession!.EmitSpeech(false);
+        await PushUntilAsync(h, () => h.States.Count(s => s == ERealtimeVoiceState.Listening) >= 2,
+            "未进入 join 窗口");
+        Assert.Empty(h.Binding.SubmittedTexts);
+
+        await h.Session.RequestForceSendAsync();
+        await WaitUntilAsync(() => h.Binding.SubmittedTexts.Count == 1, "join 窗口强行发送未提交");
+        Assert.Equal("你可以先查一下当", h.Binding.SubmittedTexts[0]);
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>Speaking 有 ButtonOnly 忙态候选：打断并把候选强制提交成新话轮</summary>
+    [Fact]
+    public async Task ForceSend_SpeakingWithCandidate_InterruptsAndSubmits()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.ButtonOnly);
+        h.FallbackProvider.TranscribedText = "新话轮识别。";
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(10); // ButtonOnly 忙态候选收集
+
+        await h.Session.RequestForceSendAsync();
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.Binding.SubmittedTexts.Count == 2,
+            $"忙态强行发送未完成，状态序列 [{string.Join(",", h.States)}]");
+        Assert.Equal("新话轮识别。", h.Binding.SubmittedTexts[1]);
+        Assert.True(h.Output.ClearCount >= 1);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>Speaking 无候选：只打断回 Idle，不提交</summary>
+    [Fact]
+    public async Task ForceSend_SpeakingWithoutCandidate_OnlyInterrupts()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错");
+
+        await h.Session.RequestForceSendAsync();
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Idle,
+            "无候选强行发送未回到 Idle");
+        Assert.Single(h.Binding.SubmittedTexts);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>ButtonOnly 候选跨 VAD SpeechEnded 保留，再起音继续累积；强制发送时带上两段音频</summary>
+    [Fact]
+    public async Task ButtonOnly_CandidateRetainedAcrossVadEnd_AndForceSend()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.ButtonOnly);
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(8);
+        h.Vad.LastSession.EmitSpeech(false); // VAD 结束不丢候选
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(20); // 静音期间不累积也不丢弃
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
+
+        h.Vad.LastSession.EmitSpeech(true); // 再起音继续累积同一候选
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(8);
+        h.FallbackProvider.TranscribedText = "两段合并。";
+
+        await h.Session.RequestForceSendAsync();
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.Binding.SubmittedTexts.Count == 2,
+            "ButtonOnly 候选续接后强行发送未完成");
+        Assert.Equal("两段合并。", h.Binding.SubmittedTexts[1]);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>忙态候选识别出来只是附和/过短：不提交，只打断</summary>
+    [Fact]
+    public async Task ForceSend_SpeakingCandidateTooShort_DoesNotSubmit()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.ButtonOnly);
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(10);
+        h.FallbackProvider.TranscribedText = "嗯";
+
+        await h.Session.RequestForceSendAsync();
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Idle,
+            $"候选过短时未只打断，状态序列 [{string.Join(",", h.States)}]");
+        Assert.Single(h.Binding.SubmittedTexts);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>回复结束回 Idle 时 VAD 还在说话且 ButtonOnly 候选有音频：接成新话轮回 Listening</summary>
+    [Fact]
+    public async Task ReplyEnds_WhileVadSpeaking_ResumesListeningWithCandidate()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.ButtonOnly);
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(12); // 忙态候选有音频，VAD 仍 IsSpeaking
+        h.FallbackProvider.TranscribedText = "播报中说的话。";
+
+        h.Binding.ReleaseChunks(); // 回复结束 → drain → 回 Idle 前尝试接续
+        await WaitUntilAsync(() => h.States.Count(s => s == ERealtimeVoiceState.Listening) >= 2,
+            $"未按候选接回 Listening，状态序列 [{string.Join(",", h.States)}]");
+        Assert.Single(h.Binding.SubmittedTexts);
+
+        h.Vad.LastSession.EmitSpeech(false);
+        await PushUntilSubmittedAsync(h, 2);
+        Assert.Equal("播报中说的话。", h.Binding.SubmittedTexts[1]);
+        await h.Session.StopAsync();
+    }
+
+    // ---- 流式 TTS 双声道修复 ----
+
+    private static async Task SubmitAndWaitForSpeechAsync(Harness h)
+    {
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(4);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        await h.Session.RequestCommitAsync();
+        using CancellationTokenSource cts = new(Timeout);
+        while (h.Output.EnqueueCount == 0 && !cts.IsCancellationRequested) await Task.Delay(10);
+        Assert.True(h.Output.EnqueueCount > 0, "回复音频没有入队");
+    }
+
+    /// <summary>
+    /// audio.cpp 流式 TTS 输出双声道交错 PCM：按单声道连续解码会音高降八度 + 时长翻倍
+    /// </summary>
+    [Fact]
+    public async Task StreamingTts_StereoPcm_EnqueuesMonoFrames_AndPassesConfiguredVoice()
+    {
+        Harness h = new(true);
+        h.Synth.Channels = 2;
+        h.Binding.ReplyStyle = new SpeechStyle { Voice = "设置的音色" };
+        h.Binding.ReplyChunks = ["一句回复"];
+        await SubmitAndWaitForSpeechAsync(h);
+
+        // 假合成回 1280 字节 = 320 个双声道帧，按单声道解会入队 640 个采样
+        Assert.Equal(320, h.Output.TotalSamplesEnqueued);
+        Assert.Equal("设置的音色", Assert.Single(h.Synth.Requests).Voice);
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>
+    /// 默认 TTS 配成在线服务（带自己的音色）时，不能被本地流式绕开：走句子级用配置的服务合成
+    /// </summary>
+    [Fact]
+    public async Task ConfiguredOnlineTts_UsesItsProvider_InsteadOfLocalStreaming()
+    {
+        AudioServiceSettingConfig services = new();
+        services.Services.Add(new AudioServiceInfo
+        {
+            Name = "Online", Task = EAudioCapability.Tts,
+            Endpoint = "https://example.invalid/v1", ModelId = "tts-1"
+        });
+        AudioSettingConfig audio = new() { PreferredTtsProviderId = "service:Online" };
+        Harness h = new([true], audio, services);
+        h.FallbackProvider.IsLocal = false; // 在线 provider 不支持 audio.cpp 的流式扩展
+        h.Binding.ReplyChunks = ["一句回复"];
+        await SubmitAndWaitForSpeechAsync(h);
+
+        Assert.Empty(h.Synth.Requests);
+        Assert.Single(h.FallbackProvider.Requests);
         await h.Session.StopAsync();
     }
 }

@@ -1,9 +1,20 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using Microsoft.Extensions.DependencyInjection;
 using UiharuMind.App.Tests.TestDoubles;
 using UiharuMind.Features.Audio;
 using UiharuMind.Features.Conversation;
+using UiharuMind.Features.Conversation.View;
+using UiharuMind.Shared.Controls;
+using UiharuMind.Shared.Services;
 
 namespace UiharuMind.App.Tests.Headless;
 
@@ -58,6 +69,44 @@ public class ConversationSwitchRealtimeTests
 
         public Task RequestCommit() => Task.CompletedTask;
         public Task RequestInterrupt() => Task.CompletedTask;
+        public Task RequestForceSend() => Task.CompletedTask;
+    }
+
+    private sealed class FakeDictation : IDictationService
+    {
+        public EDictationState State => EDictationState.Idle;
+        public IDictationTarget? Target => null;
+        public IDictationTarget? FocusedTarget => null;
+        public float Level => 0;
+        public event Action? StateChanged;
+        public event Action? LevelChanged;
+        public void Focus(IDictationTarget target) { }
+        public void Forget(IDictationTarget target) { }
+        public bool Start(IDictationTarget target) => true;
+        public Task StopAsync() => Task.CompletedTask;
+        public void Cancel() { }
+    }
+
+    private static IServiceProvider? SetServices(IServiceProvider services)
+    {
+        Type appType = typeof(ConversationViewModel).Assembly.GetType("UiharuMind.App")!;
+        var prop = appType.GetProperty("Services", BindingFlags.Public | BindingFlags.Static)!;
+        var previous = (IServiceProvider?)prop.GetValue(null);
+        prop.SetValue(null, services);
+        return previous;
+    }
+
+    private static Window ShowConversation(ConversationViewModel vm)
+    {
+        ConversationView view = new();
+        Window window = new() { Width = 900, Height = 640, Content = view };
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        view.DataContext = vm;
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        return window;
     }
 
     [Fact]
@@ -95,14 +144,60 @@ public class ConversationSwitchRealtimeTests
     public void Composer_IsOnlyDisabledForTheHostingConversation() => HeadlessUi.Run(() =>
     {
         FakeRealtime service = new();
-        using ConversationViewModel host = new(new RecordingMessageService());
-        host.AttachRealtimeVoice(service);
-        service.Start(host.CreateRealtimeBinding());
+        IServiceProvider services = new ServiceCollection()
+            .AddSingleton<IDictationService>(new FakeDictation())
+            .AddSingleton<IRealtimeVoiceService>(service)
+            .AddSingleton<IMessageService>(new RecordingMessageService())
+            .BuildServiceProvider();
+        IServiceProvider? previous = SetServices(services);
+        try
+        {
+            using ConversationViewModel host = new(new RecordingMessageService());
+            host.AttachRealtimeVoice(service);
+            service.Start(host.CreateRealtimeBinding());
 
-        using ConversationViewModel bystander = new(new RecordingMessageService());
-        bystander.AttachRealtimeVoice(service);
+            using ConversationViewModel bystander = new(new RecordingMessageService());
+            bystander.AttachRealtimeVoice(service);
 
-        Assert.True(host.IsRealtimeVoiceActive);
-        Assert.False(bystander.IsRealtimeVoiceActive); // 别的会话正实时，不该把这一份的输入框也锁住
+            Assert.True(host.IsRealtimeVoiceActive);
+            Assert.False(bystander.IsRealtimeVoiceActive); // 别的会话正实时，不该把这一份的输入框也锁住
+
+            // 真实控件：宿主会话里麦克风仍有效可用、其余工具按钮被禁用；旁观会话不受影响
+            Window hostWindow = ShowConversation(host);
+            try
+            {
+                ComposerToolRow hostRow = hostWindow.GetVisualDescendants().OfType<ComposerToolRow>().First();
+                ContentControl hostMic = hostRow.FindControl<ContentControl>("DictationButton")!;
+                Assert.True(hostMic.IsEffectivelyEnabled, "实时宿主会话的麦克风应有效启用");
+                List<ThemedIconButton> hostOthers = hostRow.GetVisualDescendants().OfType<ThemedIconButton>()
+                    .Where(b => !hostMic.IsVisualAncestorOf(b)).ToList();
+                Assert.NotEmpty(hostOthers);
+                Assert.All(hostOthers, b => Assert.False(b.IsEffectivelyEnabled));
+            }
+            finally
+            {
+                hostWindow.Close();
+            }
+
+            Window bystanderWindow = ShowConversation(bystander);
+            try
+            {
+                ComposerToolRow row = bystanderWindow.GetVisualDescendants().OfType<ComposerToolRow>().First();
+                ContentControl mic = row.FindControl<ContentControl>("DictationButton")!;
+                Assert.True(mic.IsEffectivelyEnabled);
+                ThemedIconButton? settings = row.GetVisualDescendants().OfType<ThemedIconButton>()
+                    .FirstOrDefault(b => !mic.IsVisualAncestorOf(b));
+                Assert.NotNull(settings);
+                Assert.True(settings!.IsEffectivelyEnabled);
+            }
+            finally
+            {
+                bystanderWindow.Close();
+            }
+        }
+        finally
+        {
+            SetServices(previous!);
+        }
     });
 }

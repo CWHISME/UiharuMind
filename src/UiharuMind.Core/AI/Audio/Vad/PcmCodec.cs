@@ -27,6 +27,28 @@ public static class PcmCodec
         }
     }
 
+    /// <summary>交错 PCM16LE 转单声道 float；双声道按左右均值，不完整尾帧留给调用方拼接</summary>
+    /// <param name="pcm16Le">原始字节</param>
+    /// <param name="destination">单声道采样输出</param>
+    /// <param name="channels">声道数（1 或 2）</param>
+    /// <returns>写入的采样数</returns>
+    public static int Pcm16LeToMono(ReadOnlySpan<byte> pcm16Le, Span<float> destination, int channels)
+    {
+        if (channels is < 1 or > 2) throw new ArgumentOutOfRangeException(nameof(channels));
+        int frames = pcm16Le.Length / (2 * channels);
+        int count = Math.Min(frames, destination.Length);
+        for (int i = 0; i < count; i++)
+        {
+            int offset = i * 2 * channels;
+            float sum = 0;
+            for (int c = 0; c < channels; c++)
+                sum += BinaryPrimitives.ReadInt16LittleEndian(pcm16Le.Slice(offset + c * 2, 2));
+            destination[i] = sum / (channels * (float)short.MaxValue);
+        }
+
+        return count;
+    }
+
     /// <summary>float 采样换算成 float 量纲的 RMS（0..1）</summary>
     public static float Rms(ReadOnlySpan<float> samples)
     {

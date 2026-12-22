@@ -18,6 +18,7 @@ public sealed class DictationHotkey : IDisposable
     private readonly Action<Action> _post;
     private readonly Func<TimeSpan> _clock;
     private readonly IDictationTarget? _otherApps;
+    private readonly IRealtimeVoiceService? _realtime;
     private TimeSpan _pressedAt;
     private bool _isHolding; //这一路是按住说话开的（不是按钮开的）
 
@@ -26,9 +27,10 @@ public sealed class DictationHotkey : IDisposable
     /// <param name="settings">取设置</param>
     /// <param name="post">切回界面线程（钩子在后台线程上回调）</param>
     /// <param name="otherApps">别的应用在前台时的去向；null 不支持</param>
+    /// <param name="realtime">实时语音服务；进行中时热键改作「立刻发送」</param>
     public DictationHotkey(InputManager input, IDictationService service, Func<SettingConfig> settings,
-        Action<Action> post, IDictationTarget? otherApps = null)
-        : this(service, settings, post, () => TimeSpan.FromMilliseconds(Environment.TickCount64), otherApps)
+        Action<Action> post, IDictationTarget? otherApps = null, IRealtimeVoiceService? realtime = null)
+        : this(service, settings, post, () => TimeSpan.FromMilliseconds(Environment.TickCount64), otherApps, realtime)
     {
         _input = input;
         input.EventOnKeyDown += OnKeyDown;
@@ -39,9 +41,10 @@ public sealed class DictationHotkey : IDisposable
     /// 不挂钩子（测试直接喂按键）
     /// </summary>
     internal DictationHotkey(IDictationService service, Func<SettingConfig> settings, Action<Action> post,
-        Func<TimeSpan> clock, IDictationTarget? otherApps = null)
+        Func<TimeSpan> clock, IDictationTarget? otherApps = null, IRealtimeVoiceService? realtime = null)
     {
         _otherApps = otherApps;
+        _realtime = realtime;
         _service = service;
         _settings = settings;
         _post = post;
@@ -58,6 +61,12 @@ public sealed class DictationHotkey : IDisposable
     internal void OnKeyDown(KeyCode key)
     {
         if (!IsHoldKey(key)) return;
+        // 实时语音进行中：热键接管为「强行发送」，不启动听写、不置 holding（KeyUp 自然空操作）
+        if (_realtime?.IsActive == true)
+        {
+            _post(() => _ = _realtime!.RequestForceSend());
+            return;
+        }
         _post(() =>
         {
             if (PickTarget() is not { } target || !_service.Start(target)) return;

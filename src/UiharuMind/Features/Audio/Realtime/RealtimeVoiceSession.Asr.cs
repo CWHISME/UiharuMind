@@ -17,9 +17,9 @@ internal sealed partial class RealtimeVoiceSession
 {
     private const int SegmentTranscribeTimeoutMs = 30_000; // 整段识别整条请求的上限（模型加载可能很慢）
     private const int Pcm16BytesPerMs = 16000 / 1000 * 2; // 16 kHz 单声道 PCM16：每毫秒 32 字节
-    private const int PreviewIntervalMs = 1200; // 预览识别节拍（方案 7.5）
-    private const int PreviewTailMs = 6000; // 只识别当前话轮尾部这么长
-    private const int PreviewMinMs = 600; // 太短识别没意义，白占 ASR 锁
+    private const int PreviewIntervalMs = 700; // 预览识别节拍（刷新更快）
+    private const int PreviewTailMs = 3000; // 只识别当前话轮尾部这么长
+    private const int PreviewMinMs = 400; // 太短识别没意义，白占 ASR 锁
     private const int PreviewDrainWaitMs = 500; // 提交时等预览退出上限：超时也不挡最终识别
 
     private RealtimeLiveAsrTurn? _asrTurn; // 泵独占：当前话轮的 live 识别

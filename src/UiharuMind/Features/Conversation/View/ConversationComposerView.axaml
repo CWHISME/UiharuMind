@@ -87,8 +87,7 @@
                 </TextBox.KeyBindings>
             </TextBox>
 
-            <view:ComposerToolRow Grid.Row="4" Name="ToolRow"
-                                   IsEnabled="{Binding !IsRealtimeVoiceActive}" />
+            <view:ComposerToolRow Grid.Row="4" Name="ToolRow" />
         </Grid>
     </Border>
 </UserControl>

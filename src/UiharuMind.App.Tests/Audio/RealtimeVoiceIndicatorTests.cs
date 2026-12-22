@@ -49,6 +49,7 @@ public class RealtimeVoiceIndicatorTests
         }
         public Task RequestCommit() { CommitCount++; return Task.CompletedTask; }
         public Task RequestInterrupt() { InterruptCount++; return Task.CompletedTask; }
+        public Task RequestForceSend() { CommitCount++; return Task.CompletedTask; }
         public void RaiseStateChanged() => StateChanged?.Invoke();
     }
 

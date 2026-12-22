@@ -51,8 +51,9 @@ public partial class RealtimeVoiceViewData : ObservableObject, IDisposable
     /// <summary>是否有降级提示</summary>
     public bool HasNotice => NoticeText.Length > 0;
 
-    /// <summary>能否手动提交（仅 Listening）</summary>
-    public bool CanCommit => _service.State == ERealtimeVoiceState.Listening;
+    /// <summary>能否立刻发送（Listening 直接提交；Thinking/Speaking 打断并提交忙态语音）</summary>
+    public bool CanCommit => _service.State is ERealtimeVoiceState.Listening or ERealtimeVoiceState.Thinking
+        or ERealtimeVoiceState.Speaking;
 
     /// <summary>能否打断（Thinking/Speaking）</summary>
     public bool CanInterrupt => _service.State is ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking;
@@ -60,9 +61,9 @@ public partial class RealtimeVoiceViewData : ObservableObject, IDisposable
     /// <summary>是否有可选操作（立刻发送/打断）；都没有时整行收起，避免空占位</summary>
     public bool HasAction => CanCommit || CanInterrupt;
 
-    /// <summary>立刻提交</summary>
+    /// <summary>立刻发送（忙态则先打断并提交忙态语音）</summary>
     [RelayCommand(CanExecute = nameof(CanCommit))]
-    private async Task Commit() => await _service.RequestCommit();
+    private async Task Commit() => await _service.RequestForceSend();
 
     /// <summary>打断</summary>
     [RelayCommand(CanExecute = nameof(CanInterrupt))]

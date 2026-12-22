@@ -18,13 +18,14 @@ namespace UiharuMind.Features.Audio;
 internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
 {
     private const int BlockMs = 20; // 泵的块时长（320 采样 @16 kHz）
+    private const int VadDiagIntervalMs = 5000; // 无 VAD 事件时的诊断打点间隔
 
     private readonly IAudioCapture _capture;
     private readonly IStreamingAudioPlayer _player;
     private readonly AudioRouter _router;
     private readonly Func<IVadDetector> _vadFactory;
     private readonly Func<IStreamingTranscriber?> _transcriberFactory;
-    private readonly Func<IStreamingAudioSynthesizer?> _synthesizerFactory;
+    private readonly Func<IAudioProvider, IStreamingAudioSynthesizer?> _synthesizerFactory;
     private readonly RealtimeVoiceSettingConfig _settings;
     private readonly RealtimeVoiceMetrics _metrics;
     private readonly IRealtimeVoiceBinding _binding;
@@ -43,6 +44,8 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
 
     private int _generation; // 提交/打断/退出时自增，任何在途回调回来先比对
     private long _sessionStartTick; // 会话启动时刻（起音日志的 elapsed_ms 用）
+    private long _lastVadEventTick; // 最近一次 VAD 事件时刻（泵独占）
+    private long _lastVadDiagTick; // 最近一次 vad_state 诊断打点（泵独占）
     private CancellationTokenSource? _turnCts; // 持 _turnGate 访问
     private volatile ERealtimeVoiceState _state = ERealtimeVoiceState.Idle;
     private IAudioOutput? _output;
@@ -72,7 +75,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
     public RealtimeVoiceSession(
         IAudioCapture capture, IStreamingAudioPlayer player, AudioRouter router,
         Func<IVadDetector> vadFactory, Func<IStreamingTranscriber?> transcriberFactory,
-        Func<IStreamingAudioSynthesizer?> synthesizerFactory, RealtimeVoiceSettingConfig settings,
+        Func<IAudioProvider, IStreamingAudioSynthesizer?> synthesizerFactory, RealtimeVoiceSettingConfig settings,
         IRealtimeVoiceBinding binding, Action<Action> post,
         Action<ERealtimeVoiceState> onState, Action<double> onLevel, Action<string> onTranscript)
     {
@@ -91,7 +94,8 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
         _onTranscript = onTranscript;
         _turnBuffer = new PcmTurnBuffer(preRollMs: settings.PreRollMs, maxUtteranceMs: settings.VadMaxSpeechMs);
         _bargeBuffer = new PcmTurnBuffer(preRollMs: settings.PreRollMs,
-            maxUtteranceMs: settings.PreRollMs + Math.Max(settings.BargeInCandidateMaxMs, 1000));
+            maxUtteranceMs: settings.PreRollMs + Math.Max(Math.Max(settings.BargeInCandidateMaxMs,
+                settings.ButtonBargeCandidateMaxMs), 1000));
         _pcmQueue = Channel.CreateBounded<float[]>(
             new BoundedChannelOptions(256)
             {
@@ -106,6 +110,8 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _sessionStartTick = Environment.TickCount64;
+        _lastVadEventTick = _sessionStartTick;
+        _lastVadDiagTick = _sessionStartTick;
         _output = await _player.OpenAsync(cancellationToken).ConfigureAwait(false);
         IVadDetector detector = _vadFactory();
         if (detector is EnergyVadDetector)
@@ -227,6 +233,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
                         DrainVadEvents(); // 同一块内到达的事件（VAD 可能同步写出）也及时处理
                         TickTurnEnding(level);
                         TickBargeIn(level);
+                        TickVadDiagnostics();
                     }
 
                     long now = Environment.TickCount64;
@@ -255,5 +262,15 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
     {
         _state = state;
         _post(() => _onState(state));
+    }
+
+    // 一段时间没有 VAD 事件时定期打一条内部状态（排障：是卡在 _speaking 还是门限抬太高）；持 _turnGate
+    private void TickVadDiagnostics()
+    {
+        long now = Environment.TickCount64;
+        if (now - _lastVadEventTick < VadDiagIntervalMs) return;
+        if (now - _lastVadDiagTick < VadDiagIntervalMs) return;
+        _lastVadDiagTick = now;
+        Log.Debug($"realtime vad_state state={_state} in_turn={_inTurn} {_vad?.DescribeState() ?? "n/a"}");
     }
 }

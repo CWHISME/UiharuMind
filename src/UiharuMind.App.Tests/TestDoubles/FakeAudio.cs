@@ -242,10 +242,16 @@ internal sealed class FakeVadSession(Queue<bool> script) : IVadSession
 
     public int PushCount { get; private set; }
 
+    /// <summary>VAD 当前是否在说话（EmitSpeech/PushAsync 脚本同步维护）</summary>
+    public bool IsSpeaking { get; private set; }
+
     /// <summary>按调用时序手动发一个 VAD 事件，用于精确控制多轮对话的起音/静音边界</summary>
-    public void EmitSpeech(bool started) =>
+    public void EmitSpeech(bool started)
+    {
+        IsSpeaking = started;
         _events.Writer.TryWrite(new VadEvent(
             started ? EVadEventKind.SpeechStarted : EVadEventKind.SpeechEnded, _index));
+    }
 
     public ValueTask PushAsync(ReadOnlyMemory<byte> pcm16Le, CancellationToken cancellationToken)
     {
@@ -253,6 +259,7 @@ internal sealed class FakeVadSession(Queue<bool> script) : IVadSession
         if (script.Count > 0)
         {
             bool started = script.Dequeue();
+            IsSpeaking = started;
             _events.Writer.TryWrite(new VadEvent(
                 started ? EVadEventKind.SpeechStarted : EVadEventKind.SpeechEnded, _index));
         }
@@ -337,6 +344,10 @@ internal sealed class FakeStreamingAudioSynthesizer : IStreamingAudioSynthesizer
 
     public int CallCount { get; private set; }
 
+    public List<AudioSynthesisRequest> Requests { get; } = [];
+
+    public int Channels { get; set; } = 1;
+
     /// <summary>为 true 时 SynthesizeStreamingAsync 卡住，直到取消（模拟抢话/打断取消）</summary>
     public bool Hold { get; set; }
 
@@ -351,11 +362,13 @@ internal sealed class FakeStreamingAudioSynthesizer : IStreamingAudioSynthesizer
         AudioSynthesisRequest request, CancellationToken cancellationToken)
     {
         CallCount++;
+        Requests.Add(request);
         if (Hold) await _gate.Task.WaitAsync(cancellationToken);
         if (Error != null) throw Error;
-        byte[] pcm = new byte[640];
+        byte[] pcm = new byte[640 * Channels];
         Stream stream = HoldAfterFirstChunk ? new GateAfterFirstReadStream(pcm, _gate.Task) : new MemoryStream(pcm);
-        return await Task.FromResult(new AudioSynthesisResult(stream, EAudioFormat.Pcm16, 16000));
+        return await Task.FromResult(new AudioSynthesisResult(stream, EAudioFormat.Pcm16, 16000,
+            Channels: Channels));
     }
 
     // 第一次读出数据后，后续读取等闸门

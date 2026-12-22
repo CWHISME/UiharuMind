@@ -35,8 +35,12 @@ public class RealtimeVoiceTests
         Assert.Equal(ECommitSilencePreset.Steady, settings.CommitSilencePreset);
         Assert.Equal(1200, settings.CommitSilenceMs);
         Assert.Equal(400, settings.VadMinSilenceMs);
-        Assert.Equal(250, settings.VadMinSpeechMs);
+        Assert.Equal(150, settings.VadMinSpeechMs);
+        Assert.Equal(30_000, settings.VadMaxSpeechMs);
         Assert.Equal(0.006f, settings.VadWatchdogSilenceLevel, 4);
+        Assert.Equal(3000, settings.UtteranceJoinGapMs);
+        Assert.True(settings.PreviewTranscribeEnabled);
+        Assert.Equal(15_000, settings.ButtonBargeCandidateMaxMs);
     }
 
     [Theory]

@@ -23,7 +23,7 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
     private readonly RealtimeVoiceGate _gate;
     private readonly Func<IVadDetector> _vadFactory;
     private readonly Func<IStreamingTranscriber?> _transcriberFactory;
-    private readonly Func<IStreamingAudioSynthesizer?> _synthesizerFactory;
+    private readonly Func<IAudioProvider, IStreamingAudioSynthesizer?> _synthesizerFactory;
     private readonly Action<Action> _post;
     private readonly RealtimeVoiceSettingConfig _settings;
     private readonly SemaphoreSlim _gateLock = new(1, 1);
@@ -40,7 +40,7 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
         IAudioCapture capture, IStreamingAudioPlayer player, AudioRouter router,
         IDictationService dictation, IReadAloudService readAloud, RealtimeVoiceGate gate,
         Action<Action> post, Func<IVadDetector> vadFactory, Func<IStreamingTranscriber?> transcriberFactory,
-        Func<IStreamingAudioSynthesizer?> synthesizerFactory, RealtimeVoiceSettingConfig settings)
+        Func<IAudioProvider, IStreamingAudioSynthesizer?> synthesizerFactory, RealtimeVoiceSettingConfig settings)
     {
         _capture = capture;
         _player = player;
@@ -185,6 +185,9 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
 
     /// <summary>手动打断</summary>
     public Task RequestInterrupt() => _session?.RequestInterruptAsync() ?? Task.CompletedTask;
+
+    /// <summary>立刻发送当前话轮（忙态则打断并提交忙态语音）</summary>
+    public Task RequestForceSend() => _session?.RequestForceSendAsync() ?? Task.CompletedTask;
 
     private void OnSessionState(ERealtimeVoiceState state)
     {

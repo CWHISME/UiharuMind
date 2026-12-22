@@ -68,6 +68,7 @@ public class ComposerMicViewDataTests
         public event Action<string>? Notice;
         public int StartCount { get; private set; }
         public int StopCount { get; private set; }
+        public int ForceSendCount { get; private set; }
         public IRealtimeVoiceBinding? LastBinding { get; private set; }
 
         public bool CanStart(out string? reason) { reason = null; return !IsActive; }
@@ -90,6 +91,7 @@ public class ComposerMicViewDataTests
         }
         public Task RequestCommit() => Task.CompletedTask;
         public Task RequestInterrupt() => Task.CompletedTask;
+        public Task RequestForceSend() { ForceSendCount++; return Task.CompletedTask; }
     }
 
     private sealed class Harness
@@ -173,12 +175,24 @@ public class ComposerMicViewDataTests
     }
 
     [Fact]
-    public async Task ShortPress_WhileRealtime_Stops()
+    public async Task ShortPress_WhileRealtime_ForceSends()
     {
         Harness h = new();
         h.Messages.ConfirmResult = true;
         await h.Mic.HoldCommand.ExecuteAsync(null); // 先进实时
-        await h.Mic.ToggleCommand.ExecuteAsync(null); // 短按退出
+        await h.Mic.ToggleCommand.ExecuteAsync(null); // 短按立刻发送
+        Assert.Equal(1, h.Realtime.ForceSendCount);
+        Assert.Equal(0, h.Realtime.StopCount);
+        Assert.True(h.Mic.IsRealtime);
+    }
+
+    [Fact]
+    public async Task Hold_WhileRealtime_Stops()
+    {
+        Harness h = new();
+        h.Messages.ConfirmResult = true;
+        await h.Mic.HoldCommand.ExecuteAsync(null); // 先进实时
+        await h.Mic.HoldCommand.ExecuteAsync(null); // 长按结束
         Assert.Equal(1, h.Realtime.StopCount);
         Assert.False(h.Mic.IsRealtime);
     }

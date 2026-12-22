@@ -143,6 +143,44 @@ public class DictationServiceTests
         Assert.Equal(EDictationState.Idle, _service.State);
     }
 
+    private sealed class FakeRealtime : IRealtimeVoiceService
+    {
+        public bool IsActive { get; set; }
+        public int ForceSendCount { get; private set; }
+        public ERealtimeVoiceState State => IsActive ? ERealtimeVoiceState.Listening : ERealtimeVoiceState.Idle;
+        public double Level => 0;
+        public string HeardText => "";
+        public event Action? StateChanged;
+        public event Action<double>? LevelChanged;
+        public event Action<string>? TranscriptChanged;
+        public event Action<string>? Notice;
+        public bool CanStart(out string? reason) { reason = null; return !IsActive; }
+        public bool IsHosting(IRealtimeVoiceBinding binding) => false;
+        public Task<RealtimeStartResult> StartAsync(IRealtimeVoiceBinding binding, CancellationToken cancellationToken) =>
+            Task.FromResult(RealtimeStartResult.Ok);
+        public Task StopAsync() { IsActive = false; StateChanged?.Invoke(); return Task.CompletedTask; }
+        public Task RequestCommit() => Task.CompletedTask;
+        public Task RequestInterrupt() => Task.CompletedTask;
+        public Task RequestForceSend() { ForceSendCount++; return Task.CompletedTask; }
+    }
+
+    [Fact]
+    public void HoldKey_DuringRealtime_ForceSendsInsteadOfDictating()
+    {
+        TimeSpan now = TimeSpan.Zero;
+        SettingConfig settings = new() { DictationHoldKey = "VcRightAlt", DictationHoldEnabled = true };
+        FakeRealtime realtime = new() { IsActive = true };
+        using DictationHotkey hotkey = new(_service, () => settings, action => action(), () => now, null, realtime);
+        _service.Focus(_target);
+
+        hotkey.OnKeyDown(KeyCode.VcRightAlt);
+        hotkey.OnKeyUp(KeyCode.VcRightAlt);
+
+        Assert.Equal(1, realtime.ForceSendCount);
+        Assert.Equal(EDictationState.Idle, _service.State); // 没启动听写
+        Assert.Empty(_target.Inserted);
+    }
+
     [Theory]
     [InlineData("hello", 5, "world", true)]
     [InlineData("你好", 2, "world", false)]

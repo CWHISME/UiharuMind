@@ -21,8 +21,9 @@ public sealed class EnergyVadDetector : IVadDetector
 internal sealed class EnergyVadSession : IVadSession
 {
     private const float AbsRmsThresholdPcm16 = 200f; // PCM16 量纲的绝对门限（PcmCodec.RmsPcm16 返回 0..32767）
-    private const float StartupGateCeilingPcm16 = 600f; // 还没听过人声时的门限上限（绝对门限 3 倍）：底噪再高也不超过它，不然一上来就听不到人
-    private const float VoiceRatioThreshold = 0.28f;
+    private const float StartupGateCeilingPcm16 = 400f; // 还没听过人声时的门限上限：低电平麦克风（实测轻说 rms 260–600）也得能起音
+    private const float StartupGateHeadroomPcm16 = 200f; // 还没听过人声时在底噪上抬的最小余量（旧值 350 会把轻声全挡在外面）
+    private const float VoiceRatioThreshold = 0.35f;
     private const float TailNoiseFactor = 0.18f; // 桌面值（macOS 0.18；iOS 0.10）
     private const float ActiveGateRatio = 0.65f; // 开口后门限折扣：句尾轻声不至于被切成静音
     private const float SpeechHeadroomRatio = 0.8f; // 自适应门限的封顶：不得高于听过的最轻声
@@ -42,7 +43,7 @@ internal sealed class EnergyVadSession : IVadSession
     private float _peakSpeechRms;
     private long _sampleIndex; // 会话累计采样（仅事件时间戳用）
     private long _turnSamples; // 本话轮内采样（最长话轮计时用，起音时归零）
-    private bool _speaking;
+    private volatile bool _speaking;
     private bool _resumeConfirmed; // 说话中：是否已确认仍在说（连续语音够长）
     private int _speechFrames;
     private int _silenceFrames; // 说话中的累计非语音帧（含未确认重新开口的短促 voice）
@@ -62,8 +63,14 @@ internal sealed class EnergyVadSession : IVadSession
     /// <summary>当前底噪估计（PCM16 量纲），排障与测试用</summary>
     internal float NoiseFloorPcm16 => _noiseFloorPcm16;
 
-    /// <summary>当前是否在说话（排障与测试用）</summary>
-    internal bool IsSpeaking => _speaking;
+    /// <summary>当前是否在说话（排障、测试与 App 恢复听时用）</summary>
+    public bool IsSpeaking => _speaking;
+
+    /// <summary>会话内部状态诊断串（App 定期打点用）</summary>
+    public string DescribeState() =>
+        $"gate={BaseGate():F0} noise_floor={_noiseFloorPcm16:F0} speaking={_speaking} " +
+        $"speech_frames={_speechFrames} silence_frames={_silenceFrames} resume_confirmed={_resumeConfirmed} " +
+        $"resume_frames={_resumeFrames} quietest={QuietestHeardSpeech():F0}";
 
     /// <summary>喂一块 PCM16LE；按 20 ms 帧逐个判定</summary>
     public ValueTask PushAsync(ReadOnlyMemory<byte> pcm16Le, CancellationToken cancellationToken)
@@ -103,16 +110,16 @@ internal sealed class EnergyVadSession : IVadSession
         {
             // 预热期：只学底噪（底噪上限挡住 pop），一帧都不算语音——
             // 设备开流的瞬态就落在这里，没这段的话它会被当成起音、拿一段近乎静音的音频去识别
-            LearnNoiseFloor(rms, BaseGate());
+            LearnNoiseFloor(rms);
             _sampleIndex += _frameSamples;
             return;
         }
         float ratio = VoiceRatio(frame);
         float baseGate = BaseGate();
-        if (!_speaking) LearnNoiseFloor(rms, baseGate); // 开口期间冻结底噪：轻声句尾不能被写进底噪
         float gate = _speaking ? baseGate * ActiveGateRatio : baseGate; // 开口后打折：句尾轻声不算静音
         bool voice = rms > gate && ratio > VoiceRatioThreshold &&
                      (!_speaking || _peakSpeechRms <= 0 || rms >= Math.Max(gate, _peakSpeechRms * TailNoiseFactor));
+        if (!_speaking && !voice) LearnNoiseFloor(rms); // 人声不参与；非语音帧（含门限上的低频噪声）按上限学进底噪
 
         if (voice)
         {
@@ -134,18 +141,14 @@ internal sealed class EnergyVadSession : IVadSession
             }
             else if (!_resumeConfirmed)
             {
-                // 单帧 voice 不算重新开口：要连续 ResumeSpeechMs 才清静音计数，
-                // 未确认前这段也计入静音（否则嘈杂环境里“哼一声”就把静音边界一直推后）
+                // 单帧 voice 不算重新开口：要连续 ResumeSpeechMs 才清静音计数；
+                // 未确认的语音帧既不清零也不计入静音（低电平/频段比抖动时否则会提前收到 SpeechEnded）
                 _resumeFrames++;
                 if (_resumeFrames * FrameMs >= _options.ResumeSpeechMs)
                 {
                     _resumeConfirmed = true;
                     _resumeFrames = 0;
                     _silenceFrames = 0;
-                }
-                else
-                {
-                    _silenceFrames++;
                 }
             }
         }
@@ -168,7 +171,7 @@ internal sealed class EnergyVadSession : IVadSession
         // 绝对静音兜底：说话中累计非语音时间够久就强制结束（短促 voice 不清零这个计数）
         if (_speaking && _silenceFrames * FrameMs >= MaxAbsoluteSilenceSeconds * 1000) EndSpeech();
 
-        // 最长话轮强制结束：按本话轮采样计时，跑够 20 s 后新话轮仍能正常说话
+        // 最长话轮强制结束：按本话轮采样计时，跑够 30 s 后新话轮仍能正常说话
         _turnSamples += _frameSamples;
         if (_speaking && _turnSamples * 1000 / 16000 >= _options.MaxSpeechMs) EndSpeech();
 
@@ -176,12 +179,12 @@ internal sealed class EnergyVadSession : IVadSession
     }
 
     // 基础门限：按底噪抬，封顶在「听过的最轻声 × 0.8」之下。
-    // 还没听过人声时没有「最轻声」可作依据，改成封在 StartupGateCeilingPcm16：
-    // 裸用绝对门限会被开流噪声/环境底噪点亮，完全照底噪抬又可能在一开始就听不到人声。
+    // 还没听过人声时没有「最轻声」可作依据，改成底噪 + max(200, 1.2×底噪) 并封在 StartupGateCeilingPcm16：
+    // 裸用绝对门限会被开流噪声/环境底噪点亮，完全照底噪抬又可能听不到低电平麦克风的轻声。
     private float BaseGate()
     {
         float noiseGate = Math.Max(AbsRmsThresholdPcm16,
-            _noiseFloorPcm16 + Math.Max(350f, _noiseFloorPcm16 * 1.2f));
+            _noiseFloorPcm16 + Math.Max(StartupGateHeadroomPcm16, _noiseFloorPcm16 * 1.2f));
         float quietest = QuietestHeardSpeech();
         if (quietest <= 0) return Math.Min(noiseGate, StartupGateCeilingPcm16);
         return Math.Max(AbsRmsThresholdPcm16, Math.Min(noiseGate, quietest * SpeechHeadroomRatio));
@@ -195,10 +198,9 @@ internal sealed class EnergyVadSession : IVadSession
         return Math.Min(_quietestSpeechRms, _turnMinSpeechRms);
     }
 
-    // 只学不够响的帧（人声不参与，否则门限被自己顶上去），并压在上限之内防一路漂高
-    private void LearnNoiseFloor(float rms, float baseGate)
+    // 只学非语音帧（人声不参与，否则门限被自己顶上去），并压在上限之内防一路漂高
+    private void LearnNoiseFloor(float rms)
     {
-        if (rms > baseGate) return;
         float capped = Math.Min(rms, NoiseFloorMaxPcm16);
         _noiseFloorPcm16 += NoiseFloorAlpha * (capped - _noiseFloorPcm16);
     }
