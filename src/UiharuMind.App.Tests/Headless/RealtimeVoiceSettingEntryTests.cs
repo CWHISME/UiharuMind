@@ -26,12 +26,12 @@ public class RealtimeVoiceSettingEntryTests
 
         RealtimeVoiceSettingsView rowView = window.GetVisualDescendants().OfType<RealtimeVoiceSettingsView>().First();
         ComboBox combo = rowView.GetVisualDescendants().OfType<ComboBox>().First();
-        Assert.Equal((int)ECommitSilencePreset.Balanced, combo.SelectedIndex); // 默认均衡
+        Assert.Equal((int)ECommitSilencePreset.Steady, combo.SelectedIndex); // 默认稳
 
-        combo.SelectedIndex = (int)ECommitSilencePreset.Steady;
+        combo.SelectedIndex = (int)ECommitSilencePreset.Balanced;
         Dispatcher.UIThread.RunJobs();
-        Assert.Equal(ECommitSilencePreset.Steady, settings.CommitSilencePreset);
-        Assert.Equal(750, settings.CommitSilenceMs);
+        Assert.Equal(ECommitSilencePreset.Balanced, settings.CommitSilencePreset);
+        Assert.Equal(900, settings.CommitSilenceMs);
 
         window.Close();
     });

@@ -28,7 +28,7 @@ public sealed class AudioEngineSettingData
         Engine = new EngineVersionsViewData(engine.Distribution, "audio-lines", Loc.Text(LangKey.AudioEngineVersionDesc),
             messageService, openFolder);
         Runtime = new AudioCppRuntimeSettingsViewData(engine);
-        Realtime = new RealtimeVoiceSettingsViewData(realtimeSettings ?? RealtimeVoiceSettingConfig.Current);
+        Realtime = new RealtimeVoiceSettingsViewData(realtimeSettings ?? RealtimeVoiceSettingConfig.Current, messageService);
     }
 
     /// <summary>

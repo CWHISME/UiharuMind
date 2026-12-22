@@ -6889,13 +6889,13 @@
         <value>说完后等多久算这段说完：快更跟手，但停顿多的句子更容易被截断；稳更少误提交，首响应略慢。下次进入实时语音生效。</value>
     </data>
     <data name="RealtimeSilenceFast" xml:space="preserve">
-        <value>快（约 0.4 秒）</value>
+        <value>快（约 0.6 秒）</value>
     </data>
     <data name="RealtimeSilenceBalanced" xml:space="preserve">
-        <value>均衡（约 0.55 秒）</value>
+        <value>均衡（约 0.9 秒）</value>
     </data>
     <data name="RealtimeSilenceSteady" xml:space="preserve">
-        <value>稳（约 0.75 秒）</value>
+        <value>稳（约 1.2 秒）</value>
     </data>
 
     <data name="RealtimeBargeIn" xml:space="preserve">
@@ -6912,5 +6912,9 @@
     </data>
     <data name="RealtimeConfirmTextBargeIn" xml:space="preserve">
         <value>长按已进入实时语音。已开启语音打断（需戴耳机）：戴耳机时直接说话即可打断播报，外放时请勿使用；停顿即可自动发送。要结束随时点一下麦克风或按 Esc。</value>
+    </data>
+
+    <data name="RealtimeBargeInFastConfirm" xml:space="preserve">
+        <value>开启极速打断后，播报期间不再做识别复核，确认窗一到就打断：响应更快，但外放时扬声器的声音会立刻打断自己，安静环境以外也容易误打断。请仅在戴耳机、环境安静时使用，误打断由你自行承担。确定开启吗？</value>
     </data>
 </root>

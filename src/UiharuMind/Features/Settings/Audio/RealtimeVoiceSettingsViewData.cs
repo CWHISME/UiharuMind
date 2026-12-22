@@ -1,27 +1,34 @@
 using System;
+using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using UiharuMind.Core.AI.Audio;
+using UiharuMind.Generated;
+using UiharuMind.Shared.Services;
 using UiharuMind.Shared.Utils;
 
 namespace UiharuMind.Features.Settings.Audio;
 
 /// <summary>
-/// 实时语音的判停档位（总静音：快 400 / 均衡 550 / 稳 750 ms）与 M3 语音打断开关。改一项即落盘，下次进入实时语音生效
+/// 实时语音的判停档位（总静音：快 600 / 均衡 900 / 稳 1200 ms）与 M3 语音打断开关。改一项即落盘，下次进入实时语音生效
 /// </summary>
 public partial class RealtimeVoiceSettingsViewData : ObservableObject
 {
     private readonly RealtimeVoiceSettingConfig _settings;
     private readonly SettingsWriteBack _writeBack;
+    private readonly IMessageService? _messages;
+    private bool _fastModeConfirmed; // 确认框已过，避免回写时再弹
 
     [ObservableProperty] private int _commitSilencePresetIndex;
     [ObservableProperty] private bool _bargeInEnabled;
     [ObservableProperty] private bool _bargeInFastMode;
 
     /// <param name="settings">实时语音配置</param>
-    public RealtimeVoiceSettingsViewData(RealtimeVoiceSettingConfig settings)
+    /// <param name="messages">确认弹窗服务；拿不到时开启极速打断不弹确认</param>
+    public RealtimeVoiceSettingsViewData(RealtimeVoiceSettingConfig settings, IMessageService? messages = null)
     {
         _settings = settings;
+        _messages = messages;
         _writeBack = new SettingsWriteBack(Apply);
         // 回填照常走属性：闸门关着，不会在打开设置页的瞬间把配置重写一遍
         using (_writeBack.BeginLoad())
@@ -32,8 +39,8 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject
         }
     }
 
-    /// <summary>是否不是默认的均衡档（单项恢复默认按钮显隐用）</summary>
-    public bool IsCommitSilencePresetNotDefault => CommitSilencePresetIndex != (int)ECommitSilencePreset.Balanced;
+    /// <summary>是否不是默认的稳态档（单项恢复默认按钮显隐用）</summary>
+    public bool IsCommitSilencePresetNotDefault => CommitSilencePresetIndex != (int)ECommitSilencePreset.Steady;
 
     /// <summary>是否开启了语音打断（单项恢复默认按钮显隐用）</summary>
     public bool IsBargeInNotDefault => BargeInEnabled;
@@ -55,13 +62,46 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject
 
     partial void OnBargeInFastModeChanged(bool value)
     {
+        if (_writeBack.IsLoading)
+        {
+            OnPropertyChanged(nameof(IsBargeInFastNotDefault));
+            return;
+        }
+        // 开启极速打断要弹一次确认（跳过复核会外放自打断）；确认前不落盘
+        if (value && !_fastModeConfirmed && _messages != null)
+        {
+            _ = ConfirmFastModeAsync();
+            return;
+        }
         Apply();
         OnPropertyChanged(nameof(IsBargeInFastNotDefault));
     }
 
-    /// <summary>恢复默认档位（均衡）</summary>
+    private async Task ConfirmFastModeAsync()
+    {
+        bool ok = await _messages!.ConfirmAsync(
+            Loc.Text(LangKey.RealtimeBargeInFastConfirm), Loc.Text(LangKey.RealtimeBargeInFast));
+        if (!ok)
+        {
+            using (_writeBack.BeginLoad()) BargeInFastMode = false;
+            OnPropertyChanged(nameof(IsBargeInFastNotDefault));
+            return;
+        }
+        _fastModeConfirmed = true;
+        try
+        {
+            Apply();
+            OnPropertyChanged(nameof(IsBargeInFastNotDefault));
+        }
+        finally
+        {
+            _fastModeConfirmed = false;
+        }
+    }
+
+    /// <summary>恢复默认档位（稳态）</summary>
     [RelayCommand]
-    private void ResetCommitSilencePreset() => CommitSilencePresetIndex = (int)ECommitSilencePreset.Balanced;
+    private void ResetCommitSilencePreset() => CommitSilencePresetIndex = (int)ECommitSilencePreset.Steady;
 
     /// <summary>恢复默认打断方式（仅按钮，语音打断关闭）</summary>
     [RelayCommand]

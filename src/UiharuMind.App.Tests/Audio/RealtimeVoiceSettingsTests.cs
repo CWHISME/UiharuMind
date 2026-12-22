@@ -1,3 +1,4 @@
+using UiharuMind.App.Tests.TestDoubles;
 using UiharuMind.Core.AI.Audio;
 using UiharuMind.Features.Settings.Audio;
 
@@ -7,19 +8,19 @@ namespace UiharuMind.App.Tests.Audio;
 public class RealtimeVoiceSettingsTests
 {
     [Fact]
-    public void PresetChange_WritesBackToSettings_AndResetGoesBackToBalanced()
+    public void PresetChange_WritesBackToSettings_AndResetGoesBackToSteady()
     {
         RealtimeVoiceSettingConfig settings = new() { CommitSilencePreset = ECommitSilencePreset.Fast };
         RealtimeVoiceSettingsViewData viewData = new(settings);
         Assert.Equal((int)ECommitSilencePreset.Fast, viewData.CommitSilencePresetIndex);
         Assert.True(viewData.IsCommitSilencePresetNotDefault);
 
-        viewData.CommitSilencePresetIndex = (int)ECommitSilencePreset.Steady;
-        Assert.Equal(ECommitSilencePreset.Steady, settings.CommitSilencePreset);
-        Assert.Equal(750, settings.CommitSilenceMs); // 推导属性跟着档位走
+        viewData.CommitSilencePresetIndex = (int)ECommitSilencePreset.Balanced;
+        Assert.Equal(ECommitSilencePreset.Balanced, settings.CommitSilencePreset);
+        Assert.Equal(900, settings.CommitSilenceMs); // 推导属性跟着档位走
 
         viewData.ResetCommitSilencePresetCommand.Execute(null);
-        Assert.Equal(ECommitSilencePreset.Balanced, settings.CommitSilencePreset);
+        Assert.Equal(ECommitSilencePreset.Steady, settings.CommitSilencePreset);
         Assert.False(viewData.IsCommitSilencePresetNotDefault);
     }
 
@@ -47,5 +48,35 @@ public class RealtimeVoiceSettingsTests
         viewData.ResetBargeInFastCommand.Execute(null);
         Assert.False(settings.BargeInFastMode);
         Assert.False(viewData.IsBargeInFastNotDefault);
+    }
+
+    [Fact]
+    public void BargeInFastMode_RequiresConfirmation_CancelKeepsSettings()
+    {
+        RealtimeVoiceSettingConfig settings = new();
+        RecordingMessageService messages = new() { ConfirmResult = false };
+        RealtimeVoiceSettingsViewData viewData = new(settings, messages);
+
+        viewData.BargeInFastMode = true;
+
+        Assert.Equal(1, messages.ConfirmCount);
+        Assert.Contains("耳机", messages.LastConfirm!);
+        Assert.False(settings.BargeInFastMode);
+        Assert.False(viewData.BargeInFastMode);
+    }
+
+    [Fact]
+    public void BargeInFastMode_RequiresConfirmation_ConfirmWritesSettings()
+    {
+        RealtimeVoiceSettingConfig settings = new();
+        RecordingMessageService messages = new() { ConfirmResult = true };
+        RealtimeVoiceSettingsViewData viewData = new(settings, messages);
+
+        viewData.BargeInFastMode = true;
+
+        Assert.Equal(1, messages.ConfirmCount);
+        Assert.True(settings.BargeInFastMode);
+        Assert.True(viewData.BargeInFastMode);
+        Assert.True(viewData.IsBargeInFastNotDefault);
     }
 }

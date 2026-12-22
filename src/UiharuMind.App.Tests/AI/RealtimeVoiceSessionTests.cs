@@ -121,7 +121,7 @@ public class RealtimeVoiceSessionTests
         await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
 
         // 等边界后的累计静音触发提交
-        await h.PushSilenceFramesAsync(20);
+        await PushUntilSubmittedAsync(h, 1);
         await h.Binding.Submitted.WaitAsync(Timeout);
 
         Assert.Single(h.Binding.SubmittedTexts);
@@ -218,7 +218,7 @@ public class RealtimeVoiceSessionTests
         await h.Session.StartAsync(CancellationToken.None);
         await h.PushSilenceFramesAsync(6);
         await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
-        await h.PushSilenceFramesAsync(20);
+        await PushUntilSubmittedAsync(h, 1);
         await h.Binding.Submitted.WaitAsync(Timeout);
         await h.WaitForStateAsync(ERealtimeVoiceState.Thinking).WaitAsync(Timeout);
 
@@ -281,7 +281,7 @@ public class RealtimeVoiceSessionTests
         await h.Session.StartAsync(CancellationToken.None);
         await h.PushSilenceFramesAsync(6);
         await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
-        await h.PushSilenceFramesAsync(20);
+        await PushUntilSubmittedAsync(h, 1);
         await h.Binding.Submitted.WaitAsync(Timeout);
         await h.WaitForStateAsync(ERealtimeVoiceState.Thinking).WaitAsync(Timeout);
 
@@ -313,6 +313,31 @@ public class RealtimeVoiceSessionTests
         Assert.Contains("测试识别", h.Transcripts);
         Assert.Empty(h.Binding.SubmittedTexts);
         Assert.Equal(ERealtimeVoiceState.Listening, h.SessionState());
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>看门狗电平阈值要低于真实轻说话电平：连续 2 s 轻说（RMS 0.01）不能被当静音提交</summary>
+    [Fact]
+    public async Task LowLevelSpeech_OverWatchdogDuration_IsNotTreatedAsSilence()
+    {
+        Harness h = new(); // 手动起音，永不 SpeechEnded
+        await h.Session.StartAsync(CancellationToken.None);
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(2);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+
+        float[] frame = new float[320];
+        Array.Fill(frame, 0.01f);
+        for (int i = 0; i < 100; i++) // 2 s 音频 > 1.5 s 看门狗
+        {
+            h.Capture.Push(frame);
+            await Task.Delay(1);
+        }
+        await Task.Delay(60);
+
+        Assert.Equal(ERealtimeVoiceState.Listening, h.SessionState());
+        Assert.Empty(h.Binding.SubmittedTexts);
         await h.Session.StopAsync();
     }
 
@@ -472,7 +497,7 @@ public class RealtimeVoiceSessionTests
         await h.Session.StartAsync(CancellationToken.None);
         await h.PushSilenceFramesAsync(6);
         await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
-        await h.PushSilenceFramesAsync(20);
+        await PushUntilSubmittedAsync(h, 1);
         await h.Binding.Submitted.WaitAsync(Timeout);
         await h.WaitForStateAsync(ERealtimeVoiceState.Thinking).WaitAsync(Timeout);
 

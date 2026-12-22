@@ -6,13 +6,13 @@ namespace UiharuMind.Core.AI.Audio;
 /// <summary>实时语音对话的判停/VAD/回退参数。设置页只暴露响应快慢三档（<see cref="CommitSilencePreset"/>），其余供配置文件手调。</summary>
 public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig>
 {
-    /// <summary>提交静音档位：快 400 / 均衡 550 / 稳 750 ms（总静音）</summary>
-    public ECommitSilencePreset CommitSilencePreset { get; set; } = ECommitSilencePreset.Balanced;
+    /// <summary>提交静音档位：快 600 / 均衡 900 / 稳 1200 ms（总静音；默认稳）</summary>
+    public ECommitSilencePreset CommitSilencePreset { get; set; } = ECommitSilencePreset.Steady;
 
     /// <summary>
     /// VAD 静音边界之后客户端追加的静音（毫秒）= 总提交静音 − VAD 静音边界。
     /// VAD 发 SpeechEnded 前已等过 VadMinSilenceMs，这里只补差额，三档才真正生效：
-    /// Fast=100 / Balanced=250 / Steady=450；不重复计入 VAD 边界。
+    /// Fast=200 / Balanced=500 / Steady=800；不重复计入 VAD 边界。
     /// </summary>
     [JsonIgnore]
     public int CommitAfterSilenceMs => Math.Max(20, CommitSilenceMs - VadMinSilenceMs);
@@ -24,10 +24,10 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     public int VadSmoothWindowMs { get; set; } = 50;
 
     /// <summary>起音确认最短语音（毫秒）</summary>
-    public int VadMinSpeechMs { get; set; } = 150;
+    public int VadMinSpeechMs { get; set; } = 250;
 
     /// <summary>VAD 静音边界（毫秒）</summary>
-    public int VadMinSilenceMs { get; set; } = 300;
+    public int VadMinSilenceMs { get; set; } = 400;
 
     /// <summary>最长话轮（毫秒）</summary>
     public int VadMaxSpeechMs { get; set; } = 20_000;
@@ -50,8 +50,8 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     /// </summary>
     public int VadWatchdogSilenceMs { get; set; } = 1500;
 
-    /// <summary>静音看门狗的块电平阈值（float 采样 0..1 的 RMS）</summary>
-    public float VadWatchdogSilenceLevel { get; set; } = 0.02f;
+    /// <summary>静音看门狗的块电平阈值（float 采样 0..1 的 RMS）；要远低于轻说话电平（实测轻说 0.008–0.019）</summary>
+    public float VadWatchdogSilenceLevel { get; set; } = 0.006f;
 
     /// <summary>流式 TTS 首包超时（毫秒）；超时回退句子级。0 表示不限制</summary>
     public int TtsFirstPacketTimeoutMs { get; set; } = 3000;
@@ -111,22 +111,22 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     [JsonIgnore]
     public int CommitSilenceMs => CommitSilencePreset switch
     {
-        ECommitSilencePreset.Fast => 400,
-        ECommitSilencePreset.Steady => 750,
-        _ => 550
+        ECommitSilencePreset.Fast => 600,
+        ECommitSilencePreset.Steady => 1200,
+        _ => 900
     };
 }
 
 /// <summary>提交静音档位</summary>
 public enum ECommitSilencePreset
 {
-    /// <summary>快：400 ms</summary>
+    /// <summary>快：600 ms</summary>
     Fast,
 
-    /// <summary>均衡：550 ms</summary>
+    /// <summary>均衡：900 ms</summary>
     Balanced,
 
-    /// <summary>稳：750 ms</summary>
+    /// <summary>稳：1200 ms</summary>
     Steady
 }
 

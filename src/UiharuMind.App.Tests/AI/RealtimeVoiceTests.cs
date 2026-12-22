@@ -29,17 +29,20 @@ public class RealtimeVoiceTests
     }
 
     [Fact]
-    public void Settings_DefaultPreset_MapsToBalancedSilence()
+    public void Settings_DefaultPreset_MapsToSteadySilence()
     {
         RealtimeVoiceSettingConfig settings = new();
-        Assert.Equal(ECommitSilencePreset.Balanced, settings.CommitSilencePreset);
-        Assert.Equal(550, settings.CommitSilenceMs);
+        Assert.Equal(ECommitSilencePreset.Steady, settings.CommitSilencePreset);
+        Assert.Equal(1200, settings.CommitSilenceMs);
+        Assert.Equal(400, settings.VadMinSilenceMs);
+        Assert.Equal(250, settings.VadMinSpeechMs);
+        Assert.Equal(0.006f, settings.VadWatchdogSilenceLevel, 4);
     }
 
     [Theory]
-    [InlineData(ECommitSilencePreset.Fast, 400)]
-    [InlineData(ECommitSilencePreset.Balanced, 550)]
-    [InlineData(ECommitSilencePreset.Steady, 750)]
+    [InlineData(ECommitSilencePreset.Fast, 600)]
+    [InlineData(ECommitSilencePreset.Balanced, 900)]
+    [InlineData(ECommitSilencePreset.Steady, 1200)]
     public void Settings_Preset_MapsToTotalSilence(ECommitSilencePreset preset, int expected)
     {
         RealtimeVoiceSettingConfig settings = new() { CommitSilencePreset = preset };
@@ -55,9 +58,9 @@ public class RealtimeVoiceTests
 
     // P0#1：追加静音 = 总静音 − VAD 边界，三档必须不同，且不再重复计入 VAD 边界
     [Theory]
-    [InlineData(ECommitSilencePreset.Fast, 100)]
-    [InlineData(ECommitSilencePreset.Balanced, 250)]
-    [InlineData(ECommitSilencePreset.Steady, 450)]
+    [InlineData(ECommitSilencePreset.Fast, 200)]
+    [InlineData(ECommitSilencePreset.Balanced, 500)]
+    [InlineData(ECommitSilencePreset.Steady, 800)]
     public void Settings_CommitAfterSilence_IsTotalMinusVadBoundary(ECommitSilencePreset preset, int expected)
     {
         RealtimeVoiceSettingConfig settings = new() { CommitSilencePreset = preset };

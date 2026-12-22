@@ -6894,13 +6894,13 @@ Enable it?</value>
         <value>How long a pause counts as end of turn: faster reacts sooner but truncates pause-heavy sentences more often; steadier commits less early with a slightly slower first response. Takes effect on next real-time session.</value>
     </data>
     <data name="RealtimeSilenceFast" xml:space="preserve">
-        <value>Fast (about 0.4 s)</value>
+        <value>Fast (about 0.6 s)</value>
     </data>
     <data name="RealtimeSilenceBalanced" xml:space="preserve">
-        <value>Balanced (about 0.55 s)</value>
+        <value>Balanced (about 0.9 s)</value>
     </data>
     <data name="RealtimeSilenceSteady" xml:space="preserve">
-        <value>Steady (about 0.75 s)</value>
+        <value>Steady (about 1.2 s)</value>
     </data>
 
     <data name="RealtimeBargeIn" xml:space="preserve">
@@ -6917,5 +6917,9 @@ Enable it?</value>
     </data>
     <data name="RealtimeConfirmTextBargeIn" xml:space="preserve">
         <value>Long-press starts real-time voice chat. Voice interruption is on (headphones required): speak to interrupt playback while wearing headphones; do not use it on speakers. A pause sends your message; end anytime by clicking the mic or pressing Esc.</value>
+    </data>
+
+    <data name="RealtimeBargeInFastConfirm" xml:space="preserve">
+        <value>Instant interruption skips transcript review and interrupts as soon as the confirm window passes: faster, but speaker output will interrupt itself and noisy environments will false-trigger. Use it only with headphones in a quiet environment; you accept the risk of false interruptions. Enable it?</value>
     </data>
 </root>
