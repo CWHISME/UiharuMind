@@ -48,6 +48,10 @@ internal sealed class EnergyVadSession : IVadSession
     private int _speechFrames;
     private int _silenceFrames; // 说话中的累计非语音帧（含未确认重新开口的短促 voice）
     private int _resumeFrames; // 说话中连续 voice 的帧数（确认重新开口用）
+    private int _softFrames; // 未确认起音期间的软语音帧数（诊断起音晚）
+    private long _softStartSample = -1; // 第一帧软语音的采样下标
+    private int _lastSoftLeadMs; // 上一话轮：第一帧软语音 → 确认起音（毫秒）
+    private int _lastSoftFrames; // 上一话轮的软语音帧数
     private bool _disposed;
 
     /// <summary></summary>
@@ -70,7 +74,13 @@ internal sealed class EnergyVadSession : IVadSession
     public string DescribeState() =>
         $"gate={BaseGate():F0} noise_floor={_noiseFloorPcm16:F0} speaking={_speaking} " +
         $"speech_frames={_speechFrames} silence_frames={_silenceFrames} resume_confirmed={_resumeConfirmed} " +
-        $"resume_frames={_resumeFrames} quietest={QuietestHeardSpeech():F0}";
+        $"resume_frames={_resumeFrames} quietest={QuietestHeardSpeech():F0} " +
+        $"soft_ms={(CurrentSoftLeadMs())} soft_frames={(_softFrames > 0 ? _softFrames : _lastSoftFrames)}";
+
+    private int CurrentSoftLeadMs() =>
+        _softFrames > 0 && _softStartSample >= 0
+            ? (int)((_sampleIndex - _softStartSample) * 1000 / 16000)
+            : _lastSoftLeadMs;
 
     /// <summary>喂一块 PCM16LE；按 20 ms 帧逐个判定</summary>
     public ValueTask PushAsync(ReadOnlyMemory<byte> pcm16Le, CancellationToken cancellationToken)
@@ -120,6 +130,22 @@ internal sealed class EnergyVadSession : IVadSession
         bool voice = rms > gate && ratio > VoiceRatioThreshold &&
                      (!_speaking || _peakSpeechRms <= 0 || rms >= Math.Max(gate, _peakSpeechRms * TailNoiseFactor));
         if (!_speaking && !voice) LearnNoiseFloor(rms); // 人声不参与；非语音帧（含门限上的低频噪声）按上限学进底噪
+        // 起音延迟统计：正式 voice 之外，够「软语音」门槛（开口后打折门限）的帧也记上，
+        // 记录第一帧软语音到确认 SpeechStarted 的时长（不改判定）
+        if (!_speaking)
+        {
+            bool soft = rms > gate * ActiveGateRatio && ratio > VoiceRatioThreshold;
+            if (soft)
+            {
+                if (_softFrames == 0) _softStartSample = _sampleIndex;
+                _softFrames++;
+            }
+            else if (!voice)
+            {
+                _softFrames = 0;
+                _softStartSample = -1;
+            }
+        }
 
         if (voice)
         {
@@ -130,6 +156,12 @@ internal sealed class EnergyVadSession : IVadSession
             {
                 if (_speechFrames * FrameMs >= _options.MinSpeechMs)
                 {
+                    _lastSoftFrames = _softFrames;
+                    _lastSoftLeadMs = _softStartSample >= 0
+                        ? (int)((_sampleIndex - _softStartSample) * 1000 / 16000)
+                        : 0;
+                    _softFrames = 0;
+                    _softStartSample = -1;
                     _speaking = true;
                     _turnSamples = 0; // 话轮起点：最长话轮按本话轮计时，不用会话累计
                     _peakSpeechRms = rms;

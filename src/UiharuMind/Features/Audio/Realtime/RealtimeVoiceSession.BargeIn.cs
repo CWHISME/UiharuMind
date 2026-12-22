@@ -33,37 +33,21 @@ internal sealed partial class RealtimeVoiceSession
     private bool _replyChunksDone; // SpeakAsync 写、泵读：本轮句段已读完，进入队尾 drain
     private CancellationTokenSource? _bargeReviewCts; // 每个候选的复核取消源（泵/后台持 _turnGate 操作）
 
-    // 捕获忙态起音（泵线程持 _turnGate）：两种模式都收候选；
-    // VoiceWithHeadphones 走自动确认/复核，ButtonOnly 只收不自动确认（留给强制发送/回听接续）
+    // 捕获忙态起音（泵线程持 _turnGate）：仅 VoiceWithHeadphones 收候选；
+    // ButtonOnly 播报期半双工不收（无 AEC，外放自己的 TTS 会被当成输入）
     private void OnBargeInSpeechStarted()
     {
+        if (_settings.BargeInMode != ERealtimeBargeInMode.VoiceWithHeadphones) return;
         if (_state is not (ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking)) return;
-        bool automatic = _settings.BargeInMode == ERealtimeBargeInMode.VoiceWithHeadphones;
-        if (automatic)
-        {
-            if (_bargeCandidateActive || _bargeConfirmed) return;
-            if (_replyChunksDone) return; // 队尾 drain 期间不判
-            if (_state == ERealtimeVoiceState.Speaking && _speakingBlocks * BlockMs <= _settings.BargeInGuardMs)
-                return; // 首块音频入队后的保护窗内不判
-            StartBargeCandidate(automatic: true);
-            return;
-        }
-        // ButtonOnly：VAD 已结束但候选留着，重新起音继续累积同一候选
-        if (_bargeCandidateActive)
-        {
-            if (_bargeEndedByVad)
-            {
-                _bargeBuffer.ResumeTurn();
-                _bargeEndedByVad = false;
-                Log.Debug($"realtime busy_candidate_resume state={_state} blocks={_bargeBlocks}");
-            }
-            return;
-        }
-        StartBargeCandidate(automatic: false);
+        if (_bargeCandidateActive || _bargeConfirmed) return;
+        if (_replyChunksDone) return; // 队尾 drain 期间不判
+        if (_state == ERealtimeVoiceState.Speaking && _speakingBlocks * BlockMs <= _settings.BargeInGuardMs)
+            return; // 首块音频入队后的保护窗内不判
+        StartBargeCandidate();
     }
 
     // 泵线程（持 _turnGate）：起一个新候选
-    private void StartBargeCandidate(bool automatic)
+    private void StartBargeCandidate()
     {
         _bargeCandidateId++;
         _bargeCandidateActive = true;
@@ -73,20 +57,12 @@ internal sealed partial class RealtimeVoiceSession
         _bargePeakLevel = 0;
         _bargeOnsetTick = Environment.TickCount64;
         _bargeBuffer.BeginTurn(); // pre-roll 作为候选开头，后续块由 AppendBargeInAudio 累积
-        Log.Debug($"realtime busy_candidate_start state={_state} mode={_settings.BargeInMode} automatic={automatic}");
+        Log.Debug($"realtime busy_candidate_start state={_state} mode={_settings.BargeInMode}");
     }
 
-    // 泵线程（持 _turnGate）：VAD 结束当前候选段
-    // VoiceWithHeadphones 没到确认窗就结束的短段不送复核；ButtonOnly 保留缓冲等下一段起音续接
+    // 泵线程（持 _turnGate）：VAD 结束当前候选段；没到确认窗就结束的短段不送复核
     private void OnBargeInSpeechEnded()
     {
-        if (_settings.BargeInMode == ERealtimeBargeInMode.ButtonOnly)
-        {
-            if (!_bargeCandidateActive) return;
-            _bargeBuffer.EndTurn();
-            _bargeEndedByVad = true;
-            return;
-        }
         if (!_bargeCandidateActive)
         {
             // 已确认、正在复核/清理的在途候选也要记这个边界，新话轮才知道语音已结束
@@ -102,43 +78,24 @@ internal sealed partial class RealtimeVoiceSession
         }
     }
 
-    // 泵线程（持 _turnGate）：Thinking/Speaking 期间一直喂候选缓冲（先维持 pre-roll，起音后进当前段）
+    // 泵线程（持 _turnGate）：仅 VoiceWithHeadphones 在忙态喂候选缓冲
     private void AppendBargeInAudio(ReadOnlySpan<byte> pcm16)
     {
+        if (_settings.BargeInMode != ERealtimeBargeInMode.VoiceWithHeadphones) return;
         if (_state is not (ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking)) return;
-        if (_settings.BargeInMode == ERealtimeBargeInMode.VoiceWithHeadphones && _replyChunksDone) return;
+        if (_replyChunksDone) return;
         _bargeBuffer.Append(pcm16);
     }
 
-    // 泵线程（持 _turnGate）：按块推进候选；自动确认只在 VoiceWithHeadphones 下走，不 await 网络
+    // 泵线程（持 _turnGate）：按块推进候选确认窗；仅 VoiceWithHeadphones，不 await 网络
     private void TickBargeIn(float level)
     {
         if (_state == ERealtimeVoiceState.Speaking) _speakingBlocks++;
         else _speakingBlocks = 0;
 
-        bool busy = _state is ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking;
-        bool automatic = _settings.BargeInMode == ERealtimeBargeInMode.VoiceWithHeadphones;
-        if (!busy)
-        {
-            if (_bargeCandidateActive) AbandonBargeCandidate();
-            return;
-        }
-        if (!automatic)
-        {
-            // ButtonOnly：只收集到候选时长上限，不确认、不复核
-            if (!_bargeCandidateActive || _bargeEndedByVad) return;
-            _bargeBlocks++;
-            if (level > _bargePeakLevel) _bargePeakLevel = level;
-            if (_bargeBlocks * BlockMs >= _settings.ButtonBargeCandidateMaxMs)
-            {
-                _bargeBuffer.EndTurn();
-                _bargeEndedByVad = true;
-                Log.Debug($"realtime busy_candidate_capped blocks={_bargeBlocks}");
-            }
-            return;
-        }
-
-        bool armed = automatic && !_replyChunksDone;
+        bool armed = _settings.BargeInMode == ERealtimeBargeInMode.VoiceWithHeadphones
+                     && _state is ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking
+                     && !_replyChunksDone;
         if (!armed)
         {
             if (_bargeCandidateActive) AbandonBargeCandidate();
@@ -229,7 +186,7 @@ internal sealed partial class RealtimeVoiceSession
                 .ConfigureAwait(false);
             if (!IsBargeCandidateCurrent(gen, candidateId)) return;
 
-            string reason = ClassifyBargeInText(heard, CurrentReferenceText());
+            string reason = ClassifyBargeInText(heard, CurrentReferenceText(), out _);
             if (reason.Length > 0)
             {
                 Log.Debug($"realtime bargein_ignored reason={reason}");
@@ -251,12 +208,13 @@ internal sealed partial class RealtimeVoiceSession
         }
     }
 
-    // 复核判定：返回空串表示确认是用户抢话，否则返回忽略原因
-    private string ClassifyBargeInText(string? heard, string referenceText)
+    // 复核判定：返回空串表示确认是用户抢话，否则返回忽略原因；overlap 供日志记录
+    private string ClassifyBargeInText(string? heard, string referenceText, out double overlap)
     {
+        overlap = SpeechOverlap.Overlap(heard, referenceText);
         if (SpeechOverlap.IsTooShort(heard)) return "too_short";
         if (SpeechOverlap.IsFillerOnly(heard)) return "filler";
-        if (SpeechOverlap.Overlap(heard, referenceText) >= _settings.BargeInOverlapThreshold) return "echo";
+        if (overlap >= _settings.BargeInOverlapThreshold) return "echo";
         return "";
     }
 
@@ -338,24 +296,12 @@ internal sealed partial class RealtimeVoiceSession
         SetState(ERealtimeVoiceState.Listening); // 6. 回听
     }
 
-    // 播报/思考收尾回 Idle 前：ButtonOnly 且 VAD 仍在说话、忙态候选有可用音频
-    // → 把它当新话轮起点回 Listening，避免用户播报期间说的话凭空丢掉
-    private bool TryResumeListeningFromBusyCandidate(int gen)
+    // 忙态候选的短识别复核（固定本地，2.5 s 超时）
+    private async Task<string?> ReviewButtonCandidateAsync(byte[] seed)
     {
-        if (_settings.BargeInMode != ERealtimeBargeInMode.ButtonOnly) return false;
-        if (_vad is not { IsSpeaking: true }) return false;
-        lock (_turnGate)
-        {
-            if (gen != Volatile.Read(ref _generation)) return false;
-            if (!_bargeCandidateActive) return false;
-            ReadOnlyMemory<byte> pcm = _bargeBuffer.CurrentTurnPcm;
-            if (pcm.IsEmpty) return false;
-            byte[] seed = pcm.ToArray();
-            Log.Debug($"realtime resume_from_busy_candidate seed_ms={seed.Length / Pcm16BytesPerMs}");
-            ResetTurnState();
-            StartBargeInTurn(seed, speechAlreadyEnded: false); // VAD 仍在说话，等它自然结束再判停
-            return true;
-        }
+        using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(_sessionCts.Token);
+        timeout.CancelAfter(BargeInReviewTimeoutMs);
+        return await TranscribePcmAsync(seed, timeout.Token, quiet: true, forceLocal: true).ConfigureAwait(false);
     }
 
     // 记录参考文本（当前在播/已入队句），供回声重叠判定；新轮与清轮时重置

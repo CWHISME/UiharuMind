@@ -57,11 +57,21 @@ internal sealed partial class RealtimeVoiceSession
             await ForceSendFromBusyAsync().ConfigureAwait(false);
     }
 
-    // 忙态强制发送：清理链 → 有候选则 seed 开新话轮并 force 提交，否则纯打断回 Idle
+    // 忙态强制发送：ButtonOnly 只做纯打断（半双工，不收候选不复核）；VoiceWithHeadphones 有候选则复核后提交
     private async Task ForceSendFromBusyAsync()
     {
+        if (_state is not (ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking)) return;
+        if (_settings.BargeInMode != ERealtimeBargeInMode.VoiceWithHeadphones)
+        {
+            Log.Debug($"realtime force_send_interrupt_only state={_state}");
+            int interruptGen = await InterruptForCleanupAsync().ConfigureAwait(false);
+            if (Volatile.Read(ref _generation) != interruptGen || _sessionCts.IsCancellationRequested) return;
+            await FinishPureInterruptAsync(interruptGen).ConfigureAwait(false);
+            return;
+        }
         byte[]? seed = null;
         bool endedByVad = false;
+        string reference = "";
         lock (_turnGate)
         {
             if (_state is not (ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking)) return;
@@ -72,6 +82,7 @@ internal sealed partial class RealtimeVoiceSession
                 {
                     seed = pcm.ToArray();
                     endedByVad = _bargeEndedByVad;
+                    reference = CurrentReferenceText();
                 }
                 _bargeCandidateActive = false;
                 _bargeConfirmed = false;
@@ -80,6 +91,35 @@ internal sealed partial class RealtimeVoiceSession
             }
         }
         Log.Debug($"realtime force_send_busy has_seed={seed != null} seed_ms={(seed?.Length ?? 0) / Pcm16BytesPerMs}");
+        int newGen = await InterruptForCleanupAsync().ConfigureAwait(false);
+        if (Volatile.Read(ref _generation) != newGen || _sessionCts.IsCancellationRequested) return;
+        if (seed != null)
+        {
+            string? heard = await ReviewButtonCandidateAsync(seed).ConfigureAwait(false);
+            if (Volatile.Read(ref _generation) != newGen || _sessionCts.IsCancellationRequested) return;
+            string reason = ClassifyBargeInText(heard, reference, out double overlap);
+            if (reason.Length > 0)
+            {
+                Log.Debug($"realtime force_send_echo_dropped reason={reason} overlap={overlap:F2}");
+                await FinishPureInterruptAsync(newGen).ConfigureAwait(false);
+                return;
+            }
+            Log.Debug($"realtime force_send_commit seed_ms={seed.Length / Pcm16BytesPerMs}");
+            lock (_turnGate)
+            {
+                endedByVad |= _bargeEndedByVad;
+                ResetTurnState();
+                StartBargeInTurn(seed, speechAlreadyEnded: endedByVad);
+                BeginCommit(0, forceSubmit: true);
+            }
+            return;
+        }
+        await FinishPureInterruptAsync(newGen).ConfigureAwait(false);
+    }
+
+    // 8.3 清理链前半：过期 → Interrupted → 停合成/清播放 → 取消 Agent 轮
+    private async Task<int> InterruptForCleanupAsync()
+    {
         int newGen = Interlocked.Increment(ref _generation);
         SetState(ERealtimeVoiceState.Interrupted);
         CancelTurn();
@@ -92,22 +132,14 @@ internal sealed partial class RealtimeVoiceSession
         {
             Log.Warning($"Realtime force-send interrupt turn failed: {e.Message}");
         }
+        return newGen;
+    }
 
-        if (Volatile.Read(ref _generation) != newGen || _sessionCts.IsCancellationRequested) return;
-        if (seed != null)
-        {
-            Log.Debug($"realtime force_send_commit seed_ms={seed.Length / Pcm16BytesPerMs}");
-            lock (_turnGate)
-            {
-                endedByVad |= _bargeEndedByVad;
-                ResetTurnState();
-                StartBargeInTurn(seed, speechAlreadyEnded: endedByVad);
-                BeginCommit(0, forceSubmit: true);
-            }
-            return;
-        }
+    // 纯打断收尾：清话轮 → 回听保护窗 → Idle
+    private async Task FinishPureInterruptAsync(int gen)
+    {
         lock (_turnGate) ResetTurnState();
         await Task.Delay(_settings.ResumeListeningDelayMs).ConfigureAwait(false);
-        if (newGen == Volatile.Read(ref _generation)) SetState(ERealtimeVoiceState.Idle);
+        if (gen == Volatile.Read(ref _generation)) SetState(ERealtimeVoiceState.Idle);
     }
 }

@@ -885,22 +885,43 @@ public class RealtimeVoiceSessionTests
         await h.Session.StopAsync();
     }
 
-    /// <summary>Speaking 有 ButtonOnly 忙态候选：打断并把候选强制提交成新话轮</summary>
+    /// <summary>ButtonOnly 忙态强发：只纯打断、不收集候选不提交（半双工）</summary>
     [Fact]
-    public async Task ForceSend_SpeakingWithCandidate_InterruptsAndSubmits()
+    public async Task ForceSend_Speaking_ButtonOnly_OnlyInterruptsWithoutCandidate()
     {
         Harness h = await EnterSpeakingAsync("今天天气真不错",
             x => x.Settings.BargeInMode = ERealtimeBargeInMode.ButtonOnly);
+        int transcribeBefore = TranscribeCount(h);
         h.FallbackProvider.TranscribedText = "新话轮识别。";
         h.Vad.LastSession!.EmitSpeech(true);
         await Task.Delay(20);
-        await h.PushSilenceFramesAsync(10); // ButtonOnly 忙态候选收集
+        await h.PushSilenceFramesAsync(10); // ButtonOnly 不再收集候选
+
+        await h.Session.RequestForceSendAsync();
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Idle,
+            $"ButtonOnly 忙态强发未只打断，状态序列 [{string.Join(",", h.States)}]");
+        Assert.Single(h.Binding.SubmittedTexts);
+        Assert.Equal(transcribeBefore, TranscribeCount(h)); // 没有候选复核/提交识别
+        Assert.True(h.Output.ClearCount >= 1);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>VoiceWithHeadphones 忙态强发：候选复核通过后打断并提交新话轮</summary>
+    [Fact]
+    public async Task ForceSend_Speaking_VoiceWithHeadphonesCandidate_InterruptsAndSubmits()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones);
+        h.FallbackProvider.TranscribedText = "新话轮识别。";
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(6); // 确认窗未到但已有候选音频
 
         await h.Session.RequestForceSendAsync();
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.Binding.SubmittedTexts.Count == 2,
-            $"忙态强行发送未完成，状态序列 [{string.Join(",", h.States)}]");
+            $"VoiceWithHeadphones 忙态强发未完成，状态序列 [{string.Join(",", h.States)}]");
         Assert.Equal("新话轮识别。", h.Binding.SubmittedTexts[1]);
-        Assert.True(h.Output.ClearCount >= 1);
         h.Binding.ReleaseChunks();
         await h.Session.StopAsync();
     }
@@ -919,31 +940,33 @@ public class RealtimeVoiceSessionTests
         await h.Session.StopAsync();
     }
 
-    /// <summary>ButtonOnly 候选跨 VAD SpeechEnded 保留，再起音继续累积；强制发送时带上两段音频</summary>
+    /// <summary>ButtonOnly 忙态不收集候选：VAD 再起音也不累积，强发只打断不提交</summary>
     [Fact]
-    public async Task ButtonOnly_CandidateRetainedAcrossVadEnd_AndForceSend()
+    public async Task ButtonOnly_BusySpeechNotCollected_ForceSendOnlyInterrupts()
     {
         Harness h = await EnterSpeakingAsync("今天天气真不错",
             x => x.Settings.BargeInMode = ERealtimeBargeInMode.ButtonOnly);
+        int transcribeBefore = TranscribeCount(h);
 
         h.Vad.LastSession!.EmitSpeech(true);
         await Task.Delay(20);
         await h.PushSilenceFramesAsync(8);
-        h.Vad.LastSession.EmitSpeech(false); // VAD 结束不丢候选
+        h.Vad.LastSession.EmitSpeech(false);
         await Task.Delay(20);
-        await h.PushSilenceFramesAsync(20); // 静音期间不累积也不丢弃
+        await h.PushSilenceFramesAsync(20);
         Assert.Equal(0, h.Binding.InterruptCount);
         Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
 
-        h.Vad.LastSession.EmitSpeech(true); // 再起音继续累积同一候选
+        h.Vad.LastSession.EmitSpeech(true);
         await Task.Delay(20);
         await h.PushSilenceFramesAsync(8);
         h.FallbackProvider.TranscribedText = "两段合并。";
 
         await h.Session.RequestForceSendAsync();
-        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.Binding.SubmittedTexts.Count == 2,
-            "ButtonOnly 候选续接后强行发送未完成");
-        Assert.Equal("两段合并。", h.Binding.SubmittedTexts[1]);
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Idle,
+            $"ButtonOnly 忙态强发未只打断，状态序列 [{string.Join(",", h.States)}]");
+        Assert.Single(h.Binding.SubmittedTexts);
+        Assert.Equal(transcribeBefore, TranscribeCount(h));
         h.Binding.ReleaseChunks();
         await h.Session.StopAsync();
     }
@@ -967,25 +990,26 @@ public class RealtimeVoiceSessionTests
         await h.Session.StopAsync();
     }
 
-    /// <summary>回复结束回 Idle 时 VAD 还在说话且 ButtonOnly 候选有音频：接成新话轮回 Listening</summary>
+    /// <summary>播报结束回 Idle 时 VAD 还在说话：ButtonOnly 不再从候选接续，直接回 Idle 等下一次起音</summary>
     [Fact]
-    public async Task ReplyEnds_WhileVadSpeaking_ResumesListeningWithCandidate()
+    public async Task ReplyEnds_WhileVadSpeaking_ButtonOnly_ReturnsIdle()
     {
         Harness h = await EnterSpeakingAsync("今天天气真不错",
             x => x.Settings.BargeInMode = ERealtimeBargeInMode.ButtonOnly);
         h.Vad.LastSession!.EmitSpeech(true);
         await Task.Delay(20);
-        await h.PushSilenceFramesAsync(12); // 忙态候选有音频，VAD 仍 IsSpeaking
+        await h.PushSilenceFramesAsync(12); // ButtonOnly 不收集
         h.FallbackProvider.TranscribedText = "播报中说的话。";
 
-        h.Binding.ReleaseChunks(); // 回复结束 → drain → 回 Idle 前尝试接续
-        await WaitUntilAsync(() => h.States.Count(s => s == ERealtimeVoiceState.Listening) >= 2,
-            $"未按候选接回 Listening，状态序列 [{string.Join(",", h.States)}]");
-        Assert.Single(h.Binding.SubmittedTexts);
+        h.Binding.ReleaseChunks();
+        await WaitUntilAsync(() => h.States.Count(s => s == ERealtimeVoiceState.Idle) >= 2,
+            $"播报结束未回 Idle，状态序列 [{string.Join(",", h.States)}]");
+        await Task.Delay(80);
 
-        h.Vad.LastSession.EmitSpeech(false);
-        await PushUntilSubmittedAsync(h, 2);
-        Assert.Equal("播报中说的话。", h.Binding.SubmittedTexts[1]);
+        Assert.Equal(1, h.States.Count(s => s == ERealtimeVoiceState.Listening)); // 不从候选起新话轮
+        Assert.Single(h.Binding.SubmittedTexts);
+        Assert.Equal(ERealtimeVoiceState.Idle, h.SessionState());
+        h.Binding.ReleaseChunks();
         await h.Session.StopAsync();
     }
 
@@ -1042,4 +1066,28 @@ public class RealtimeVoiceSessionTests
         Assert.Single(h.FallbackProvider.Requests);
         await h.Session.StopAsync();
     }
+
+    // ---- ButtonOnly 忙态候选的回声复核 ----
+
+    /// <summary>ButtonOnly 忙态强发不收集候选也不复核（原回声用例按新半双工语义验证只打断）</summary>
+    [Fact]
+    public async Task ForceSend_SpeakingCandidateEcho_OnlyInterrupts()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错",
+            x => x.Settings.BargeInMode = ERealtimeBargeInMode.ButtonOnly);
+        int transcribeBefore = TranscribeCount(h);
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(10);
+        h.FallbackProvider.TranscribedText = "今天天气真不错"; // 若是候选会被判回声
+
+        await h.Session.RequestForceSendAsync();
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Idle,
+            $"强发忙态未退化为纯打断，状态序列 [{string.Join(",", h.States)}]");
+        Assert.Single(h.Binding.SubmittedTexts);
+        Assert.Equal(transcribeBefore, TranscribeCount(h));
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
 }

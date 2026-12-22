@@ -32,8 +32,8 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     /// <summary>最长话轮（毫秒；对齐 MostStar max_voice=30 s）</summary>
     public int VadMaxSpeechMs { get; set; } = 30_000;
 
-    /// <summary>起音前保留的音频（毫秒）</summary>
-    public int PreRollMs { get; set; } = 300;
+    /// <summary>起音前保留的音频（毫秒；够盖住轻声起音晚的那一两秒）</summary>
+    public int PreRollMs { get; set; } = 800;
 
     /// <summary>播完回听保护窗（毫秒）</summary>
     public int ResumeListeningDelayMs { get; set; } = 200;
@@ -109,9 +109,6 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
 
     /// <summary>M3 抢话候选段的最长收集时长（毫秒，含 pre-roll 之外的语音部分）</summary>
     public int BargeInCandidateMaxMs { get; set; } = 1200;
-
-    /// <summary>ButtonOnly 忙态候选（供「按一下强制发送」用）最长收集时长（毫秒，够说一整句）</summary>
-    public int ButtonBargeCandidateMaxMs { get; set; } = 15_000;
 
     /// <summary>M3 可选能量门限：候选段峰值块电平低于它就不送复核；0 表示关闭（默认）</summary>
     public float BargeInEnergyGateLevel { get; set; }

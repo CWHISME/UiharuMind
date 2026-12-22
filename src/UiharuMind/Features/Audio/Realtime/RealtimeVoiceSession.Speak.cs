@@ -55,11 +55,10 @@ internal sealed partial class RealtimeVoiceSession
         }
     }
 
-    // 播报/思考收尾：ButtonOnly 下若 VAD 仍在说话且有忙态候选，把它接成新话轮回 Listening；否则回 Idle
+    // 播报收尾：ButtonOnly 半双工直接回 Idle；VoiceWithHeadphones 的抢话确认在泵里自动走
     private void FinishSpeaking(int gen)
     {
         if (gen != Volatile.Read(ref _generation)) return;
-        if (TryResumeListeningFromBusyCandidate(gen)) return;
         SetState(ERealtimeVoiceState.Idle);
     }
 

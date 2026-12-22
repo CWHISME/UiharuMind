@@ -94,8 +94,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
         _onTranscript = onTranscript;
         _turnBuffer = new PcmTurnBuffer(preRollMs: settings.PreRollMs, maxUtteranceMs: settings.VadMaxSpeechMs);
         _bargeBuffer = new PcmTurnBuffer(preRollMs: settings.PreRollMs,
-            maxUtteranceMs: settings.PreRollMs + Math.Max(Math.Max(settings.BargeInCandidateMaxMs,
-                settings.ButtonBargeCandidateMaxMs), 1000));
+            maxUtteranceMs: settings.PreRollMs + Math.Max(settings.BargeInCandidateMaxMs, 1000));
         _pcmQueue = Channel.CreateBounded<float[]>(
             new BoundedChannelOptions(256)
             {

@@ -79,7 +79,7 @@ internal sealed partial class RealtimeVoiceSession
             _previewBlocks = 0;
             _previewCts ??= new CancellationTokenSource();
             // elapsed_ms 接近 0 就是开流瞬态起了一轮（真机上报过：没人说话就发了一句 Yeah. Yeah.）
-            Log.Debug($"realtime vad_started elapsed_ms={Environment.TickCount64 - _sessionStartTick}");
+            Log.Debug($"realtime vad_started elapsed_ms={Environment.TickCount64 - _sessionStartTick} {_vad?.DescribeState() ?? "n/a"}");
             StartLiveAsr(); // BeginTurn 后此刻的内容正好是本轮的 pre-roll
             _post(() => _onTranscript("")); // 新话轮先清掉上一句的「已发送：…」字幕
             SetState(ERealtimeVoiceState.Listening);
