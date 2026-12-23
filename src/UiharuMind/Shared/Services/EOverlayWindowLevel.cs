@@ -34,11 +34,17 @@ public enum EOverlayWindowLevel : long
     /// <summary>跟着贴图走的停靠工具条：贴图为投影留的那圈留白会压到它头上，必须始终比贴图高一档</summary>
     PinnedDock = 30,
 
-    /// <summary>快捷轮盘：应用内第二高（仅次于复制工具）；也要能越过菜单栏。轮盘项带 ToolTip，必须留在弹出层(101)之下</summary>
+    /// <summary>快捷轮盘：压过钉图系；也要能越过菜单栏。轮盘项带 ToolTip，必须留在弹出层(101)之下</summary>
     RadialMenu = 31,
 
-    /// <summary>复制后弹出的浮动快捷工具：应用内置顶的最高档(全屏遮罩除外)；转瞬即逝且要用户马上看到，必须压在一切之上</summary>
+    /// <summary>复制后弹出的浮动快捷工具：转瞬即逝且要用户马上看到，必须压在钉图与轮盘之上</summary>
     FloatingTool = 32,
+
+    /// <summary>
+    /// 全局音频状态提示（实时语音面板、听写提示）：进行中要始终看得见，压过包括快捷工具在内的所有常驻浮窗。
+    /// 不弹菜单，但仍留在弹出层(101)之下；仅次于全屏截图遮罩。
+    /// </summary>
+    AudioIndicator = 33,
 
     /// <summary>全屏截图选区遮罩：必须盖住一切，且自身不弹任何菜单，可以用到 NSScreenSaverWindowLevel</summary>
     FullscreenOverlay = 1000,

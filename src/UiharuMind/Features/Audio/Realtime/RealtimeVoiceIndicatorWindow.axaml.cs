@@ -4,7 +4,10 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using UiharuMind.Shared.Services;
 using UiharuMind.Shared.Utils;
+using UiharuMind.Shared.WindowManagement;
+using UiharuMind.Shared.Windows;
 
 namespace UiharuMind.Features.Audio;
 
@@ -16,10 +19,15 @@ namespace UiharuMind.Features.Audio;
 /// 这里改成全局单例一份、只显隐不关（同 <see cref="DictationIndicatorWindow"/> 的存活口径），
 /// 因此会话（含浮窗）关闭后仍能看见状态、打断/提交/结束后台那一路语音。
 /// </summary>
-public partial class RealtimeVoiceIndicatorWindow : Window
+public partial class RealtimeVoiceIndicatorWindow : UiharuWindowBase
 {
     private const int BottomMargin = 96;
     private bool _userMoved; // 用户拖过之后就尊重其位置，不再每次显示都拉回底部
+
+    /// <summary>辅助浮窗：不占 Dock 图标，且置顶档位为常驻窗口最高</summary>
+    public override bool ContributesToMacRegularMode => false;
+
+    public override EOverlayWindowLevel OverlayWindowLevel => EOverlayWindowLevel.AudioIndicator;
 
     /// <summary>构造窗口（经 <see cref="Attach"/> 按实时语音状态显隐）</summary>
     public RealtimeVoiceIndicatorWindow()
@@ -47,8 +55,15 @@ public partial class RealtimeVoiceIndicatorWindow : Window
                 window?.Hide();
                 return;
             }
-            window ??= new RealtimeVoiceIndicatorWindow { DataContext = data };
+            if (window == null)
+            {
+                window = new RealtimeVoiceIndicatorWindow { DataContext = data };
+                // 纳入窗口注册表，让 Windows 的置顶重排也把本面板按档位抬到最上
+                WindowRegistry.GetOrCreateList(typeof(RealtimeVoiceIndicatorWindow)).Add(window);
+            }
             if (!window.IsVisible) window.Show();
+            // 只显隐不关，OnOpened 只有首次触发；每次复显都要重新抬到最高档
+            OverlayWindowService.ApplyNativeWindowLevel(window, EOverlayWindowLevel.AudioIndicator);
             if (!window._userMoved)
             {
                 window.PlaceAtBottom();
@@ -62,8 +77,9 @@ public partial class RealtimeVoiceIndicatorWindow : Window
     protected override void OnOpened(EventArgs e)
     {
         base.OnOpened(e);
-        // 原生层级要等有了句柄才设得上：面板浮在普通窗口之上，但压不过快捷工具那几层
+        // 原生层级要等有了句柄才设得上：面板始终压在其它窗口之上（仅低于全屏截图遮罩）
         this.SetSimpledecorationPureWindow(isTopmost: true);
+        OverlayWindowService.ApplyNativeWindowLevel(this, EOverlayWindowLevel.AudioIndicator);
     }
 
     /// <summary>空白处按下可拖动面板；按钮上按下留给按钮自己处理，不当成拖动</summary>
