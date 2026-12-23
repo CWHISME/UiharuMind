@@ -349,11 +349,8 @@ public sealed class ReadAloudService : IReadAloudService
         session.Dispose();
     }
 
-    private float? Speed(float? own)
-    {
-        float speed = Math.Clamp(own ?? _speed?.Invoke() ?? 1f, AudioSettingConfig.MinSpeed, AudioSettingConfig.MaxSpeed);
-        return speed == 1f ? null : speed;
-    }
+    // 指定了（角色自己的语速）用指定的，否则跟全局
+    private float? Speed(float? own) => AudioSettingConfig.ResolveSpeed(own, _speed?.Invoke() ?? 1f);
 
     // 在线服务念（不是试听）：连不上时这一段剩下的改用本地模型，提示一句
     private IAudioProvider WithFallback(IAudioProvider tts)

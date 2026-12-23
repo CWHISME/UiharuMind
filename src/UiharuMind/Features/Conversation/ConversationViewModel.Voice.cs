@@ -70,12 +70,9 @@ public sealed partial class ConversationViewModel
     private Task SendVoiceTurnAsync(string text, CancellationToken cancellationToken) =>
         SendAsMessageAsync(text);
 
-    /// <summary>打断当前 Agent 轮（复用停止按钮的取消核）</summary>
-    private Task InterruptVoiceTurnAsync()
-    {
-        CancelRunningTurn();
-        return Task.CompletedTask;
-    }
+    /// <summary>打断当前 Agent 轮：先取消，再有界等待旧轮真正收尾（超时放行，不抛异常）</summary>
+    private Task InterruptVoiceTurnAsync(VoiceTurnTracker tracker) =>
+        tracker.InterruptAsync(CancelRunningTurnAsync);
 
     /// <summary>是否有待处理的审批卡</summary>
     private bool VoiceApprovalPending =>
@@ -85,6 +82,7 @@ public sealed partial class ConversationViewModel
     {
         public event Action? FirstTokenArrived;
 
+        private readonly VoiceTurnTracker _turn = new(); //最近一次提交的 Agent 轮
         private bool _firstTokenFired;
         private FirstTokenProbe? _probe;
 
@@ -129,7 +127,7 @@ public sealed partial class ConversationViewModel
             _firstTokenFired = false;
             _probe?.Dispose();
             _probe = new FirstTokenProbe(owner.Items, FireFirstToken);
-            _ = SendTurnAsync(text, cancellationToken);
+            _turn.Track(SendTurnAsync(text, cancellationToken));
         }
 
         private async Task SendTurnAsync(string text, CancellationToken cancellationToken)
@@ -147,9 +145,16 @@ public sealed partial class ConversationViewModel
 
         public Task InterruptTurnAsync()
         {
+            // 探针订阅了 UI 集合，撤掉必须在 UI 线程；实时打断可能来自后台线程
+            if (Dispatcher.UIThread.CheckAccess()) ClearProbe();
+            else Dispatcher.UIThread.Post(ClearProbe);
+            return owner.InterruptVoiceTurnAsync(_turn);
+        }
+
+        private void ClearProbe()
+        {
             _probe?.Dispose(); // 本轮没等到首 token 就被打断，撤掉探针
             _probe = null;
-            return owner.InterruptVoiceTurnAsync();
         }
 
         // 基线在这一刻同步快照：必须在发起提交之前调用，之后出现的助手气泡才算本轮回复
@@ -211,6 +216,71 @@ public sealed partial class ConversationViewModel
             _items.CollectionChanged -= OnItemsChanged;
             foreach (TextConversationItem item in _watched) item.PropertyChanged -= OnItemChanged;
             _watched.Clear();
+        }
+    }
+}
+
+/// <summary>
+/// 记下最近一次语音提交的 Agent 轮，供打断时有界等待旧轮真正停下。
+/// 提交在 UI 线程，打断来自实时语音后台任务，所以字段按引用原子读写。
+/// </summary>
+internal sealed class VoiceTurnTracker
+{
+    /// <summary>打断等旧轮收尾的上限；超时只记 Warning 放行，不能卡住实时语音</summary>
+    internal const int DefaultTimeoutMs = 3000;
+
+    private Task? _current; //最近一次提交的轮次；完成后清空
+
+    /// <summary>最近一次提交的轮次；未提交或已完成且已清理为 null</summary>
+    public Task? Current => Volatile.Read(ref _current);
+
+    /// <summary>登记一次提交，并在这一轮结束后清空（只清自己，不误清更新的提交）</summary>
+    /// <param name="turn">这一轮的 Task</param>
+    public void Track(Task turn)
+    {
+        Volatile.Write(ref _current, turn);
+        _ = ClearWhenCompletedAsync(turn);
+    }
+
+    private async Task ClearWhenCompletedAsync(Task turn)
+    {
+        try { await turn.ConfigureAwait(false); }
+        catch
+        {
+            // 轮次失败由提交侧记录，这里只负责清引用
+        }
+        Interlocked.CompareExchange(ref _current, null, turn);
+    }
+
+    /// <summary>
+    /// 打断：先等取消核跑完，再有界等待最近一轮结束。超时或异常只记日志，不向外抛。
+    /// </summary>
+    /// <param name="cancel">发起取消，返回的 Task 完成表示取消核已跑完</param>
+    /// <param name="timeoutMs">等旧轮收尾的上限毫秒数</param>
+    public async Task InterruptAsync(Func<Task> cancel, int timeoutMs = DefaultTimeoutMs)
+    {
+        Task? turn = Current; //取消可能让它完成并被清空，先抓住这一轮
+        TimeSpan timeout = TimeSpan.FromMilliseconds(timeoutMs);
+        try { await cancel().WaitAsync(timeout).ConfigureAwait(false); }
+        catch (TimeoutException)
+        {
+            Log.Warning($"Realtime voice interrupt cancel timed out after {timeoutMs}ms.");
+        }
+        catch (Exception e) { Log.Warning($"Cancel running turn failed: {e.Message}"); }
+
+        if (turn == null || turn.IsCompleted) return;
+        try
+        {
+            await turn.WaitAsync(timeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            Log.Warning($"Realtime voice interrupt timed out after {timeoutMs}ms waiting for the old turn.");
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e)
+        {
+            Log.Warning($"Realtime voice interrupt wait failed: {e.Message}");
         }
     }
 }

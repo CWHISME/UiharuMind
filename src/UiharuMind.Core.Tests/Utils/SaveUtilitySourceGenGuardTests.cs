@@ -204,7 +204,7 @@ public class SaveUtilitySourceGenGuardTests
             SaveUtility.SaveJsonOptions);
 
         Assert.Equal(ECommitSilencePreset.Steady, restored.CommitSilencePreset);
-        Assert.Equal(750, restored.CommitSilenceMs);
+        Assert.Equal(1200, restored.CommitSilenceMs);
         Assert.DoesNotContain(nameof(RealtimeVoiceSettingConfig.CommitSilenceMs), json);
         Assert.DoesNotContain(nameof(RealtimeVoiceSettingConfig.CommitAfterSilenceMs), json);
     }

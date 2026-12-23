@@ -92,7 +92,8 @@ internal sealed partial class RealtimeVoiceSession
         if (_output == null) return false;
         SpeechStyle? style = _binding.ReplyStyle; // 角色声音；null 用 provider 默认
         IAudioProvider tts = ResolveTtsProvider(style);
-        AudioSynthesisRequest request = new(sentence, style?.Voice, style?.Speed,
+        AudioSynthesisRequest request = new(sentence, style?.Voice,
+            AudioSettingConfig.ResolveSpeed(style?.Speed, _speed?.Invoke() ?? 1f),
             style?.Model, SpeechText.DetectLanguage(sentence), style?.Instruction);
         // 流式只对本地 audio.cpp 生效：指定了其它 Provider 必须走句子级（那里按 Provider 选），
         // 否则会把远程音色传给本地模型、绕开设置里的服务
@@ -110,7 +111,7 @@ internal sealed partial class RealtimeVoiceSession
                     Log.Debug($"realtime tts path={(chunk.Streamed ? "stream" : "sentence")} chars={sentence.Length}");
                     NoteSpokenSentence(sentence);
                 }
-                _output.Enqueue(chunk.Samples, chunk.SampleRateHz);
+                _output.Enqueue(chunk.Samples, chunk.SampleRateHz, chunk.PlaybackSpeed);
                 NoteFirstPacket(gen);
             }
             cancellationToken.ThrowIfCancellationRequested(); // 取消把合成截断的不算成功

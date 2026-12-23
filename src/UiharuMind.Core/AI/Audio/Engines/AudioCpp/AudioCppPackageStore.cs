@@ -18,7 +18,7 @@ namespace UiharuMind.Core.AI.Audio;
 public sealed class AudioCppPackageStore(
     DownloadQueue queue,
     Func<string> modelRoot,
-    Func<AudioCppPackage, AudioCppPackageSource> sourceFor)
+    Func<AudioCppPackage, AudioCppPackageSource> sourceFor) : IAudioCppPackageStore
 {
     /// <summary>
     /// 包目录在模型目录下的根

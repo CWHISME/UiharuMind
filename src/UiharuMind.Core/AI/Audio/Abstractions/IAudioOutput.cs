@@ -9,14 +9,14 @@ public interface IAudioOutput : IAsyncDisposable
     /// <summary>设备是否仍打开</summary>
     bool IsOpen { get; }
 
-    /// <summary>已入队但未播放的音频时长（估算）</summary>
+    /// <summary>已入队未播完的剩余播放时长（按当前语速估算）</summary>
     TimeSpan Backlog { get; }
 
     /// <summary>已播放的累计采样帧数（按设备格式计）</summary>
     long PlayedSamples { get; }
 
-    /// <summary>入队一段单声道 float；实现负责按源采样率转成设备格式</summary>
-    void Enqueue(ReadOnlySpan<float> mono, int sampleRateHz);
+    /// <summary>入队一段单声道 float；实现负责按源采样率转成设备格式，并按残差语速（模型没变速时要补的倍率）播放</summary>
+    void Enqueue(ReadOnlySpan<float> mono, int sampleRateHz, float playbackSpeed = 1f);
 
     /// <summary>等队列清空且设备尾音排完</summary>
     Task WaitDrainedAsync(CancellationToken cancellationToken);

@@ -133,6 +133,45 @@ public static class AudioCppModelCatalog
     public static IReadOnlyList<AudioCppPackage> Parse(string json) => ParseFamily(json)?.Packages ?? [];
 
     /// <summary>
+    /// 按家族与包 id 从 model_specs 里找一个 GGUF 包，不限 category（VAD、语义判停等 audio_tools 工具模型
+    /// 不进普通语音模型清单，但同样能走包仓库下载）
+    /// </summary>
+    /// <param name="specsDirectory">model_specs 目录</param>
+    /// <param name="family">家族 id</param>
+    /// <param name="packageId">包 id</param>
+    /// <returns>包；目录、家族或包不存在为 null</returns>
+    public static AudioCppPackage? FindPackage(string specsDirectory, string family, string packageId)
+    {
+        if (!Directory.Exists(specsDirectory)) return null;
+        foreach (string file in Directory.EnumerateFiles(specsDirectory, "*.json").Order(StringComparer.Ordinal))
+        {
+            try
+            {
+                string json = File.ReadAllText(file);
+                using JsonDocument doc = JsonDocument.Parse(json);
+                JsonElement root = doc.RootElement;
+                if (GetString(root, "family") != family || !root.TryGetProperty("packages", out JsonElement packages))
+                    continue;
+                EAudioCppTask task = GetString(root, "category") switch
+                {
+                    "tts" => EAudioCppTask.Tts,
+                    "asr" => EAudioCppTask.Asr,
+                    _ => EAudioCppTask.AudioTools
+                };
+                return ParsePackages(root, packages, family, task, GetString(root, "status"),
+                        GetStrings(root, "languages"), json.Contains("espeak", StringComparison.OrdinalIgnoreCase))
+                    .FirstOrDefault(x => x.Id == packageId);
+            }
+            catch (Exception e) when (e is JsonException or IOException or InvalidOperationException)
+            {
+                Log.Warning($"Read audio.cpp model spec failed: {Path.GetFileName(file)}: {e.Message}");
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// 解析一份 spec：只要 tts / asr 家族的 GGUF 包（扫描器只认 GGUF），下载方式不认识的跳过
     /// </summary>
     /// <param name="json">spec 原文</param>

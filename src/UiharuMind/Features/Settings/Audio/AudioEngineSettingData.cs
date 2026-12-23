@@ -14,7 +14,7 @@ namespace UiharuMind.Features.Settings.Audio;
 public sealed class AudioEngineSettingData
 {
     public AudioEngineSettingData() : this(App.Services.GetRequiredService<IMessageService>(), AudioCppEngine.Shared,
-        path => App.FilesService.OpenFolder(path), RealtimeVoiceSettingConfig.Current)
+        path => App.FilesService.OpenFolder(path), RealtimeVoiceSettingConfig.Current, AudioCppPackageStore.Shared)
     {
     }
 
@@ -22,13 +22,15 @@ public sealed class AudioEngineSettingData
     /// <param name="engine">语音引擎</param>
     /// <param name="openFolder">打开目录</param>
     /// <param name="realtimeSettings">实时语音参数；不给则用全局那份</param>
+    /// <param name="store">语音模型包的安装状态与下载；不给则无法检查与下载实时语音模型</param>
     public AudioEngineSettingData(IMessageService messageService, AudioCppEngine engine, Action<string> openFolder,
-        RealtimeVoiceSettingConfig? realtimeSettings = null)
+        RealtimeVoiceSettingConfig? realtimeSettings = null, IAudioCppPackageStore? store = null)
     {
         Engine = new EngineVersionsViewData(engine.Distribution, "audio-lines", Loc.Text(LangKey.AudioEngineVersionDesc),
             messageService, openFolder);
         Runtime = new AudioCppRuntimeSettingsViewData(engine);
-        Realtime = new RealtimeVoiceSettingsViewData(realtimeSettings ?? RealtimeVoiceSettingConfig.Current, messageService);
+        Realtime = new RealtimeVoiceSettingsViewData(realtimeSettings ?? RealtimeVoiceSettingConfig.Current,
+            messageService, engine, store);
     }
 
     /// <summary>

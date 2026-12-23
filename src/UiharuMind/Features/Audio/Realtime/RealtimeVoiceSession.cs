@@ -28,12 +28,15 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
     private readonly Func<IStreamingTranscriber?> _transcriberFactory;
     private readonly SpeechChunkStreamer _speechChunks; //句子 → 音频块的合成出口（流式优先、整段回退）
     private readonly RealtimeVoiceSettingConfig _settings;
+    private readonly Func<float>? _speed; //全局朗读语速；角色没设语速时跟它（SpeechStyle.Speed 的契约）
     private readonly RealtimeVoiceMetrics _metrics;
     private readonly IRealtimeVoiceBinding _binding;
     private readonly Action<Action> _post;
     private readonly Action<ERealtimeVoiceState> _onState;
     private readonly Action<double> _onLevel;
     private readonly Action<string> _onTranscript;
+    private readonly Func<ISemanticTurnDetector?>? _semanticFactory; //语义判停检测器工厂（无模型时返回 null）
+    private ISemanticTurnDetector? _semantic; //会话启动时取的检测器
 
     private readonly Channel<float[]> _pcmQueue; // 采集线程写、泵读；满了丢弃，由丢弃回调记一次日志
     // VAD 事件由后台任务转投到这里，只在泵线程（持 _turnGate）消费：话轮状态单线程独占
@@ -80,8 +83,9 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
         IAudioCapture capture, IStreamingAudioPlayer player, IFullDuplexAudioFactory fullDuplex, AudioRouter router,
         Func<IVadDetector> vadFactory, Func<IStreamingTranscriber?> transcriberFactory,
         Func<IAudioProvider, IStreamingAudioSynthesizer?> synthesizerFactory, RealtimeVoiceSettingConfig settings,
-        IRealtimeVoiceBinding binding, Action<Action> post,
-        Action<ERealtimeVoiceState> onState, Action<double> onLevel, Action<string> onTranscript)
+        Func<float>? speed, IRealtimeVoiceBinding binding, Action<Action> post,
+        Action<ERealtimeVoiceState> onState, Action<double> onLevel, Action<string> onTranscript,
+        Func<ISemanticTurnDetector?>? semanticFactory = null)
     {
         _capture = capture;
         _player = player;
@@ -90,6 +94,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
         _vadFactory = vadFactory;
         _transcriberFactory = transcriberFactory;
         _settings = settings;
+        _speed = speed;
         _speechChunks = new SpeechChunkStreamer(new SpeechChunkOptions
         {
             StreamingEnabled = () => _settings.TtsStreamingEnabled,
@@ -104,6 +109,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
         _onState = onState;
         _onLevel = onLevel;
         _onTranscript = onTranscript;
+        _semanticFactory = semanticFactory;
         _turnBuffer = new PcmTurnBuffer(preRollMs: settings.PreRollMs, maxUtteranceMs: settings.VadMaxSpeechMs);
         _bargeBuffer = new PcmTurnBuffer(preRollMs: settings.PreRollMs,
             maxUtteranceMs: settings.PreRollMs + Math.Max(settings.BargeInCandidateMaxMs, 1000));
@@ -132,6 +138,9 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
             MinSpeechMs: _settings.VadMinSpeechMs, MinSilenceMs: _settings.VadMinSilenceMs,
             MaxSpeechMs: _settings.VadMaxSpeechMs, PreRollMs: _settings.PreRollMs), cancellationToken).ConfigureAwait(false);
         _binding.FirstTokenArrived += OnFirstTokenArrived;
+        _semantic = _semanticFactory?.Invoke();
+        if (_semantic is { IsAvailable: false })
+            Log.Debug("realtime semantic_turn unavailable; falling back to text turn-ending policy");
         if (_duplex != null) _duplex.Start();
         else _capture.Start();
         Task pcm = Task.Run(() => ConsumePcmAsync(_sessionCts.Token));
@@ -210,6 +219,12 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
                 long overflow = _vad.OverflowFrames;
                 if (overflow > 0) Log.Warning($"Realtime VAD overflow: dropped {overflow} frames (vad_overflow).");
                 await _vad.DisposeAsync().ConfigureAwait(false);
+            }
+            if (_semantic is IDisposable semantic)
+            {
+                _semantic = null;
+                try { semantic.Dispose(); }
+                catch (Exception e) { Log.Warning($"Realtime semantic detector dispose failed: {e.Message}"); }
             }
             _metrics.LogTurn();
         }

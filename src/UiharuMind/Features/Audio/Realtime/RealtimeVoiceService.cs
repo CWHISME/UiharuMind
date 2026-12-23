@@ -27,6 +27,8 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
     private readonly Func<IAudioProvider, IStreamingAudioSynthesizer?> _synthesizerFactory;
     private readonly Action<Action> _post;
     private readonly RealtimeVoiceSettingConfig _settings;
+    private readonly Func<float>? _speed; //全局朗读语速；交给会话做角色语速的回退
+    private readonly Func<ISemanticTurnDetector?>? _semanticFactory; //语义判停检测器工厂（无模型时返回 null）
     private readonly SemaphoreSlim _gateLock = new(1, 1);
 
     private RealtimeVoiceSession? _session;
@@ -41,7 +43,8 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
         IAudioCapture capture, IStreamingAudioPlayer player, IFullDuplexAudioFactory fullDuplex, AudioRouter router,
         IDictationService dictation, IReadAloudService readAloud, RealtimeVoiceGate gate,
         Action<Action> post, Func<IVadDetector> vadFactory, Func<IStreamingTranscriber?> transcriberFactory,
-        Func<IAudioProvider, IStreamingAudioSynthesizer?> synthesizerFactory, RealtimeVoiceSettingConfig settings)
+        Func<IAudioProvider, IStreamingAudioSynthesizer?> synthesizerFactory, RealtimeVoiceSettingConfig settings,
+        Func<float>? speed, Func<ISemanticTurnDetector?>? semanticFactory = null)
     {
         _capture = capture;
         _player = player;
@@ -55,6 +58,8 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
         _transcriberFactory = transcriberFactory;
         _synthesizerFactory = synthesizerFactory;
         _settings = settings;
+        _speed = speed;
+        _semanticFactory = semanticFactory;
     }
 
     /// <summary>当前状态</summary>
@@ -120,7 +125,8 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
 
             RealtimeVoiceSession session = new(
                 _capture, _player, _fullDuplex, _router, _vadFactory, _transcriberFactory, _synthesizerFactory,
-                _settings, binding, _post, OnSessionState, OnSessionLevel, OnSessionTranscript);
+                _settings, _speed, binding, _post, OnSessionState, OnSessionLevel, OnSessionTranscript,
+                _semanticFactory);
             session.Notice += message => _post(() => Notice?.Invoke(message));
             // 管道挂了就结束会话：否则闸门占着、界面还显示在听，却已经什么都没在做
             session.Failed += () =>
@@ -134,11 +140,13 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
             }
             catch (Exception e)
             {
-                // 启动半途失败也要收掉已开的设备（全双工/APM/采集），不能只 Dispose 留着设备占着
-                await session.StopAsync().ConfigureAwait(false);
-                await session.DisposeAsync().ConfigureAwait(false);
-                _crossProcessLease?.Dispose();
-                _crossProcessLease = null;
+                // 启动半途失败也要收掉已开的设备（全双工/APM/采集），不能只 Dispose 留着设备占着；
+                // 停止、释放、文件锁各自容错，一步失败不能跳过后面的清理
+                try { await session.StopAsync().ConfigureAwait(false); }
+                catch (Exception stopError) { Log.Warning($"Realtime voice rollback stop failed: {stopError.Message}"); }
+                try { await session.DisposeAsync().ConfigureAwait(false); }
+                catch (Exception disposeError) { Log.Warning($"Realtime voice rollback dispose failed: {disposeError.Message}"); }
+                ReleaseCrossProcessLease();
                 Log.Warning($"Realtime voice start failed: {e.Message}");
                 return RealtimeStartResult.Fail(Loc.Text(LangKey.RealtimeStartFailed, e.Message));
             }
@@ -163,25 +171,44 @@ public sealed class RealtimeVoiceService : IRealtimeVoiceService
             RealtimeVoiceSession? session = _session;
             _session = null;
             _activeBinding = null;
-            if (session != null)
+            try
             {
-                await session.StopAsync().ConfigureAwait(false);
-                await session.DisposeAsync().ConfigureAwait(false);
+                if (session != null)
+                {
+                    // 停止与释放各自容错：任一步抛异常都不能跳过闸门与文件锁释放
+                    try { await session.StopAsync().ConfigureAwait(false); }
+                    catch (Exception e) { Log.Warning($"Realtime voice session stop failed: {e.Message}"); }
+                    try { await session.DisposeAsync().ConfigureAwait(false); }
+                    catch (Exception e) { Log.Warning($"Realtime voice session dispose failed: {e.Message}"); }
+                }
             }
-            _gate.Leave();
-            _crossProcessLease?.Dispose();
-            _crossProcessLease = null;
-            _state = ERealtimeVoiceState.Idle;
-            _post(() => StateChanged?.Invoke());
-        }
-        catch (Exception e)
-        {
-            Log.Warning($"Realtime voice stop failed: {e.Message}");
+            finally
+            {
+                ReleaseGateAndLease();
+                _state = ERealtimeVoiceState.Idle;
+                try { _post(() => StateChanged?.Invoke()); }
+                catch (Exception e) { Log.Warning($"Realtime voice idle notification failed: {e.Message}"); }
+            }
         }
         finally
         {
             _gateLock.Release();
         }
+    }
+
+    // 闸门与跨进程锁必须无条件释放，否则之后的 CanStart 会永久拒绝
+    private void ReleaseGateAndLease()
+    {
+        try { _gate.Leave(); }
+        catch (Exception e) { Log.Warning($"Realtime voice gate release failed: {e.Message}"); }
+        ReleaseCrossProcessLease();
+    }
+
+    private void ReleaseCrossProcessLease()
+    {
+        try { _crossProcessLease?.Dispose(); }
+        catch (Exception e) { Log.Warning($"Realtime voice lease release failed: {e.Message}"); }
+        _crossProcessLease = null;
     }
 
     /// <summary>手动立刻提交</summary>

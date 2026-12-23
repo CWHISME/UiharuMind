@@ -416,14 +416,33 @@ public partial class ConversationViewModel
     /// <summary>
     /// 取消当前在跑的轮次：停 driver、停外驱那一轮、收审批卡。停止按钮与实时打断共用；
     /// 不含群调度停止与插话撤销（那两件只在 OnStopSending 里做）。
+    /// 不等取消核，留给停止按钮（不能在 UI 线程等）。
     /// </summary>
-    private void CancelRunningTurn()
-    {
-        // 这两个必须在 UI 线程上先读：它们是视图状态，交出去之后就读到别人的了
-        bool externallyDriven = IsExternallyDriven;
-        string? sessionId = CurrentMeta?.SessionId;
+    private void CancelRunningTurn() => _ = CancelRunningTurnAsync();
 
-        _ = Task.Run(() =>
+    /// <summary>
+    /// 取消当前在跑的轮次，返回的 Task 完成表示取消核已跑完（实时打断要等它落地）。
+    /// 取消本身始终在后台线程执行，不阻塞 UI 线程；视图状态只能在 UI 线程读，不在就回 UI 线程取快照。
+    /// </summary>
+    private async Task CancelRunningTurnAsync()
+    {
+        bool externallyDriven;
+        string? sessionId;
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            externallyDriven = IsExternallyDriven;
+            sessionId = CurrentMeta?.SessionId;
+        }
+        else
+        {
+            (externallyDriven, sessionId) = await Dispatcher.UIThread.InvokeAsync(
+                () => (IsExternallyDriven, CurrentMeta?.SessionId));
+        }
+        await CancelRunningTurnCoreAsync(externallyDriven, sessionId).ConfigureAwait(false);
+    }
+
+    private Task CancelRunningTurnCoreAsync(bool externallyDriven, string? sessionId) =>
+        Task.Run(() =>
         {
             try
             {
@@ -441,7 +460,6 @@ public partial class ConversationViewModel
             // 又发一次请求。卡在界面集合上，回 UI 线程收
             Dispatcher.UIThread.Post(_transcript.CancelPendingApprovals);
         });
-    }
 
     partial void OnInputTextChanged(string value)
     {

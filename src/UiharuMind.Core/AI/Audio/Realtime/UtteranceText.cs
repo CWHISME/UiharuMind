@@ -99,6 +99,12 @@ public static class UtteranceText
         @"具体的?说|具体来讲|再比如|还有呢|另外|补充一下|我是说)",
         RegexOptions.Compiled);
 
+    private static readonly Regex ClausePunctEnd = new(@"[，,、；;：:]$", RegexOptions.Compiled);
+
+    private static readonly Regex EnumerationTail = new(
+        @"(?:^|[，,、；;\s])(?:第[一二三四五六七八九十百\d]+(?:个|点|条|项|步|种|部分)?|首先|其次|再次|另外|还有|一是|二是|三是)$",
+        RegexOptions.Compiled);
+
     // ---- 噪声 / 乱码 / 附和词 ----
 
     private static readonly Regex AsrNoise = new(
@@ -223,6 +229,26 @@ public static class UtteranceText
         string normalized = NormalizeForAnalysis(text).TrimStart('，', ',', '、', ' ');
         if (normalized.Length == 0) return false;
         return ContinuationPrefix.IsMatch(normalized);
+    }
+
+    /// <summary>
+    /// 是否有强续说信号：末尾逗号/顿号/分号/冒号、半句尾（因为/但是/然后…）、列举未完（第一、/第一点/还有…），
+    /// 或以续接词开头（就比如说…）。仅供判停等待窗分级，不改 <see cref="Classify"/> 的三态结果。
+    /// </summary>
+    /// <param name="text">识别文本</param>
+    /// <returns>有强续说信号返回 true</returns>
+    public static bool HasStrongContinuationCue(string? text)
+    {
+        string raw = (text ?? "").Trim();
+        if (raw.Length == 0) return false;
+        if (ClausePunctEnd.IsMatch(raw)) return true;
+
+        string normalized = NormalizeForAnalysis(raw);
+        // 归一化会剥掉开头的纯连接词（「然后」「所以」「那个」），剥空时回退原文再判半句尾
+        string core = normalized.Length > 0 ? normalized : raw;
+        if (IncompleteTail.IsMatch(core)) return true;
+        if (EnumerationTail.IsMatch(core)) return true;
+        return StartsWithContinuation(raw);
     }
 
     // ---- 三态闭合（question_closure）----

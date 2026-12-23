@@ -185,6 +185,63 @@ public class SpeechChunkStreamerTests
     }
 
     [Fact]
+    public async Task PlaybackSpeed_NonUnit_StillStreams_AndCarriesResidual()
+    {
+        FakeSynthesisProvider provider = new()
+        {
+            StreamingResult = () => new AudioSynthesisResult(
+                new MemoryStream(Pcm16(frames: 4, channels: 1, value: 1000)), EAudioFormat.Pcm16, 16000,
+                PlaybackSpeed: 2f)
+        };
+        SpeechChunkStreamer streamer = new(new SpeechChunkOptions());
+
+        AudioChunk chunk = Assert.Single(await Collect(streamer.SynthesizeAsync(
+            provider, new AudioSynthesisRequest("hi", Speed: 2f), true, CancellationToken.None)));
+
+        Assert.True(chunk.Streamed);
+        Assert.Equal(1, provider.StreamingCalls); // 非原速照样流式，首响不受影响
+        Assert.Equal(2f, chunk.PlaybackSpeed); // 残差带到块上，播放端 WSOLA 补
+        Assert.Equal(4, chunk.Samples.Length); // 块内不拉伸
+    }
+
+    [Fact]
+    public async Task PlaybackSpeed_SentenceFallback_CarriesResidual_WithoutStretching()
+    {
+        FakeSynthesisProvider provider = new()
+        {
+            StreamingError = () => new NotSupportedException("no streaming"),
+            SentenceResult = () => new AudioSynthesisResult(
+                new MemoryStream(WavEncoder.Encode(new float[16000], 16000, 1)), EAudioFormat.Wav, PlaybackSpeed: 2f)
+        };
+        SpeechChunkStreamer streamer = new(new SpeechChunkOptions());
+
+        AudioChunk chunk = Assert.Single(await Collect(streamer.SynthesizeAsync(
+            provider, new AudioSynthesisRequest("hi", Speed: 2f), true, CancellationToken.None)));
+
+        Assert.False(chunk.Streamed);
+        Assert.Equal(16000, chunk.Samples.Length); // 不在合成出口拉伸，播放端补
+        Assert.Equal(2f, chunk.PlaybackSpeed);
+    }
+
+    [Fact]
+    public async Task PlaybackSpeed_Unit_StillStreams()
+    {
+        FakeSynthesisProvider provider = new()
+        {
+            StreamingResult = () => new AudioSynthesisResult(
+                new MemoryStream(Pcm16(frames: 4, channels: 1, value: 1000)), EAudioFormat.Pcm16, 16000)
+        };
+        SpeechChunkStreamer streamer = new(new SpeechChunkOptions());
+
+        AudioChunk chunk = Assert.Single(await Collect(streamer.SynthesizeAsync(
+            provider, new AudioSynthesisRequest("hi", Speed: 1f), true, CancellationToken.None)));
+
+        Assert.True(chunk.Streamed);
+        Assert.Equal(1, provider.StreamingCalls);
+        Assert.Equal(1f, chunk.PlaybackSpeed);
+    }
+
+    [Fact]
     public async Task SentencePcm16_GetsHeader_AndKeepsItsSampleRate()
     {
         FakeSynthesisProvider provider = new()

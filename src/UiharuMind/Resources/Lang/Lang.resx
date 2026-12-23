@@ -6931,4 +6931,34 @@ Enable it?</value>
     <data name="RealtimeBargeInFastConfirm" xml:space="preserve">
         <value>Instant interruption skips transcript review and interrupts as soon as the confirm window passes: faster, but speaker output will interrupt itself and noisy environments will false-trigger. Use it only with headphones in a quiet environment; you accept the risk of false interruptions. Enable it?</value>
     </data>
+    <data name="RealtimeModelsTitle" xml:space="preserve">
+        <value>Real-time voice models</value>
+    </data>
+    <data name="RealtimeModelsDesc" xml:space="preserve">
+        <value>Real-time voice uses two audio.cpp model packages: FireRed Stream-VAD for streaming speech detection and Smart Turn v3.2 for semantic turn detection. They are downloaded from the official audio.cpp repository into the local model folder; new sessions use them once installed.</value>
+    </data>
+    <data name="RealtimeModelsDownload" xml:space="preserve">
+        <value>Download</value>
+    </data>
+    <data name="RealtimeModelsDownloading" xml:space="preserve">
+        <value>Downloading…</value>
+    </data>
+    <data name="RealtimeModelsInstalled" xml:space="preserve">
+        <value>Installed</value>
+    </data>
+    <data name="RealtimeModelsNotInstalled" xml:space="preserve">
+        <value>Not installed</value>
+    </data>
+    <data name="RealtimeModelsMissing" xml:space="preserve">
+        <value>Model package missing</value>
+    </data>
+    <data name="RealtimeModelsChecking" xml:space="preserve">
+        <value>Checking…</value>
+    </data>
+    <data name="RealtimeModelsDownloadFailed" xml:space="preserve">
+        <value>Failed to download real-time voice model {0}: {1}</value>
+    </data>
+    <data name="RealtimeModelsMissingPackage" xml:space="preserve">
+        <value>The current audio.cpp engine does not provide real-time voice model packages: {0}. Install or update the engine first.</value>
+    </data>
 </root>

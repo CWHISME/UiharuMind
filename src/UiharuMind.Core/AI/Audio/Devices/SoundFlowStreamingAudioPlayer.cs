@@ -46,6 +46,7 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
     private readonly QueueDataProvider _provider;
     private readonly SoundPlayer _player;
     private readonly Lock _gate = new();
+    private float _playbackSpeed = 1f; //残差语速，设给播放器 WSOLA
     private int _clearCount; // Clear 次数：等排空的一方据此提前退出
     private bool _disposed;
 
@@ -80,7 +81,7 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
         }
     }
 
-    /// <summary>已入队未播放的时长（按设备格式估算）</summary>
+    /// <summary>已入队未播完的剩余播放时长（按当前语速估算）</summary>
     public TimeSpan Backlog
     {
         get
@@ -88,7 +89,8 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
             lock (_gate)
             {
                 return _disposed ? TimeSpan.Zero :
-                    TimeSpan.FromSeconds(_provider.SamplesAvailable / (double)(_provider.SampleRate * _channels));
+                    TimeSpan.FromSeconds(_provider.SamplesAvailable /
+                                         (double)(_provider.SampleRate * _channels) / _playbackSpeed);
             }
         }
     }
@@ -102,17 +104,23 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
         }
     }
 
-    /// <summary>入队一段单声道 float，内部转成设备格式</summary>
-    public void Enqueue(ReadOnlySpan<float> mono, int sampleRateHz)
+    /// <summary>入队一段单声道 float，内部转成设备格式；残差语速交给播放器 WSOLA（变速不变调，跨块连续）</summary>
+    public void Enqueue(ReadOnlySpan<float> mono, int sampleRateHz, float playbackSpeed = 1f)
     {
+        if (playbackSpeed <= 0f) playbackSpeed = 1f;
         float[] device = _channels == 1
             ? PcmFormatConverter.ToMono(mono, sampleRateHz, _provider.SampleRate)
             : PcmFormatConverter.ToDevice(mono, sampleRateHz);
-        if (device.Length == 0) return;
         lock (_gate)
         {
             if (_disposed) return;
-            _provider.AddSamples(device);
+            if (_playbackSpeed != playbackSpeed)
+            {
+                _playbackSpeed = playbackSpeed;
+                _player.PlaybackSpeed = playbackSpeed;
+            }
+
+            if (device.Length > 0) _provider.AddSamples(device);
         }
     }
 

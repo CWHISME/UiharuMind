@@ -56,11 +56,47 @@ internal sealed class TestAudioEngine : IDisposable
         }
         """;
 
+    private const string FireredVadSpec = """
+        {
+          "schema_version": 1, "family": "firered_vad", "display_name": "FireRed VAD",
+          "description": "DFSMN speech activity detection with offline and causal Stream-VAD checkpoints.",
+          "category": "audio_tools", "status": "experimental", "tasks": ["vad"],
+          "modes": ["offline", "streaming"], "languages": ["language_agnostic"],
+          "capabilities": { "vad": ["speech_segments"] },
+          "package_defaults": { "download": { "kind": "huggingface_snapshot", "repo": "audio-cpp/audio.cpp-gguf", "revision": "main" } },
+          "packages": [
+            { "id": "firered_vad_f32", "display_name": "FireRed VAD GGUF F32", "default": true, "format": "gguf", "precision": "f32",
+              "target_directory": "FireRedVAD-GGUF", "files": ["FireRedVAD-GGUF/firered-vad-f32.gguf"], "strip_prefix": "FireRedVAD-GGUF" },
+            { "id": "firered_stream_vad_f32", "display_name": "FireRed Stream-VAD GGUF F32", "format": "gguf", "precision": "f32",
+              "target_directory": "FireRedVAD-GGUF", "files": ["FireRedVAD-GGUF/firered-stream-vad-f32.gguf"], "strip_prefix": "FireRedVAD-GGUF" }
+          ],
+          "ui": { "recommended_package": "firered_vad_f32" }
+        }
+        """;
+
+    private const string SmartTurnSpec = """
+        {
+          "schema_version": 1, "family": "smart_turn", "display_name": "Smart Turn v3.2",
+          "description": "Audio-native conversational turn-completion detection using a Whisper-Tiny encoder and attention-pooling classifier.",
+          "category": "audio_tools", "status": "supported", "tasks": ["turn"],
+          "modes": ["offline"], "languages": ["auto"],
+          "capabilities": { "turn": ["turn_decision"] },
+          "package_defaults": { "download": { "kind": "huggingface_snapshot", "repo": "audio-cpp/audio.cpp-gguf", "revision": "main" } },
+          "packages": [
+            { "id": "smart_turn_v3_2_f32", "display_name": "Smart Turn v3.2 F32 GGUF", "default": true, "format": "gguf", "precision": "f32",
+              "target_directory": "Smart-Turn-v3-GGUF", "files": ["Smart-Turn-v3-GGUF/smart-turn-v3.2-f32.gguf"], "strip_prefix": "Smart-Turn-v3-GGUF" }
+          ],
+          "ui": { "recommended_package": "smart_turn_v3_2_f32" }
+        }
+        """;
+
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"uiharu-audio-{Guid.NewGuid():N}");
 
     /// <param name="installEngine">装好引擎（否则引擎目录是空的）</param>
     /// <param name="scanModels">扫描到的本地模型；默认没有</param>
-    public TestAudioEngine(bool installEngine = true, Func<IReadOnlyList<AudioCppModelEntry>>? scanModels = null)
+    /// <param name="realtimeSpecs">装上实时语音两个 audio_tools spec（流式 VAD 与语义判停）</param>
+    public TestAudioEngine(bool installEngine = true, Func<IReadOnlyList<AudioCppModelEntry>>? scanModels = null,
+        bool realtimeSpecs = false)
     {
         string engines = Path.Combine(_root, "engines");
         Directory.CreateDirectory(engines);
@@ -72,19 +108,28 @@ internal sealed class TestAudioEngine : IDisposable
             File.WriteAllText(Path.Combine(version, "model_specs", "pocket_tts.json"), PocketSpec);
             File.WriteAllText(Path.Combine(version, "model_specs", "kokoro_tts.json"), KokoroSpec);
             File.WriteAllText(Path.Combine(version, "model_specs", "qwen3_asr.json"), QwenAsrSpec);
+            if (realtimeSpecs)
+            {
+                File.WriteAllText(Path.Combine(version, "model_specs", "firered_vad.json"), FireredVadSpec);
+                File.WriteAllText(Path.Combine(version, "model_specs", "smart_turn.json"), SmartTurnSpec);
+            }
         }
 
         Engine = new AudioCppEngine(Settings, engines, Path.Combine(_root, "server.json"), scanModels ?? (() => []));
-        Source = new FakeModelSource
+        List<ModelRepoFile> files =
+        [
+            new ModelRepoFile("PocketTTS-GGUF/english/pocket-tts-english-q8_0.gguf", 134_000_000, null),
+            new ModelRepoFile("PocketTTS-GGUF/german/pocket-tts-german-q8_0.gguf", 128_000_000, null),
+            new ModelRepoFile("Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf", 89_000_000, null),
+            new ModelRepoFile("Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf", 1_100_000_000, null)
+        ];
+        if (realtimeSpecs)
         {
-            Files =
-            [
-                new ModelRepoFile("PocketTTS-GGUF/english/pocket-tts-english-q8_0.gguf", 134_000_000, null),
-                new ModelRepoFile("PocketTTS-GGUF/german/pocket-tts-german-q8_0.gguf", 128_000_000, null),
-                new ModelRepoFile("Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf", 89_000_000, null),
-                new ModelRepoFile("Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf", 1_100_000_000, null)
-            ]
-        };
+            files.Add(new ModelRepoFile("FireRedVAD-GGUF/firered-stream-vad-f32.gguf", 2_300_000, null));
+            files.Add(new ModelRepoFile("Smart-Turn-v3-GGUF/smart-turn-v3.2-f32.gguf", 32_000_000, null));
+        }
+
+        Source = new FakeModelSource { Files = files };
         Store = new AudioCppPackageStore(Queue, () => ModelRoot,
             package => new AudioCppPackageSource(Source, package.Repository, null));
     }

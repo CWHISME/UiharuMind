@@ -106,6 +106,21 @@ public class ReadAloudStreamingTests
         Assert.Empty(_messages.Notifications); // 朗读为流式失败静默回退，不额外提示
     }
 
+    [Fact]
+    public async Task ResidualPlaybackSpeed_PassesThroughToOutput()
+    {
+        FakeAudioOutput output = new();
+        FakeStreamingAudioPlayer player = new(output);
+        StreamingTtsProvider tts = new() { PlaybackSpeed = 1.5f }; // 模型自己不会变速
+        ReadAloudService service = new(_ => tts, new RecordingAudioPlayer(), _messages,
+            speed: () => 1.5f, streaming: player);
+
+        Assert.True(await service.ToggleAsync(new object(), "你好。"));
+
+        Assert.Equal(1, tts.StreamingCalls); // 非原速照样流式，不退回整段
+        Assert.Equal(1.5f, output.LastPlaybackSpeed); // 残差语速交给播放端
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition, string message)
     {
         DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
@@ -120,6 +135,9 @@ public class ReadAloudStreamingTests
     private sealed class StreamingTtsProvider : IAudioProvider, IStreamingAudioSynthesizer
     {
         public int Channels { get; set; } = 1;
+
+        /// <summary>结果里带回的残差语速（模型自己不会变速时的口径）</summary>
+        public float PlaybackSpeed { get; set; } = 1f;
 
         public Exception? StreamingError { get; set; }
 
@@ -137,7 +155,8 @@ public class ReadAloudStreamingTests
         {
             SentenceCalls++;
             return Task.FromResult(new AudioSynthesisResult(
-                new MemoryStream(WavEncoder.Encode(new float[160], 16000, 1)), EAudioFormat.Wav));
+                new MemoryStream(WavEncoder.Encode(new float[160], 16000, 1)), EAudioFormat.Wav,
+                PlaybackSpeed: PlaybackSpeed));
         }
 
         public Task<AudioSynthesisResult> SynthesizeStreamingAsync(AudioSynthesisRequest request,
@@ -147,7 +166,7 @@ public class ReadAloudStreamingTests
             if (StreamingError != null) return Task.FromException<AudioSynthesisResult>(StreamingError);
             byte[] pcm = new byte[640 * Channels];
             return Task.FromResult(new AudioSynthesisResult(new MemoryStream(pcm), EAudioFormat.Pcm16, 16000,
-                Channels: Channels));
+                PlaybackSpeed: PlaybackSpeed, Channels: Channels));
         }
 
         public Task<AudioTranscriptionResult> TranscribeAsync(AudioTranscriptionRequest request,

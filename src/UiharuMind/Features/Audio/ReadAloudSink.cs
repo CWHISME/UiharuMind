@@ -47,7 +47,7 @@ internal sealed class StreamingReadAloudSink : IReadAloudSink
     public async Task<bool> PlayAsync(IAsyncEnumerable<AudioChunk> chunks, CancellationToken cancellationToken)
     {
         await foreach (AudioChunk chunk in chunks.WithCancellation(cancellationToken).ConfigureAwait(false))
-            _output.Enqueue(chunk.Samples, chunk.SampleRateHz);
+            _output.Enqueue(chunk.Samples, chunk.SampleRateHz, chunk.PlaybackSpeed);
         return true;
     }
 
@@ -88,9 +88,15 @@ internal sealed class PlayerReadAloudSink : IReadAloudSink
     {
         List<float> samples = [];
         int sampleRate = 0;
+        float speed = 1f;
         await foreach (AudioChunk chunk in chunks.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
-            if (sampleRate == 0) sampleRate = chunk.SampleRateHz;
+            if (sampleRate == 0)
+            {
+                sampleRate = chunk.SampleRateHz;
+                speed = chunk.PlaybackSpeed;
+            }
+
             if (chunk.SampleRateHz != sampleRate) continue; // 一句之内采样率不会变；变了就丢，免得变速
             samples.AddRange(chunk.Samples);
         }
@@ -98,7 +104,8 @@ internal sealed class PlayerReadAloudSink : IReadAloudSink
         if (samples.Count == 0) return true;
         byte[] wav = WavEncoder.Encode(samples.ToArray(), sampleRate, 1);
         using MemoryStream stream = new(wav, false);
-        return await _player.PlayAsync(new AudioSynthesisResult(stream, EAudioFormat.Wav), cancellationToken)
+        return await _player.PlayAsync(new AudioSynthesisResult(stream, EAudioFormat.Wav, PlaybackSpeed: speed),
+                cancellationToken)
             .ConfigureAwait(false);
     }
 

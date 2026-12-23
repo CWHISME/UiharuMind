@@ -9,7 +9,9 @@ namespace UiharuMind.Core.AI.Audio;
 /// <param name="Samples">单声道 float 采样（-1..1）</param>
 /// <param name="SampleRateHz">采样率</param>
 /// <param name="Streamed">是否来自流式合成；false = 整段回退（WAV/MP3 解码出来的一块）</param>
-public readonly record struct AudioChunk(float[] Samples, int SampleRateHz, bool Streamed = false);
+/// <param name="PlaybackSpeed">残差语速（模型没变速时播放端要补的倍率）；模型自己会变速的为 1</param>
+public readonly record struct AudioChunk(float[] Samples, int SampleRateHz, bool Streamed = false,
+    float PlaybackSpeed = 1f);
 
 /// <summary>
 /// 合成出口的参数：流式开关、流式能力从 provider 怎么取、首包/空闲超时、回退通知
@@ -35,6 +37,7 @@ public sealed record SpeechChunkOptions
 /// <summary>
 /// 句子 → 音频块 的合成出口（实时语音与朗读共用）：流式优先，逐包 PCM 按结果里的声道数/采样率转单声道 float；
 /// 不支持、失败或首包超时回退整段（WAV/MP3 解码成同形状的一块）。
+/// 语速不在这里补：结果里的 PlaybackSpeed 原样带到块上，由播放端 WSOLA 变速不变调
 /// 确定性不支持（NotSupportedException）按 provider 实例 + 模型 + 语种记下，之后不再试流式
 /// </summary>
 public sealed class SpeechChunkStreamer
@@ -178,7 +181,7 @@ public sealed class SpeechChunkStreamer
                 {
                     float[] samples = new float[frames];
                     PcmCodec.Pcm16LeToMono(chunkBytes.AsSpan(0, frames * frameBytes), samples, channels);
-                    writer.TryWrite(new AudioChunk(samples, sampleRate, Streamed: true));
+                    writer.TryWrite(new AudioChunk(samples, sampleRate, Streamed: true, audio.PlaybackSpeed));
                 }
 
                 int leftover = chunkBytes.Length - frames * frameBytes;
@@ -238,6 +241,6 @@ public sealed class SpeechChunkStreamer
             bytes = WavEncoder.WrapPcm16(bytes, result.SampleRateHz ?? SentenceFallbackSampleRateHz, 1);
         if (!WavDecoder.TryDecodeToFloat(bytes, out float[] mono, out int sampleRate))
             throw new NotSupportedException("Unsupported audio format from TTS provider.");
-        return new AudioChunk(mono, sampleRate);
+        return new AudioChunk(mono, sampleRate, PlaybackSpeed: result.PlaybackSpeed);
     }
 }

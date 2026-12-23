@@ -99,10 +99,31 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     public bool BargeInFastMode { get; set; }
 
     /// <summary>
-    /// 话语组装：识别文本未结构闭合时等用户继续说的窗口（毫秒）；窗口内再开口就拼成同一话轮，
-    /// 到点仍无语音就提交已有文本。0 表示不做组装（静音到点即提交）。
+    /// 话语组装总开关与等待上限（毫秒）：0 表示不做组装（静音到点即提交）；
+    /// 大于 0 时具体等多久由 <see cref="TurnEndingPolicy"/> 决定，且不超过此值。
     /// </summary>
     public int UtteranceJoinGapMs { get; set; } = 3000;
+
+    /// <summary>无终止标点且无强续说信号时的短确认窗（毫秒）；前置静音已等完，这里不再叠 3 秒</summary>
+    public int TurnEndingShortConfirmMs { get; set; } = 700;
+
+    /// <summary>有强续说信号（半句尾/续接词/末尾逗号顿号）时的等待（毫秒）</summary>
+    public int TurnEndingContinuationWaitMs { get; set; } = 1600;
+
+    /// <summary>语义判停模型判未完成、文本又无强信号时的扩展等待（毫秒）</summary>
+    public int TurnEndingSemanticIncompleteWaitMs { get; set; } = 1500;
+
+    /// <summary>语义判停是否启用（仅当检测到 audio.cpp smart_turn 模型时生效，否则退回文本规则）</summary>
+    public bool SemanticTurnEnabled { get; set; } = true;
+
+    /// <summary>语义判停判为说完的概率阈值（0..1）</summary>
+    public double SemanticTurnThreshold { get; set; } = 0.6;
+
+    /// <summary>提交后额外等待语义判停结果的上限（毫秒）；超时按 Unknown 走文本规则，不阻塞提交</summary>
+    public int SemanticTurnGraceMs { get; set; } = 500;
+
+    /// <summary>单次语义判停超时（毫秒，含 CLI 加载模型）；超时按 Unknown 处理</summary>
+    public int SemanticTurnTimeoutMs { get; set; } = 2500;
 
     /// <summary>M3 播报首块音频入队后不判抢话的保护窗（毫秒）</summary>
     public int BargeInGuardMs { get; set; } = 150;

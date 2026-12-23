@@ -28,4 +28,16 @@ public class AudioSettingConfig : TConfigBase<AudioSettingConfig>
 
     /// <summary>默认的在线服务连不上、超时时，这一次改用本地模型（默认关：会等本地加载、换声音、占内存）</summary>
     public bool FallbackToLocal { get; set; }
+
+    /// <summary>
+    /// 解析生效语速：角色自己的优先，没设跟全局（<see cref="SpeechStyle.Speed"/> 的契约）；原速返回 null（不要求变速）
+    /// </summary>
+    /// <param name="styleSpeed">角色声音里的语速倍率；null 跟全局</param>
+    /// <param name="globalSpeed">全局语速倍率</param>
+    /// <returns>生效语速；原速为 null</returns>
+    public static float? ResolveSpeed(float? styleSpeed, float globalSpeed)
+    {
+        float speed = Math.Clamp(styleSpeed ?? globalSpeed, MinSpeed, MaxSpeed);
+        return speed == 1f ? null : speed;
+    }
 }

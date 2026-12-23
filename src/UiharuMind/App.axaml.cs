@@ -158,10 +158,12 @@ public partial class App : Application, ILogger, IDisposable
                     sp.GetRequiredService<IReadAloudService>(),
                     sp.GetRequiredService<RealtimeVoiceGate>(),
                     action => Dispatcher.UIThread.Post(action),
-                    () => (IVadDetector?)AudioCppVadDetector.TryCreate(AudioCppEngine.Shared) ?? new EnergyVadDetector(),
+                    CreateRealtimeVadDetector,
                     () => AudioCppProvider.Shared as IStreamingTranscriber,
                     provider => provider as IStreamingAudioSynthesizer,
-                    RealtimeVoiceSettingConfig.Current))
+                    RealtimeVoiceSettingConfig.Current,
+                    () => AudioSettingConfig.Current.ReadAloudSpeed,
+                    CreateSemanticTurnDetector))
                 .AddSingleton(_ => new ForegroundAppDictationTarget(() => desktop.Windows.Any(x => x.IsActive),
                     new ForegroundPaster(new AvaloniaPasteboard(DummyWindow.Clipboard!), Clipboard.IgnoreChangesFor,
                         () => InputSimulateManager.Instance.SendPaste()).PasteAsync))
@@ -548,5 +550,21 @@ public partial class App : Application, ILogger, IDisposable
     private void OnAutoClickMenuItemClick(object? sender, EventArgs e)
     {
         DummyWindow.LaunchQuickAutoClickWindow();
+    }
+
+    // 实时语音 VAD 来源按配置选：Energy 强制纯 C#；AudioCpp 与 Auto 都优先 CLI，缺模型退能量 VAD
+    private static IVadDetector CreateRealtimeVadDetector()
+    {
+        if (RealtimeVoiceSettingConfig.Current.VadMode == ERealtimeVadMode.Energy) return new EnergyVadDetector();
+        return (IVadDetector?)AudioCppVadDetector.TryCreate(AudioCppEngine.Shared) ?? new EnergyVadDetector();
+    }
+
+    // 语义判停：仅在配置开启且本机有 audio.cpp smart_turn 模型时启用，否则返回 null（会话退回文本规则）
+    private static ISemanticTurnDetector? CreateSemanticTurnDetector()
+    {
+        RealtimeVoiceSettingConfig settings = RealtimeVoiceSettingConfig.Current;
+        if (!settings.SemanticTurnEnabled) return null;
+        return AudioCppSmartTurnDetector.TryCreate(AudioCppEngine.Shared,
+            (float)settings.SemanticTurnThreshold, TimeSpan.FromMilliseconds(settings.SemanticTurnTimeoutMs));
     }
 }

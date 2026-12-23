@@ -30,11 +30,32 @@
         <controls:SettingsRow Header="{loc:Loc RealtimeBargeInFast}"
                               Description="{loc:Loc RealtimeBargeInFastDesc}"
                               ResetCommand="{Binding ResetBargeInFastCommand}"
-                              ResetVisible="{Binding IsBargeInFastNotDefault}"
-                              DividerVisible="False">
+                              ResetVisible="{Binding IsBargeInFastNotDefault}">
             <controls:SettingsRow.Field>
                 <ToggleSwitch IsChecked="{Binding BargeInFastMode}" VerticalAlignment="Center"
                               IsEnabled="{Binding BargeInEnabled}" />
+            </controls:SettingsRow.Field>
+        </controls:SettingsRow>
+        <controls:SettingsRow Header="{loc:Loc RealtimeModelsTitle}"
+                              Description="{loc:Loc RealtimeModelsDesc}"
+                              DividerVisible="False">
+            <controls:SettingsRow.Field>
+                <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="FireRed Stream-VAD" />
+                            <TextBlock Text="{Binding VadModelStatus}" Classes="muted" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="Smart Turn v3.2" />
+                            <TextBlock Text="{Binding SmartTurnModelStatus}" Classes="muted" />
+                        </StackPanel>
+                    </StackPanel>
+                    <Button Content="{Binding RealtimeModelActionText}"
+                            Command="{Binding DownloadRealtimeModelsCommand}"
+                            IsEnabled="{Binding CanDownloadRealtimeModels}"
+                            VerticalAlignment="Center" />
+                </StackPanel>
             </controls:SettingsRow.Field>
         </controls:SettingsRow>
     </StackPanel>

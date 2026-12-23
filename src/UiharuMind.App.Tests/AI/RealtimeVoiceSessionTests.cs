@@ -28,9 +28,21 @@ public class RealtimeVoiceSessionTests
         public FakeStreamingAudioSynthesizer Synth { get; } = new();
         public FakeRealtimeBinding Binding { get; } = new();
         public RealtimeVoiceSettingConfig Settings { get; } = new();
+
+        /// <summary>全局朗读语速（角色没设语速时实时语音跟它）</summary>
+        public float GlobalSpeed { get; set; } = 1f;
+
+        /// <summary>语义判停假件；启动会话时取（null 表示本机无模型，走纯文本规则）</summary>
+        public ISemanticTurnDetector? Semantic { get; set; }
         public FakeAudioProvider FallbackProvider { get; } = new() { TranscribedText = "测试识别" };
         public TaskCompletionSource<ERealtimeVoiceState> StateChanged { get; private set; } = NewTcs();
         public List<ERealtimeVoiceState> States { get; } = [];
+
+        /// <summary>状态序列快照（失败提示用；后台线程会并发追加）</summary>
+        public ERealtimeVoiceState[] StateSnapshot()
+        {
+            lock (States) return [.. States];
+        }
         private ERealtimeVoiceState _current = ERealtimeVoiceState.Idle;
         private int _levelCount;
         private readonly List<string> _transcripts = [];
@@ -63,8 +75,8 @@ public class RealtimeVoiceSessionTests
             Settings.UtteranceJoinGapMs = 0; // 老用例保持「静音到点即提交」；组装用例自己设窗口
             Session = new RealtimeVoiceSession(
                 Capture, Player, FullDuplex, Router, () => Vad, () => Transcriber, provider => provider.IsLocal ? Synth : null,
-                Settings, Binding, action => action(),
-                OnState, _ => Interlocked.Increment(ref _levelCount), OnTranscript);
+                Settings, () => GlobalSpeed, Binding, action => action(),
+                OnState, _ => Interlocked.Increment(ref _levelCount), OnTranscript, () => Semantic);
         }
 
         private void OnTranscript(string text)
@@ -194,7 +206,7 @@ public class RealtimeVoiceSessionTests
         while (h.States.Count(s => s == ERealtimeVoiceState.Idle) < 2 && !idleCts.IsCancellationRequested)
             await Task.Delay(5);
         Assert.True(h.States.Count(s => s == ERealtimeVoiceState.Idle) >= 2,
-            $"第一轮未回到 Idle，状态序列 [{string.Join(",", h.States)}]");
+            $"第一轮未回到 Idle，状态序列 [{string.Join(",", h.StateSnapshot())}]");
 
         // 第二轮：再起音 → 静音边界 → 判停提交
         h.Vad.LastSession!.EmitSpeech(true);
@@ -215,7 +227,7 @@ public class RealtimeVoiceSessionTests
             await h.PushSilenceFramesAsync(1);
         }
         Assert.True(h.Binding.SubmittedTexts.Count >= count,
-            $"等待第 {count} 次提交超时，实际 {h.Binding.SubmittedTexts.Count} 次；状态序列 [{string.Join(",", h.States)}]；VAD 推送 {h.Vad.LastSession?.PushCount} 帧");
+            $"等待第 {count} 次提交超时，实际 {h.Binding.SubmittedTexts.Count} 次；状态序列 [{string.Join(",", h.StateSnapshot())}]；VAD 推送 {h.Vad.LastSession?.PushCount} 帧");
     }
 
     /// <summary>
@@ -420,7 +432,7 @@ public class RealtimeVoiceSessionTests
         await h.PushSilenceFramesAsync(26); // 确认窗 500 ms
 
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
-            $"真抢话未打断或未回 Listening，状态序列 [{string.Join(",", h.States)}]");
+            $"真抢话未打断或未回 Listening，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.True(h.Output.ClearCount >= 1);
         Assert.Contains("等一下停下", h.Transcripts);
 
@@ -544,7 +556,7 @@ public class RealtimeVoiceSessionTests
         await h.PushSilenceFramesAsync(26);
 
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
-            $"Thinking 期抢话未打断，状态序列 [{string.Join(",", h.States)}]");
+            $"Thinking 期抢话未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.True(h.Output.ClearCount >= 1);
         Assert.Contains("先别说了", h.Transcripts);
         h.Binding.ReleaseReply();
@@ -609,7 +621,7 @@ public class RealtimeVoiceSessionTests
         h.FallbackProvider.Error = new InvalidOperationException("tts down");
 
         await WaitUntilAsync(() => h.States.Count(s => s == ERealtimeVoiceState.Idle) >= 2,
-            $"TTS 失败后未回 Idle，状态序列 [{string.Join(",", h.States)}]");
+            $"TTS 失败后未回 Idle，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.Equal(ERealtimeVoiceState.Idle, h.SessionState());
         await h.Session.StopAsync();
     }
@@ -631,6 +643,30 @@ public class RealtimeVoiceSessionTests
         Assert.Equal(1, h.Output.EnqueueCount); // 仅首包就已入队并切态
         h.Synth.ReleaseFirstChunk();
         await h.Session.StopAsync();
+    }
+
+    /// <summary>角色没设语速时实时语音跟全局朗读语速（SpeechStyle.Speed 的契约）</summary>
+    [Fact]
+    public async Task GlobalSpeed_AppliesWhenStyleHasNone()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错", x => x.GlobalSpeed = 1.5f);
+
+        Assert.Equal(1.5f, h.Synth.Requests[0].Speed); // 请求里已解析出生效语速
+        Assert.Equal(1.5f, h.Output.LastPlaybackSpeed); // 残差交到播放端
+    }
+
+    /// <summary>角色自己的语速优先于全局</summary>
+    [Fact]
+    public async Task StyleSpeed_OverridesGlobalSpeed()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错", x =>
+        {
+            x.GlobalSpeed = 1.5f;
+            x.Binding.ReplyStyle = new SpeechStyle { Speed = 0.8f };
+        });
+
+        Assert.Equal(0.8f, h.Synth.Requests[0].Speed);
+        Assert.Equal(0.8f, h.Output.LastPlaybackSpeed);
     }
 
     /// <summary>P1-2：抢话/打断取消不能永久关掉流式 TTS，也不该弹降级提示</summary>
@@ -765,12 +801,97 @@ public class RealtimeVoiceSessionTests
         h.Vad.LastSession!.EmitSpeech(false);
 
         await PushUntilAsync(h, () => h.States.Count(s => s == ERealtimeVoiceState.Listening) >= 2,
-            $"未进入 join 窗口，状态序列 [{string.Join(",", h.States)}]");
+            $"未进入 join 窗口，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.Empty(h.Binding.SubmittedTexts);
 
         await h.PushSilenceFramesAsync(12); // 超过 200 ms 窗口
         await WaitUntilAsync(() => h.Binding.SubmittedTexts.Count == 1, "join 窗口到点未提交");
         Assert.Equal("你可以先查一下当", h.Binding.SubmittedTexts[0]);
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>陈述/祈使句（带终止标点无意问信号）：立即提交，不再等 3 秒组装窗</summary>
+    [Fact]
+    public async Task Utterance_StatementText_SubmitsImmediately()
+    {
+        Harness h = new(true, false);
+        h.Settings.UtteranceJoinGapMs = 3000;
+        h.FallbackProvider.TranscribedText = "把灯关了。";
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        h.Vad.LastSession!.EmitSpeech(false);
+
+        await PushUntilSubmittedAsync(h, 1);
+        Assert.Equal("把灯关了。", h.Binding.SubmittedTexts[0]);
+        Assert.Equal(1, h.States.Count(s => s == ERealtimeVoiceState.Listening)); // 没进 join 窗口重开 Listening
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>无标点且无强续说信号：短确认窗（默认 700ms）后就提交，不等 3000ms</summary>
+    [Fact]
+    public async Task Utterance_IncompleteText_UsesShortConfirmWindow()
+    {
+        Harness h = new(true, false);
+        h.Settings.UtteranceJoinGapMs = 3000;
+        h.FallbackProvider.TranscribedText = "你可以先查一下当";
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        h.Vad.LastSession!.EmitSpeech(false);
+        await PushUntilAsync(h, () => h.States.Count(s => s == ERealtimeVoiceState.Listening) >= 2,
+            "未进入短确认窗");
+
+        await h.PushSilenceFramesAsync(25); // 500ms：还不到 700ms
+        Assert.Empty(h.Binding.SubmittedTexts);
+        await h.PushSilenceFramesAsync(20); // 累计 900ms：应已提交
+        await WaitUntilAsync(() => h.Binding.SubmittedTexts.Count == 1, "短确认窗到点未提交");
+        Assert.Equal("你可以先查一下当", h.Binding.SubmittedTexts[0]);
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>语义模型判完成：无标点短句也立即提交</summary>
+    [Fact]
+    public async Task Utterance_SemanticComplete_SubmitsIncompleteTextImmediately()
+    {
+        Harness h = new(true, false)
+        {
+            Semantic = new FakeSemanticTurnDetector(new SemanticTurnResult(true, 0.9))
+        };
+        h.Settings.UtteranceJoinGapMs = 3000;
+        h.FallbackProvider.TranscribedText = "帮我查下天气";
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        h.Vad.LastSession!.EmitSpeech(false);
+
+        await PushUntilSubmittedAsync(h, 1);
+        Assert.Equal("帮我查下天气", h.Binding.SubmittedTexts[0]);
+        Assert.Equal(1, h.States.Count(s => s == ERealtimeVoiceState.Listening));
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>语义模型有把握判未完成：带终止标点的陈述也只给短回接窗（默认 400ms），不立即提交</summary>
+    [Fact]
+    public async Task Utterance_SemanticIncomplete_DelaysStatementIntoShortWindow()
+    {
+        Harness h = new(true, false)
+        {
+            Semantic = new FakeSemanticTurnDetector(new SemanticTurnResult(false, 0.05))
+        };
+        h.Settings.UtteranceJoinGapMs = 3000;
+        h.FallbackProvider.TranscribedText = "那你先把它。";
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        h.Vad.LastSession!.EmitSpeech(false);
+        await PushUntilAsync(h, () => h.States.Count(s => s == ERealtimeVoiceState.Listening) >= 2,
+            "语义判未完成未进入回接窗");
+        Assert.Empty(h.Binding.SubmittedTexts);
+
+        await h.PushSilenceFramesAsync(30); // 600ms > 400ms 回接窗
+        await WaitUntilAsync(() => h.Binding.SubmittedTexts.Count == 1, "回接窗到点未提交");
+        Assert.Equal("那你先把它。", h.Binding.SubmittedTexts[0]);
         await h.Session.StopAsync();
     }
 
@@ -787,7 +908,7 @@ public class RealtimeVoiceSessionTests
         h.Vad.LastSession!.EmitSpeech(false);
 
         await PushUntilAsync(h, () => h.States.Count(s => s == ERealtimeVoiceState.Listening) >= 2,
-            $"未进入 join 窗口，状态序列 [{string.Join(",", h.States)}]");
+            $"未进入 join 窗口，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.Empty(h.Binding.SubmittedTexts);
 
         // 窗口内继续说话，说完后给出闭合的合并文本
@@ -824,7 +945,7 @@ public class RealtimeVoiceSessionTests
         h.Vad.LastSession!.EmitSpeech(false);
 
         await PushUntilAsync(h, () => h.States.Count(s => s == ERealtimeVoiceState.Idle) >= 2,
-            $"噪声/附和词未回 Idle，状态序列 [{string.Join(",", h.States)}]");
+            $"噪声/附和词未回 Idle，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.Empty(h.Binding.SubmittedTexts);
         Assert.DoesNotContain(h.Transcripts, t => t.Contains("已发送"));
         await h.Session.StopAsync();
@@ -842,7 +963,7 @@ public class RealtimeVoiceSessionTests
         h.Vad.LastSession!.EmitSpeech(false);
 
         await PushUntilAsync(h, () => h.States.Count(s => s == ERealtimeVoiceState.Idle) >= 2,
-            $"空识别未回 Idle，状态序列 [{string.Join(",", h.States)}]");
+            $"空识别未回 Idle，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.Empty(h.Binding.SubmittedTexts);
         Assert.Contains(h.Transcripts, t => t.Contains("没听清"));
         await h.Session.StopAsync();
@@ -923,7 +1044,7 @@ public class RealtimeVoiceSessionTests
 
         await h.Session.RequestForceSendAsync();
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Idle,
-            $"ButtonOnly 忙态强发未只打断，状态序列 [{string.Join(",", h.States)}]");
+            $"ButtonOnly 忙态强发未只打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.Single(h.Binding.SubmittedTexts);
         Assert.Equal(transcribeBefore, TranscribeCount(h)); // 没有候选复核/提交识别
         Assert.True(h.Output.ClearCount >= 1);
@@ -944,7 +1065,7 @@ public class RealtimeVoiceSessionTests
 
         await h.Session.RequestForceSendAsync();
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.Binding.SubmittedTexts.Count == 2,
-            $"VoiceWithHeadphones 忙态强发未完成，状态序列 [{string.Join(",", h.States)}]");
+            $"VoiceWithHeadphones 忙态强发未完成，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.Equal("新话轮识别。", h.Binding.SubmittedTexts[1]);
         h.Binding.ReleaseChunks();
         await h.Session.StopAsync();
@@ -988,7 +1109,7 @@ public class RealtimeVoiceSessionTests
 
         await h.Session.RequestForceSendAsync();
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Idle,
-            $"ButtonOnly 忙态强发未只打断，状态序列 [{string.Join(",", h.States)}]");
+            $"ButtonOnly 忙态强发未只打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.Single(h.Binding.SubmittedTexts);
         Assert.Equal(transcribeBefore, TranscribeCount(h));
         h.Binding.ReleaseChunks();
@@ -1008,7 +1129,7 @@ public class RealtimeVoiceSessionTests
 
         await h.Session.RequestForceSendAsync();
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Idle,
-            $"候选过短时未只打断，状态序列 [{string.Join(",", h.States)}]");
+            $"候选过短时未只打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.Single(h.Binding.SubmittedTexts);
         h.Binding.ReleaseChunks();
         await h.Session.StopAsync();
@@ -1027,7 +1148,7 @@ public class RealtimeVoiceSessionTests
 
         h.Binding.ReleaseChunks();
         await WaitUntilAsync(() => h.States.Count(s => s == ERealtimeVoiceState.Idle) >= 2,
-            $"播报结束未回 Idle，状态序列 [{string.Join(",", h.States)}]");
+            $"播报结束未回 Idle，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         await Task.Delay(80);
 
         Assert.Equal(1, h.States.Count(s => s == ERealtimeVoiceState.Listening)); // 不从候选起新话轮
@@ -1060,7 +1181,7 @@ public class RealtimeVoiceSessionTests
         // 候选确实收集到了：强行发送能带上它复核并提交
         await h.Session.RequestForceSendAsync();
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.Binding.SubmittedTexts.Count == 2,
-            $"AEC 下忙态强发未带上候选提交，状态序列 [{string.Join(",", h.States)}]");
+            $"AEC 下忙态强发未带上候选提交，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.Equal("等一下停下", h.Binding.SubmittedTexts[1]);
         h.Binding.ReleaseChunks();
         await h.Session.StopAsync();
@@ -1079,7 +1200,7 @@ public class RealtimeVoiceSessionTests
         await h.PushSilenceFramesAsync(26); // 确认窗 500 ms
 
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
-            $"AEC + 耳机档真抢话未打断或未回 Listening，状态序列 [{string.Join(",", h.States)}]");
+            $"AEC + 耳机档真抢话未打断或未回 Listening，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.True(h.FullDuplex.Duplex.Output.ClearCount >= 1);
         Assert.Contains("等一下停下", h.Transcripts);
 
@@ -1169,7 +1290,7 @@ public class RealtimeVoiceSessionTests
 
         await h.Session.RequestForceSendAsync();
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.Binding.SubmittedTexts.Count == 2,
-            $"AEC 下忙态强发未完成，状态序列 [{string.Join(",", h.States)}]");
+            $"AEC 下忙态强发未完成，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.Equal("新话轮识别。", h.Binding.SubmittedTexts[1]);
         h.Binding.ReleaseChunks();
         await h.Session.StopAsync();
@@ -1188,7 +1309,7 @@ public class RealtimeVoiceSessionTests
 
         await h.Session.RequestForceSendAsync();
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Idle,
-            $"回声候选强发未退化为纯打断，状态序列 [{string.Join(",", h.States)}]");
+            $"回声候选强发未退化为纯打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.Single(h.Binding.SubmittedTexts);
         h.Binding.ReleaseChunks();
         await h.Session.StopAsync();
@@ -1207,7 +1328,7 @@ public class RealtimeVoiceSessionTests
 
         h.Binding.ReleaseChunks();
         await WaitUntilAsync(() => h.States.Count(s => s == ERealtimeVoiceState.Listening) >= 2,
-            $"播报结束未从候选接续回 Listening，状态序列 [{string.Join(",", h.States)}]");
+            $"播报结束未从候选接续回 Listening，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.Equal(ERealtimeVoiceState.Listening, h.SessionState());
         Assert.Equal(0, h.Binding.InterruptCount); // 播报已自然结束，接续不需要再打断一轮
 
@@ -1266,7 +1387,7 @@ public class RealtimeVoiceSessionTests
         await h.PushSilenceFramesAsync(26);
 
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
-            $"句段读完但待播还长时未继续判抢话，状态序列 [{string.Join(",", h.States)}]");
+            $"句段读完但待播还长时未继续判抢话，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         h.Output.DrainGate.TrySetResult();
         h.Binding.ReleaseChunks();
         await h.Session.StopAsync();
@@ -1342,7 +1463,7 @@ public class RealtimeVoiceSessionTests
 
         await h.Session.RequestForceSendAsync();
         await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Idle,
-            $"强发忙态未退化为纯打断，状态序列 [{string.Join(",", h.States)}]");
+            $"强发忙态未退化为纯打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         Assert.Single(h.Binding.SubmittedTexts);
         Assert.Equal(transcribeBefore, TranscribeCount(h));
         h.Binding.ReleaseChunks();

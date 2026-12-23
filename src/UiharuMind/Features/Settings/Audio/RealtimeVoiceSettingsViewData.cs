@@ -12,7 +12,7 @@ namespace UiharuMind.Features.Settings.Audio;
 /// <summary>
 /// 实时语音的判停档位（总静音：快 600 / 均衡 900 / 稳 1200 ms）与 M3 语音打断开关。改一项即落盘，下次进入实时语音生效
 /// </summary>
-public partial class RealtimeVoiceSettingsViewData : ObservableObject
+public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposable
 {
     private readonly RealtimeVoiceSettingConfig _settings;
     private readonly SettingsWriteBack _writeBack;
@@ -25,11 +25,16 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject
 
     /// <param name="settings">实时语音配置</param>
     /// <param name="messages">确认弹窗服务；拿不到时开启极速打断不弹确认</param>
-    public RealtimeVoiceSettingsViewData(RealtimeVoiceSettingConfig settings, IMessageService? messages = null)
+    /// <param name="engine">语音引擎；不给则不检查实时语音模型</param>
+    /// <param name="store">语音模型包存储；不给则不能下载实时语音模型</param>
+    /// <param name="post">把下载回调切回界面线程；默认投递到 Avalonia 调度线程</param>
+    public RealtimeVoiceSettingsViewData(RealtimeVoiceSettingConfig settings, IMessageService? messages = null,
+        AudioCppEngine? engine = null, IAudioCppPackageStore? store = null, Action<Action>? post = null)
     {
         _settings = settings;
         _messages = messages;
         _writeBack = new SettingsWriteBack(Apply);
+        InitializeRealtimeModels(engine, store, post);
         // 回填照常走属性：闸门关着，不会在打开设置页的瞬间把配置重写一遍
         using (_writeBack.BeginLoad())
         {

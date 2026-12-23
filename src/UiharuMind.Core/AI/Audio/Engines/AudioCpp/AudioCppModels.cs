@@ -9,7 +9,12 @@ namespace UiharuMind.Core.AI.Audio;
 public enum EAudioCppTask
 {
     Tts,
-    Asr
+    Asr,
+
+    /// <summary>
+    /// audio_tools 类别的工具模型（VAD、语义判停等），不进 server.json 的模型清单
+    /// </summary>
+    AudioTools
 }
 
 /// <summary>
@@ -21,8 +26,13 @@ public static class AudioCppModels
     /// 任务在 server.json 里的写法
     /// </summary>
     /// <param name="task">任务</param>
-    /// <returns>tts / asr</returns>
-    public static string ToConfigName(this EAudioCppTask task) => task == EAudioCppTask.Tts ? "tts" : "asr";
+    /// <returns>tts / asr / audio_tools</returns>
+    public static string ToConfigName(this EAudioCppTask task) => task switch
+    {
+        EAudioCppTask.Tts => "tts",
+        EAudioCppTask.Asr => "asr",
+        _ => "audio_tools"
+    };
 
     /// <summary>
     /// 扫描结果里的语音合成与语音识别模型；读不出家族的跳过

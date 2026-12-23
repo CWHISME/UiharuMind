@@ -6926,4 +6926,34 @@
     <data name="RealtimeBargeInFastConfirm" xml:space="preserve">
         <value>开启极速打断后，播报期间不再做识别复核，确认窗一到就打断：响应更快，但外放时扬声器的声音会立刻打断自己，安静环境以外也容易误打断。请仅在戴耳机、环境安静时使用，误打断由你自行承担。确定开启吗？</value>
     </data>
+    <data name="RealtimeModelsTitle" xml:space="preserve">
+        <value>实时语音模型</value>
+    </data>
+    <data name="RealtimeModelsDesc" xml:space="preserve">
+        <value>实时语音需要 FireRed Stream-VAD（流式语音检测）与 Smart Turn v3.2（语义判停）两个 audio.cpp 模型包；从 audio.cpp 官方仓库下载到本地模型目录，装好后下次进入实时语音生效。</value>
+    </data>
+    <data name="RealtimeModelsDownload" xml:space="preserve">
+        <value>下载</value>
+    </data>
+    <data name="RealtimeModelsDownloading" xml:space="preserve">
+        <value>下载中…</value>
+    </data>
+    <data name="RealtimeModelsInstalled" xml:space="preserve">
+        <value>已安装</value>
+    </data>
+    <data name="RealtimeModelsNotInstalled" xml:space="preserve">
+        <value>未安装</value>
+    </data>
+    <data name="RealtimeModelsMissing" xml:space="preserve">
+        <value>缺少模型包</value>
+    </data>
+    <data name="RealtimeModelsChecking" xml:space="preserve">
+        <value>检查中…</value>
+    </data>
+    <data name="RealtimeModelsDownloadFailed" xml:space="preserve">
+        <value>实时语音模型 {0} 下载失败：{1}</value>
+    </data>
+    <data name="RealtimeModelsMissingPackage" xml:space="preserve">
+        <value>当前 audio.cpp 引擎缺少实时语音模型包：{0}，请先安装或更新引擎。</value>
+    </data>
 </root>

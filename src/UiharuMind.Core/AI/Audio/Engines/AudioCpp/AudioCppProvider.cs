@@ -69,7 +69,7 @@ public sealed class AudioCppProvider : IAudioProvider, IStreamingTranscriber, IS
             options[option] = request.Instruction;
         AudioSynthesisResult result = await client.SynthesizeAsync(model.Id, request.Text, voice, EAudioFormat.Wav,
             cancellationToken, speed: native ? speed : null, options: options).ConfigureAwait(false);
-        return native || speed == 1f ? result : result with { PlaybackSpeed = speed };
+        return WithResidualSpeed(result, family, request.Speed);
     }
 
     public async Task<AudioTranscriptionResult> TranscribeAsync(
@@ -151,7 +151,16 @@ public sealed class AudioCppProvider : IAudioProvider, IStreamingTranscriber, IS
         AudioSynthesisResult result = await client.SynthesizeStreamingAsync(model.Id, request.Text, voice,
             EAudioCppStreamFormat.Sse, format.SampleRateHz, cancellationToken,
             seed: null, speed: family.AcceptsSpeed ? request.Speed : null, options: options).ConfigureAwait(false);
-        return result with { Channels = format.Channels };
+        return WithResidualSpeed(result with { Channels = format.Channels }, family, request.Speed);
+    }
+
+    // 模型自己不会变速时把残差写进结果、由播放端 WSOLA 补；整段与流式同口径
+    private static AudioSynthesisResult WithResidualSpeed(AudioSynthesisResult result, AudioCppFamily? family,
+        float? requestedSpeed)
+    {
+        float speed = requestedSpeed ?? 1f;
+        bool native = speed != 1f && family?.AcceptsSpeed == true;
+        return native || speed == 1f ? result : result with { PlaybackSpeed = speed };
     }
 
     /// <summary>

@@ -135,14 +135,22 @@ internal sealed class FakeAudioCapture : IAudioCapture
 
     public int StopCount { get; private set; }
 
+    /// <summary>为 true 时 Start 抛异常（模拟启动半途失败）</summary>
+    public bool FailOnStart { get; set; }
+
+    /// <summary>为 true 时 Stop 抛异常（模拟停止时设备释放失败）</summary>
+    public bool FailOnStop { get; set; }
+
     public void Start(int sampleRateHz = IAudioRecorder.SpeechSampleRate)
     {
+        if (FailOnStart) throw new AudioDeviceException("capture start failed");
         IsCapturing = true;
         StartCount++;
     }
 
     public void Stop()
     {
+        if (FailOnStop) throw new AudioDeviceException("capture stop failed");
         IsCapturing = false;
         StopCount++;
     }
@@ -175,10 +183,14 @@ internal sealed class FakeAudioOutput : IAudioOutput
 
     public int TotalSamplesEnqueued { get; private set; }
 
-    public void Enqueue(ReadOnlySpan<float> mono, int sampleRateHz)
+    /// <summary>最近一次入队的残差语速</summary>
+    public float LastPlaybackSpeed { get; private set; } = 1f;
+
+    public void Enqueue(ReadOnlySpan<float> mono, int sampleRateHz, float playbackSpeed = 1f)
     {
         EnqueueCount++;
         TotalSamplesEnqueued += mono.Length;
+        LastPlaybackSpeed = playbackSpeed;
     }
 
     public async Task WaitDrainedAsync(CancellationToken cancellationToken)
@@ -426,8 +438,9 @@ internal sealed class FakeStreamingAudioSynthesizer : IStreamingAudioSynthesizer
         if (Error != null) throw Error;
         byte[] pcm = new byte[640 * Channels];
         Stream stream = HoldAfterFirstChunk ? new GateAfterFirstReadStream(pcm, _gate.Task) : new MemoryStream(pcm);
+        // 假模型不会原生变速：语速留作残差交播放端补（PlaybackSpeed 契约）
         return await Task.FromResult(new AudioSynthesisResult(stream, EAudioFormat.Pcm16, 16000,
-            Channels: Channels));
+            PlaybackSpeed: request.Speed ?? 1f, Channels: Channels));
     }
 
     // 第一次读出数据后，后续读取等闸门
@@ -551,5 +564,21 @@ internal sealed class FakeRealtimeBinding : UiharuMind.Features.Audio.IRealtimeV
     {
         InterruptCount++;
         if (HoldInterrupt) await _interruptGate.Task;
+    }
+}
+
+/// <summary>语义判停假件：固定返回一个结果并记录调用次数（验证并发/早停判定）</summary>
+internal sealed class FakeSemanticTurnDetector(SemanticTurnResult result) : ISemanticTurnDetector
+{
+    private int _calls;
+
+    public bool IsAvailable { get; set; } = true;
+
+    public int Calls => Volatile.Read(ref _calls);
+
+    public Task<SemanticTurnResult> DetectAsync(ReadOnlyMemory<byte> pcm16Le, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _calls);
+        return Task.FromResult(result);
     }
 }
