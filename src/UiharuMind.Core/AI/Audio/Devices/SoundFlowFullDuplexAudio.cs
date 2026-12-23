@@ -86,6 +86,8 @@ internal sealed class SoundFlowFullDuplexAudio : IFullDuplexAudio
     private long _diagOutSamples;
     private double _diagInSumSq; // 最近一个诊断窗内 AEC 处理前的平方和
     private double _diagOutSumSq; // 最近一个诊断窗内 AEC 处理后的平方和
+    private readonly Lock _erleGate = new();
+    private double? _lastErleDb; // 最近一次诊断窗实测的 ERLE
 
     /// <summary></summary>
     public SoundFlowFullDuplexAudio(FullDuplexDevice device, AudioFormat format, WebRtcApmModifier apm)
@@ -113,6 +115,15 @@ internal sealed class SoundFlowFullDuplexAudio : IFullDuplexAudio
 
     /// <summary>AEC 后 16 kHz 单声道采样按 20 ms 块到达</summary>
     public event PcmSamplesHandler? SamplesAvailable;
+
+    /// <summary>最近一次诊断窗实测的回声衰减（ERLE，dB）；没在播放或尚未量到为 null</summary>
+    public double? EchoReturnLossDb
+    {
+        get
+        {
+            lock (_erleGate) return _lastErleDb;
+        }
+    }
 
     /// <summary>开始采集</summary>
     public void Start()
@@ -210,6 +221,7 @@ internal sealed class SoundFlowFullDuplexAudio : IFullDuplexAudio
         {
             _playing = playing;
             Log.Debug(playing ? "realtime aec play_start" : "realtime aec play_stop");
+            if (!playing) lock (_erleGate) _lastErleDb = null; // 停播后旧值不再有代表性
         }
 
         long now = Environment.TickCount64;
@@ -220,6 +232,7 @@ internal sealed class SoundFlowFullDuplexAudio : IFullDuplexAudio
             double inRms = Math.Sqrt(_diagInSumSq / _diagInSamples);
             double outRms = Math.Sqrt(_diagOutSumSq / _diagOutSamples);
             double erle = inRms > MinRmsForErle && outRms > MinRmsForErle ? 20 * Math.Log10(inRms / outRms) : 0;
+            lock (_erleGate) _lastErleDb = erle;
             Log.Debug($"realtime aec erle_db={erle:F1} in_rms={inRms:F5} out_rms={outRms:F5} playing={_playing}");
         }
         _diagInSumSq = 0;

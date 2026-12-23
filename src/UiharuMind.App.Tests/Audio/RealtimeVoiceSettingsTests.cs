@@ -51,6 +51,20 @@ public class RealtimeVoiceSettingsTests
     }
 
     [Fact]
+    public void ExtraWakeWords_SplitAndWriteBack_AndBackfillFromSettings()
+    {
+        RealtimeVoiceSettingConfig settings = new() { BargeInWakeWords = ["白露"] };
+        RealtimeVoiceSettingsViewData viewData = new(settings);
+        Assert.Equal("白露", viewData.ExtraWakeWordsText);
+
+        viewData.ExtraWakeWordsText = " 小晴，OP零一 、白露; ";
+        Assert.Equal(["小晴", "OP零一", "白露"], settings.BargeInWakeWords);
+
+        viewData.ExtraWakeWordsText = "";
+        Assert.Empty(settings.BargeInWakeWords);
+    }
+
+    [Fact]
     public void BargeInFastMode_RequiresConfirmation_CancelKeepsSettings()
     {
         RealtimeVoiceSettingConfig settings = new();

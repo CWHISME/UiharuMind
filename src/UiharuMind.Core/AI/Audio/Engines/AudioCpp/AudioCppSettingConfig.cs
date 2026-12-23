@@ -34,9 +34,15 @@ public class AudioCppSettingConfig : TConfigBase<AudioCppSettingConfig>, IEngine
     public Dictionary<string, Dictionary<string, string>> ModelOptions { get; set; } = new();
 
     /// <summary>
-    /// 不用引擎包的 GPU 后端（Metal / Vulkan），一律跑 CPU。上游说 GPU 后端的模型覆盖不如 CUDA，个别模型加载报错时的退路
+    /// 不用引擎包的 GPU 后端（Metal / Vulkan / HIP），一律跑 CPU。上游说 GPU 后端的模型覆盖不如 CUDA，个别模型加载报错时的退路
     /// </summary>
     public bool ForceCpu { get; set; }
+
+    /// <summary>
+    /// ROCm 运行时目录（如 pip 虚拟环境根目录）：Windows 的 ROCm/HIP 引擎需要它提供 hipblas.dll 等运行库；
+    /// 空则读环境变量 ROCM_HOME / ROCM_PATH。改后下次启动引擎生效
+    /// </summary>
+    public string? RocmRuntimePath { get; set; }
 
     /// <summary>
     /// 加载模型后至少要剩多少内存（MB），不够就拒绝加载；0 = 不检查

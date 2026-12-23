@@ -16,6 +16,9 @@ public interface IFullDuplexAudio : IAsyncDisposable
     /// <summary>是否正在采集</summary>
     bool IsCapturing { get; }
 
+    /// <summary>最近一次诊断窗实测的回声衰减（ERLE，dB）；未知或当前没在播放时可为 null</summary>
+    double? EchoReturnLossDb => null;
+
     /// <summary>AEC 处理后的 16 kHz 单声道采样按 20 ms / 320 采样块到达；订阅方必须只做拷贝，不得在回调里等待</summary>
     event PcmSamplesHandler? SamplesAvailable;
 

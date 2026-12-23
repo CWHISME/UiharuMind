@@ -5154,6 +5154,15 @@
     <data name="AudioFamilyVoicesMore" xml:space="preserve">
         <value>{0} 等 {1} 个</value>
     </data>
+    <data name="AudioRocmRuntimePath" xml:space="preserve">
+        <value>ROCm 运行时目录</value>
+    </data>
+    <data name="AudioRocmRuntimePathDesc" xml:space="preserve">
+        <value>仅 Windows 的 ROCm/HIP 测试引擎需要：指向已装 ROCm 10.0.0 运行时的目录（pip 虚拟环境根目录，需含 hipblas.dll / rocblas.dll / amdhip64_7.dll）。留空时读取环境变量 ROCM_HOME / ROCM_PATH；改后下次启动引擎生效。</value>
+    </data>
+    <data name="AudioRocmRuntimePathPlaceholder" xml:space="preserve">
+        <value>例如：D://ProgramFiles//rocm-runtime-10.0.0</value>
+    </data>
     <data name="AudioForceCpu" xml:space="preserve">
         <value>只用 CPU</value>
     </data>
@@ -6918,6 +6927,15 @@
     </data>
     <data name="RealtimeBargeInFastDesc" xml:space="preserve">
         <value>跳过识别复核，确认窗一到就打断，响应更快，但安静环境以外更容易误打断。默认关闭。</value>
+    </data>
+    <data name="RealtimeBargeInWakeWord" xml:space="preserve">
+        <value>打断唤醒词</value>
+    </data>
+    <data name="RealtimeBargeInWakeWordDesc" xml:space="preserve">
+        <value>可选：播报或思考中喊出唤醒词可直接打断；不喊也能直接说话打断。当前角色名始终算一个，若习惯别的叫法（昵称、中文名等，ASR 更易识别）可在这里用逗号分隔补充。仅在开启语音打断时生效，下次进入实时语音生效。</value>
+    </data>
+    <data name="RealtimeBargeInWakeWordPlaceholder" xml:space="preserve">
+        <value>例如：小晴，Uiharu</value>
     </data>
     <data name="RealtimeConfirmTextBargeIn" xml:space="preserve">
         <value>长按已进入实时语音。已开启语音打断（需戴耳机）：戴耳机时直接说话即可打断播报，外放时请勿使用；停顿即可自动发送。要结束随时点一下麦克风或按 Esc。</value>

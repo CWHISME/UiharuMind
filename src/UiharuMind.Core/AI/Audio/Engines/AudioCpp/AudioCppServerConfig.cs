@@ -29,7 +29,7 @@ public sealed record AudioCppModelEntry(
 /// <summary>
 /// server.json 的顶层选项
 /// </summary>
-/// <param name="Backend">metal / vulkan / cuda / cpu，由引擎包变体决定（设置可强制 cpu）</param>
+/// <param name="Backend">metal / vulkan / cuda / hip / cpu，由引擎包变体决定（设置可强制 cpu）</param>
 /// <param name="Threads">CPU 线程数</param>
 /// <param name="MaxLoadedModels">同时驻留的模型数，超出按最久未用淘汰</param>
 /// <param name="IdleUnloadMs">模型闲置多久卸载</param>

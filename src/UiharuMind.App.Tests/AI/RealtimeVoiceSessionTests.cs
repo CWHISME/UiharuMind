@@ -117,6 +117,18 @@ public class RealtimeVoiceSessionTests
             }
         }
 
+        /// <summary>推指定电平的帧（回声探针用例：静音期仍有人声）</summary>
+        public async Task PushLoudFramesAsync(int count, float level = 0.05f)
+        {
+            float[] frame = new float[320];
+            Array.Fill(frame, level);
+            for (int i = 0; i < count; i++)
+            {
+                ActiveCapture.Push(frame);
+                await Task.Delay(1);
+            }
+        }
+
         private static TaskCompletionSource<ERealtimeVoiceState> NewTcs() =>
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -392,6 +404,8 @@ public class RealtimeVoiceSessionTests
         h.FallbackProvider.TranscribedText = "测试识别";
         h.Binding.ReplyChunks = [replyText];
         h.Binding.HoldChunksAfterFirst = true;
+        h.Settings.AecWarmupMs = 0; // 老用例默认按「预热已完成」测回声判定；预热相关用例自己覆盖
+        h.Settings.BargeInProbeEnabled = false; // 探针需配真实电平帧，老用例默认关；探针用例自己打开
         configure?.Invoke(h);
         await h.Session.StartAsync(CancellationToken.None);
         await h.PushSilenceFramesAsync(6);
@@ -599,6 +613,528 @@ public class RealtimeVoiceSessionTests
         Assert.Equal(before, TranscribeCount(h));
         Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
         Assert.Single(h.Binding.SubmittedTexts);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    // ---- AEC 预热与漏音收紧 ----
+
+    /// <summary>AEC 生效但累计播报未到预热时长：Speaking 期不自动打断（给 AEC 收敛时间）</summary>
+    [Fact]
+    public async Task BargeIn_AecWarmup_SuppressesAutoInterrupt()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错", x =>
+        {
+            x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+            x.Settings.AecWarmupMs = 100_000;
+            x.FullDuplex.Duplex.EchoReturnLossDb = 30;
+        });
+        h.FallbackProvider.TranscribedText = "等一下停下";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(30);
+        await Task.Delay(80);
+
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>预热期满后 AEC 生效路径恢复自动打断</summary>
+    [Fact]
+    public async Task BargeIn_AecAfterWarmup_Interrupts()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错", x =>
+        {
+            x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+            x.Settings.AecWarmupMs = 20; // 假合成首块 20 ms，已播满
+            x.FullDuplex.Duplex.EchoReturnLossDb = 30;
+        });
+        h.FallbackProvider.TranscribedText = "等一下停下";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(30);
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"预热后真抢话未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>AEC 漏音较重（ERLE 低或未量到）时，被识别错字的残余回声由静音探针判回声丢掉（文本层不再靠 ERLE 猜）</summary>
+    [Theory]
+    [InlineData(null)] // 尚未量到 ERLE
+    [InlineData(8.8)]
+    public async Task BargeIn_AecLeaky_DropsMisrecognizedEcho(double? erle)
+    {
+        Harness h = await EnterSpeakingWithAecAsync("我直接帮你查不", x =>
+        {
+            x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+            x.Settings.AecWarmupMs = 0;
+            x.Settings.BargeInProbeEnabled = true;
+            x.FullDuplex.Duplex.EchoReturnLossDb = erle;
+        });
+        h.FallbackProvider.TranscribedText = "我直接买盆儿，你一个。";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(45); // 过确认窗（450 ms）并让探针读到静音
+        await Task.Delay(450);
+
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>残余回声被 ASR 吐成极短碎片（无插话指令词）时不自动打断</summary>
+    [Theory]
+    [InlineData("你看。")]
+    [InlineData("什么？")]
+    [InlineData("嗯，我。")]
+    public async Task BargeIn_ShortEchoFragment_DoesNotInterrupt(string heard)
+    {
+        Harness h = await EnterSpeakingWithAecAsync("你可以用工具查询。", x =>
+        {
+            x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+            x.Settings.AecWarmupMs = 0;
+            x.FullDuplex.Duplex.EchoReturnLossDb = 30;
+        });
+        h.FallbackProvider.TranscribedText = heard;
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(30);
+        await Task.Delay(120);
+
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>极短但带明确插话指令词的句子仍可自动打断</summary>
+    [Fact]
+    public async Task BargeIn_ShortInterruptCommand_Interrupts()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("你可以用工具查询。", x =>
+        {
+            x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+            x.Settings.AecWarmupMs = 0;
+            x.FullDuplex.Duplex.EchoReturnLossDb = 30;
+        });
+        h.FallbackProvider.TranscribedText = "停一下";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(30);
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"短指令未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>四字错串残余回声（容错相似度低于常规阈值）也由静音探针丢弃</summary>
+    [Fact]
+    public async Task BargeIn_AecLeaky_DropsFourCharGarbledEcho()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("你可以用工具查询。", x =>
+        {
+            x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+            x.Settings.AecWarmupMs = 0;
+            x.Settings.BargeInProbeEnabled = true;
+            x.FullDuplex.Duplex.EchoReturnLossDb = 9.3;
+        });
+        h.FallbackProvider.TranscribedText = "再用空气。";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(45);
+        await Task.Delay(450);
+
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>回声探针：临静音播放后采集变静音 → 是回声，不打断且恢复音量</summary>
+    [Fact]
+    public async Task BargeIn_Probe_SilenceDuringMute_TreatedAsEcho()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错", x =>
+        {
+            x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+            x.Settings.AecWarmupMs = 0;
+            x.Settings.BargeInProbeEnabled = true;
+            x.FullDuplex.Duplex.EchoReturnLossDb = 10.6;
+        });
+        h.FallbackProvider.TranscribedText = "就他那个。";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(45); // 确认窗 + 200ms 探针
+        await Task.Delay(120);
+
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(ERealtimeVoiceState.Speaking, h.SessionState());
+        Assert.False(h.Output.Muted); // 判回声后恢复播放音量
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>文本复核阶段不静音播放：明显与参考重叠的回声被文本层挡下，全程不该动播放器音量</summary>
+    [Fact]
+    public async Task BargeIn_TextEcho_DoesNotMutePlayback()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错", x =>
+        {
+            x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+            x.Settings.AecWarmupMs = 0;
+            x.Settings.BargeInProbeEnabled = true;
+            x.FullDuplex.Duplex.EchoReturnLossDb = 10.6;
+        });
+        h.FallbackProvider.TranscribedText = "今天天气真不错。"; // 与参考句完全相同 → 文本层直接判回声
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushLoudFramesAsync(45);
+        await Task.Delay(300);
+
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Equal(0, h.Output.MuteOnCount);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>探针判回声丢弃后，用户仍在同一 VAD 语音段内持续说话：冷却结束要重起候选并最终打断</summary>
+    [Fact]
+    public async Task BargeIn_RearmAfterProbeEcho_InterruptsWhileStillSpeaking()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错", x =>
+        {
+            x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+            x.Settings.AecWarmupMs = 0;
+            x.Settings.BargeInProbeEnabled = true;
+            x.FullDuplex.Duplex.EchoReturnLossDb = 10.6;
+        });
+        h.FallbackProvider.TranscribedText = "就他那个。";
+
+        h.Vad.LastSession!.EmitSpeech(true); // 只起一次 SpeechStarted，之后不再结束语音段
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(45); // 第一候选文本像抢话但探针期静音 → 判回声
+        await Task.Delay(450);
+        Assert.Equal(0, h.Binding.InterruptCount);
+
+        h.FallbackProvider.TranscribedText = "等一下停下"; // 用户继续说话
+        bool Interrupted() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening;
+        float[] loud = new float[320];
+        Array.Fill(loud, 0.05f);
+        using CancellationTokenSource cts = new(Timeout);
+        while (!Interrupted() && !cts.IsCancellationRequested)
+        {
+            h.ActiveCapture.Push(loud);
+            await Task.Delay(5);
+        }
+        Assert.True(Interrupted(), $"同一语音段重起候选后未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>回声探针：静音播放后仍有人声 → 是真人，正常打断</summary>
+    [Fact]
+    public async Task BargeIn_Probe_SpeechDuringMute_Interrupts()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错", x =>
+        {
+            x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+            x.Settings.AecWarmupMs = 0;
+            x.Settings.BargeInProbeEnabled = true;
+            x.FullDuplex.Duplex.EchoReturnLossDb = 10.6;
+        });
+        h.FallbackProvider.TranscribedText = "有很长一段一首。";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushLoudFramesAsync(45);
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"探针判真人后未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+        Assert.False(h.Output.Muted);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>唤醒词门控：播报中喊角色名（带正文）立即打断，不静音播放、不等探针</summary>
+    [Fact]
+    public async Task BargeIn_WakeWord_InterruptsOnName()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错", x =>
+        {
+            x.Binding.VoiceWakeWord = "小晴";
+            x.Settings.BargeInWakeWordEnabled = true;
+            x.Settings.AecWarmupMs = 3000; // 唤醒词快速通道命中可越过预热
+        });
+        h.FallbackProvider.TranscribedText = "小晴，帮我查下天气。";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(45); // 越过确认窗（450 ms）
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"喊名字未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+        Assert.Equal(0, h.Output.MuteOnCount); // 唤醒词模式不走静音探针
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>唤醒词命中时，即使代理正在播报里说到角色名（回声与参考重叠高）也当作真人点名放行</summary>
+    [Fact]
+    public async Task BargeIn_WakeWord_MatchesEvenWhenReplyMentionsName()
+    {
+        Harness h = await EnterSpeakingAsync("那白露先翻一下记忆", x =>
+        {
+            x.Binding.VoiceWakeWord = "白露";
+            x.Settings.BargeInWakeWordEnabled = true;
+        });
+        h.FallbackProvider.TranscribedText = "白露";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(45);
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"播报提到角色名时点名未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>不喊唤醒词也能直接说话打断：唤醒词只是快速通道，不是门控</summary>
+    [Fact]
+    public async Task BargeIn_NoWakeWord_StillInterrupts()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错", x =>
+        {
+            x.Binding.VoiceWakeWord = "OP-01";
+            x.Settings.BargeInWakeWordEnabled = true;
+            x.Settings.AecWarmupMs = 0;
+        });
+        h.FallbackProvider.TranscribedText = "帮我查下天气。";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(30); // 越过确认窗（450 ms）
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"没喊唤醒词的正常说话未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+        Assert.Equal(0, h.Output.MuteOnCount); // 探针默认关，不会静音试探
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>耳机档 + AEC 生效 + 探针关闭（默认）：播报中正常说话直接打断，不静音试探</summary>
+    [Fact]
+    public async Task BargeIn_Speaking_Aec_NoWakeWord_InterruptsWithoutProbe()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错", x =>
+        {
+            x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+            x.Binding.VoiceWakeWord = "OP-01";
+            x.Settings.BargeInWakeWordEnabled = true;
+            x.Settings.AecWarmupMs = 0;
+            x.FullDuplex.Duplex.EchoReturnLossDb = 10.6;
+        });
+        h.FallbackProvider.TranscribedText = "帮我查一下天气。";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(30);
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"播报中正常说话未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+        Assert.Equal(0, h.Output.MuteOnCount);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>思考中没有播报回声：没喊唤醒词也直接打断（此前被 no_wake_word 误拦）</summary>
+    [Fact]
+    public async Task BargeIn_Thinking_NoWakeWord_Interrupts()
+    {
+        Harness h = new(true, false);
+        h.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+        h.Settings.BargeInWakeWordEnabled = true;
+        h.Binding.VoiceWakeWord = "OP-01";
+        h.Binding.ReplyChunks = ["今天天气真不错"];
+        h.Binding.HoldReply = true;
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        await PushUntilSubmittedAsync(h, 1);
+        await h.Binding.Submitted.WaitAsync(Timeout);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Thinking).WaitAsync(Timeout);
+
+        h.FallbackProvider.TranscribedText = "今天天气怎么样？";
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(25);
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"Thinking 期未喊唤醒词的说话未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+        h.Binding.ReleaseChunks();
+        h.Binding.ReleaseReply();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>探针开启时：被回声搅成外语碎句的真人抢话仍交由静音探针裁决并打断（不凭文本 foreign 误杀）</summary>
+    [Fact]
+    public async Task BargeIn_Speaking_GarbledReview_ProbeConfirms_Interrupts()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错", x =>
+        {
+            x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+            x.Binding.VoiceWakeWord = "OP-01";
+            x.Settings.BargeInWakeWordEnabled = true;
+            x.Settings.AecWarmupMs = 0;
+            x.Settings.BargeInProbeEnabled = true;
+            x.FullDuplex.Duplex.EchoReturnLossDb = 10.6;
+        });
+        h.FallbackProvider.TranscribedText = "I had a good first.";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushLoudFramesAsync(60);
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"外语碎句但探针有人声未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+        Assert.False(h.Output.Muted);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>唤醒词门控：只喊名字、VAD 提前结束（没到确认窗）也要送复核并打断</summary>
+    [Fact]
+    public async Task BargeIn_WakeWord_VadEndedEarly_StillInterrupts()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错", x =>
+        {
+            x.Binding.VoiceWakeWord = "小晴";
+            x.Settings.BargeInWakeWordEnabled = true;
+        });
+        h.FallbackProvider.TranscribedText = "小晴。";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(18); // 短于 450 ms 确认窗
+        h.Vad.LastSession.EmitSpeech(false);
+        await h.PushSilenceFramesAsync(4);
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"短促喊名字未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>唤醒词打断起头的话轮：提交前剥掉唤醒词，不把角色名一起发给模型</summary>
+    [Fact]
+    public async Task BargeIn_WakeWord_StripsWakeWordFromSubmittedTurn()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错", x =>
+        {
+            x.Binding.VoiceWakeWord = "小晴";
+            x.Settings.BargeInWakeWordEnabled = true;
+        });
+        h.FallbackProvider.TranscribedText = "小晴，帮我查下天气。";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(45);
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"喊名字未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+
+        h.FallbackProvider.TranscribedText = "小晴，帮我查下天气。";
+        h.Vad.LastSession.EmitSpeech(false);
+        await PushUntilSubmittedAsync(h, 2);
+        Assert.Equal("帮我查下天气。", h.Binding.SubmittedTexts[1]);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>只喊唤醒词（后面没有正文）：打断后不把名字当作一轮消息提交</summary>
+    [Fact]
+    public async Task BargeIn_WakeWord_OnlyName_DropsTurnWithoutSubmitting()
+    {
+        Harness h = await EnterSpeakingAsync("今天天气真不错", x =>
+        {
+            x.Binding.VoiceWakeWord = "小晴";
+            x.Settings.BargeInWakeWordEnabled = true;
+        });
+        h.FallbackProvider.TranscribedText = "小晴。";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(45);
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"喊名字未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+
+        h.FallbackProvider.TranscribedText = "小晴。";
+        h.Vad.LastSession.EmitSpeech(false);
+        using CancellationTokenSource cts = new(Timeout);
+        while (h.SessionState() != ERealtimeVoiceState.Idle && !cts.IsCancellationRequested)
+        {
+            await h.PushSilenceFramesAsync(2);
+            await Task.Delay(5);
+        }
+        Assert.Equal(ERealtimeVoiceState.Idle, h.SessionState());
+        Assert.Single(h.Binding.SubmittedTexts); // 只有开场那一条，唤醒词没被提交
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>AEC 漏音时带插话指令词的句子仍能自动打断</summary>
+    [Fact]
+    public async Task BargeIn_AecLeaky_WithCommand_Interrupts()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("今天天气真不错", x =>
+        {
+            x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+            x.Settings.AecWarmupMs = 0;
+            x.FullDuplex.Duplex.EchoReturnLossDb = 10.6;
+        });
+        h.FallbackProvider.TranscribedText = "等一下停下";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(30);
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"漏音下带指令词的抢话未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>AEC 实测衰减正常时同一句被识别错的回声仍按用户语音处理（不误杀真抢话）</summary>
+    [Fact]
+    public async Task BargeIn_AecHealthy_KeepsNormalEchoThreshold()
+    {
+        Harness h = await EnterSpeakingWithAecAsync("我直接帮你查不", x =>
+        {
+            x.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+            x.Settings.AecWarmupMs = 0;
+            x.FullDuplex.Duplex.EchoReturnLossDb = 30;
+        });
+        h.FallbackProvider.TranscribedText = "我直接买盆儿，你一个。";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await Task.Delay(20);
+        await h.PushSilenceFramesAsync(30);
+
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1 && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"AEC 正常时真抢话未打断，状态序列 [{string.Join(",", h.StateSnapshot())}]");
         h.Binding.ReleaseChunks();
         await h.Session.StopAsync();
     }

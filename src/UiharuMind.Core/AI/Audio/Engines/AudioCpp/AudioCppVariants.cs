@@ -31,12 +31,14 @@ public static class AudioCppVariants
     /// 包对应的 server 后端（server.json 的 backend）
     /// </summary>
     /// <param name="packageName">包名</param>
-    /// <returns>metal / vulkan / cuda / cpu</returns>
+    /// <returns>metal / vulkan / cuda / hip / cpu</returns>
     public static string GetBackend(string packageName)
     {
         if (packageName.Contains("-metal", StringComparison.OrdinalIgnoreCase)) return "metal";
         if (packageName.Contains("-vulkan", StringComparison.OrdinalIgnoreCase)) return "vulkan";
         if (packageName.Contains("-cuda", StringComparison.OrdinalIgnoreCase)) return "cuda";
+        if (packageName.Contains("-rocm", StringComparison.OrdinalIgnoreCase) ||
+            packageName.Contains("-hip", StringComparison.OrdinalIgnoreCase)) return "hip";
         return "cpu";
     }
 

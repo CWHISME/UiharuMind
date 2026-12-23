@@ -127,6 +127,66 @@ public class SpeechOverlapTests
     }
 
     [Fact]
+    public void LcsOverlap_ToleratesMisrecognizedEcho()
+    {
+        // 同句尾差两字仍能保持高覆盖，按 heard 长度归一
+        Assert.Equal(1.0, SpeechOverlap.LcsOverlap("今天天气真不错", "今天天气真不错"));
+        double partial = SpeechOverlap.LcsOverlap("我直接买盆儿你一个", "我直接帮你查不");
+        Assert.True(partial >= 0.35 && partial < 0.6, $"期望 0.35..0.6，实际 {partial:F2}");
+        Assert.True(SpeechOverlap.LcsOverlap("帮我查天气", "我直接帮你查不") < 0.6);
+    }
+
+    [Theory]
+    [InlineData("停一下", true)]
+    [InlineData("等一下", true)]
+    [InlineData("别说了", true)]
+    [InlineData("Stop!", true)]
+    [InlineData("你看。", false)]
+    [InlineData("什么？", false)]
+    [InlineData("嗯，我。", false)]
+    public void HasInterruptCommand_RecognizesShortCommands(string heard, bool expected)
+    {
+        Assert.Equal(expected, SpeechOverlap.HasInterruptCommand(heard));
+    }
+
+    [Theory]
+    [InlineData("小晴，帮我查下天气。", true)]
+    [InlineData("那个小晴今天怎么样", true)]
+    [InlineData("帮我查下天气。", false)]
+    [InlineData("今天天气真不错", false)]
+    [InlineData("", false)]
+    public void ContainsWakeWord_MatchesNormalizedText(string heard, bool expected)
+    {
+        Assert.Equal(expected, SpeechOverlap.ContainsWakeWord(heard, ["小晴", "Uiharu"]));
+    }
+
+    [Fact]
+    public void ContainsWakeWord_IgnoresTooShortWordsAndCase()
+    {
+        Assert.False(SpeechOverlap.ContainsWakeWord("你好", ["你"])); // 单字名不作唤醒词
+        Assert.True(SpeechOverlap.ContainsWakeWord("ui haru, help me", ["Uiharu"]));
+    }
+
+    [Theory]
+    [InlineData("小晴，帮我查下天气。", "帮我查下天气。")]
+    [InlineData("小晴", "")]
+    [InlineData("小晴。", "")]
+    [InlineData("Uiharu, what's the weather?", "what's the weather?")]
+    [InlineData("帮我查下天气。", "帮我查下天气。")]
+    public void StripWakeWords_RemovesWakeWordAndLeadingPunctuation(string text, string expected)
+    {
+        Assert.Equal(expected, SpeechOverlap.StripWakeWords(text, ["小晴", "Uiharu"]));
+    }
+
+    [Fact]
+    public void LcsOverlap_TooShortOrEmpty_ReturnsZero()
+    {
+        Assert.Equal(0.0, SpeechOverlap.LcsOverlap("停", "你先等一下再告诉我"));
+        Assert.Equal(0.0, SpeechOverlap.LcsOverlap("", "你说得对"));
+        Assert.Equal(0.0, SpeechOverlap.LcsOverlap("你说得对", "，。！"));
+    }
+
+    [Fact]
     public void IsCrossLanguageHallucination_DetectsScriptMismatch()
     {
         string cjk = "今天天气真不错";

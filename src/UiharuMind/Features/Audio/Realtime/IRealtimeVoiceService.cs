@@ -35,6 +35,9 @@ public interface IRealtimeVoiceBinding
 
     /// <summary>本轮回复音色（角色声音）；null 用 provider 默认</summary>
     SpeechStyle? ReplyStyle { get; }
+
+    /// <summary>忙态插话唤醒词（当前角色名）；null 表示没有，退回静音探针</summary>
+    string? VoiceWakeWord => null;
 }
 
 /// <summary>启动实时语音的结果</summary>

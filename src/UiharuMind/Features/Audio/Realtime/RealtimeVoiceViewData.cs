@@ -84,7 +84,16 @@ public partial class RealtimeVoiceViewData : ObservableObject, IDisposable
         InterruptCommand.NotifyCanExecuteChanged();
         if (IsActive == _wasActive) return;
         _wasActive = IsActive;
+        if (!IsActive) ClearNotice(); // 上一轮会话的降级提示不能带到下一轮（例如装好 VAD 后仍显示「简化语音检测」）
         ActiveChanged?.Invoke();
+    }
+
+    private void ClearNotice()
+    {
+        if (NoticeText.Length == 0) return;
+        NoticeText = "";
+        OnPropertyChanged(nameof(NoticeText));
+        OnPropertyChanged(nameof(HasNotice));
     }
 
     private void UpdateState()

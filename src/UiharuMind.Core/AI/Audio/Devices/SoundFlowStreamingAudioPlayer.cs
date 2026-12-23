@@ -19,16 +19,20 @@ public sealed class SoundFlowStreamingAudioPlayer : IStreamingAudioPlayer
     public Task<IAudioOutput> OpenAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        AudioPlaybackDevice device;
-        try
+        return Task.Run<IAudioOutput>(() =>
         {
-            device = SoundFlowRuntime.Engine.InitializePlaybackDevice(null, DeviceFormat);
-        }
-        catch (Exception e) when (e is not AudioDeviceException)
-        {
-            throw new AudioDeviceException($"No playback device: {e.Message}", e);
-        }
-        return Task.FromResult<IAudioOutput>(new SoundFlowAudioOutput(device, device.MasterMixer, DeviceFormat));
+            cancellationToken.ThrowIfCancellationRequested();
+            AudioPlaybackDevice device;
+            try
+            {
+                device = SoundFlowRuntime.Engine.InitializePlaybackDevice(null, DeviceFormat);
+            }
+            catch (Exception e) when (e is not AudioDeviceException)
+            {
+                throw new AudioDeviceException($"No playback device: {e.Message}", e);
+            }
+            return new SoundFlowAudioOutput(device, device.MasterMixer, DeviceFormat);
+        }, cancellationToken);
     }
 }
 
@@ -45,10 +49,11 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
     private readonly int _channels;
     private readonly QueueDataProvider _provider;
     private readonly SoundPlayer _player;
-    private readonly Lock _gate = new();
+    private readonly object _gate = new(); // 要配合 Monitor.Wait/PulseAll 用，不能用 System.Threading.Lock
     private float _playbackSpeed = 1f; //残差语速，设给播放器 WSOLA
     private int _clearCount; // Clear 次数：等排空的一方据此提前退出
-    private bool _disposed;
+    private int _enqueueActive; // 正在入队的调用数（可能阻塞在满队列上）
+    private volatile bool _disposed;
 
     /// <summary></summary>
     public SoundFlowAudioOutput(AudioDevice device, Mixer mixer, AudioFormat format)
@@ -111,6 +116,9 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
         float[] device = _channels == 1
             ? PcmFormatConverter.ToMono(mono, sampleRateHz, _provider.SampleRate)
             : PcmFormatConverter.ToDevice(mono, sampleRateHz);
+        if (device.Length == 0) return;
+
+        int clearsAtStart = Volatile.Read(ref _clearCount);
         lock (_gate)
         {
             if (_disposed) return;
@@ -120,7 +128,38 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
                 _player.PlaybackSpeed = playbackSpeed;
             }
 
-            if (device.Length > 0) _provider.AddSamples(device);
+            _enqueueActive++;
+        }
+
+        try
+        {
+            // 不持 _gate 调 AddSamples：队列满时它会阻塞，Clear 必须还能 Reset 队列把这里叫醒，否则 UI 线程会死等
+            // 大块按 100ms 切片追加，避免单块超过队列容量时永远等不到足够空间
+            int slice = Math.Max(_channels, _provider.SampleRate * _channels / 10);
+            for (int offset = 0; offset < device.Length; offset += slice)
+            {
+                if (Volatile.Read(ref _clearCount) != clearsAtStart) return; // 被 Clear：剩下半截不再入队
+                _provider.AddSamples(device.AsSpan(offset, Math.Min(slice, device.Length - offset)));
+                if (Volatile.Read(ref _clearCount) != clearsAtStart)
+                {
+                    // 阻塞期间被 Clear：可能刚塞进的那片也清掉，别在停止后漏出尾音
+                    try { _provider.Reset(); }
+                    catch (ObjectDisposedException) { }
+                    return;
+                }
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // 并发释放，丢弃即可
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _enqueueActive--;
+                Monitor.PulseAll(_gate);
+            }
         }
     }
 
@@ -150,24 +189,47 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
         await Task.Delay(TailDrain, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>立刻静音并丢弃未播内容；设备保持打开</summary>
-    public void Clear()
+    /// <summary>临时静音/恢复输出（不改队列）：抢话回声探针用</summary>
+    public void SetMuted(bool muted)
     {
         lock (_gate)
         {
             if (_disposed) return;
-            Interlocked.Increment(ref _clearCount);
+            _player.Volume = muted ? 0f : 1f;
+        }
+    }
+
+    /// <summary>立刻静音并丢弃未播内容；设备保持打开。不取 _gate：入队阻塞在满队列上时也要能立刻返回并把它叫醒</summary>
+    public void Clear()
+    {
+        Interlocked.Increment(ref _clearCount);
+        try
+        {
             _provider.Reset();
+        }
+        catch (ObjectDisposedException)
+        {
+            // 已经收尾
         }
     }
 
     /// <summary>释放：停播放器、关设备</summary>
     public ValueTask DisposeAsync()
     {
+        Interlocked.Increment(ref _clearCount);
+        try
+        {
+            if (!_provider.IsDisposed) _provider.Reset(); // 叫醒可能还卡在满队列里的入队调用
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
         lock (_gate)
         {
             if (_disposed) return ValueTask.CompletedTask;
             _disposed = true;
+            while (_enqueueActive > 0) Monitor.Wait(_gate);
             _player.Stop();
             _mixer.RemoveComponent(_player);
             _device.Stop();

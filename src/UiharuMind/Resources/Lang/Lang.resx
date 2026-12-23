@@ -5159,6 +5159,15 @@ Enable it?</value>
     <data name="AudioFamilyVoicesMore" xml:space="preserve">
         <value>{0} and more ({1} in total)</value>
     </data>
+    <data name="AudioRocmRuntimePath" xml:space="preserve">
+        <value>ROCm runtime directory</value>
+    </data>
+    <data name="AudioRocmRuntimePathDesc" xml:space="preserve">
+        <value>Needed only for the Windows ROCm/HIP test engine: the directory of an installed ROCm 10.0.0 runtime (a pip virtual environment root containing hipblas.dll, rocblas.dll and amdhip64_7.dll). When empty, ROCM_HOME / ROCM_PATH are used. Takes effect the next time the engine starts.</value>
+    </data>
+    <data name="AudioRocmRuntimePathPlaceholder" xml:space="preserve">
+        <value>e.g. D://ProgramFiles//rocm-runtime-10.0.0</value>
+    </data>
     <data name="AudioForceCpu" xml:space="preserve">
         <value>CPU only</value>
     </data>
@@ -6923,6 +6932,15 @@ Enable it?</value>
     </data>
     <data name="RealtimeBargeInFastDesc" xml:space="preserve">
         <value>Skip transcript review and interrupt as soon as the confirm window passes: faster, but more likely to false-trigger outside quiet environments. Off by default.</value>
+    </data>
+    <data name="RealtimeBargeInWakeWord" xml:space="preserve">
+        <value>Wake word for interruption</value>
+    </data>
+    <data name="RealtimeBargeInWakeWordDesc" xml:space="preserve">
+        <value>Optional: saying a wake word interrupts during playback or thinking right away; speaking normally still interrupts. The current character name always counts; add other names or nicknames (short Chinese names work best with ASR) separated by commas. Applies only when voice interruption is on; takes effect on the next real-time session.</value>
+    </data>
+    <data name="RealtimeBargeInWakeWordPlaceholder" xml:space="preserve">
+        <value>e.g. Xiaoqing, Uiharu</value>
     </data>
     <data name="RealtimeConfirmTextBargeIn" xml:space="preserve">
         <value>Long-press starts real-time voice chat. Voice interruption is on (headphones required): speak to interrupt playback while wearing headphones; do not use it on speakers. A pause sends your message; end anytime by clicking the mic or pressing Esc.</value>

@@ -55,6 +55,8 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
     private IAudioOutput? _output;
     private IFullDuplexAudio? _duplex; // 全双工 + AEC 路径；null 表示走分离的采集/播放（含回退）
     private bool _aecActive; // 全双工 + APM 是否真的起来了（打开成功）；回退时为 false
+    private long _aecWarmupPlayedMs; // AEC 生效后累计已入队的播报音频时长（收敛预热用）
+    private float _currentLevel; // 泵独占写入：最近一块采集电平（后台回声探针只读）
     private IVadSession? _vad;
     private Task? _pumpTask; // 后台消费任务（PCM + VAD），Stop/Dispose 时收齐
     private bool _disposed;
@@ -111,8 +113,8 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
         _onTranscript = onTranscript;
         _semanticFactory = semanticFactory;
         _turnBuffer = new PcmTurnBuffer(preRollMs: settings.PreRollMs, maxUtteranceMs: settings.VadMaxSpeechMs);
-        _bargeBuffer = new PcmTurnBuffer(preRollMs: settings.PreRollMs,
-            maxUtteranceMs: settings.PreRollMs + Math.Max(settings.BargeInCandidateMaxMs, 1000));
+        _bargeBuffer = new PcmTurnBuffer(preRollMs: BargeInPreRollMs,
+            maxUtteranceMs: BargeInPreRollMs + Math.Max(settings.BargeInCandidateMaxMs, 1000));
         _pcmQueue = Channel.CreateBounded<float[]>(
             new BoundedChannelOptions(256)
             {
@@ -138,6 +140,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
             MinSpeechMs: _settings.VadMinSpeechMs, MinSilenceMs: _settings.VadMinSilenceMs,
             MaxSpeechMs: _settings.VadMaxSpeechMs, PreRollMs: _settings.PreRollMs), cancellationToken).ConfigureAwait(false);
         _binding.FirstTokenArrived += OnFirstTokenArrived;
+        ResolveWakeWords();
         _semantic = _semanticFactory?.Invoke();
         if (_semantic is { IsAvailable: false })
             Log.Debug("realtime semantic_turn unavailable; falling back to text turn-ending policy");
@@ -288,6 +291,7 @@ internal sealed partial class RealtimeVoiceSession : IAsyncDisposable
 
                     PcmCodec.FloatToPcm16Le(pcmBuffer, pcm16);
                     float level = PcmCodec.Rms(pcmBuffer);
+                    Volatile.Write(ref _currentLevel, level);
 
                     lock (_turnGate)
                     {

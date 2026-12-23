@@ -13,6 +13,7 @@ public partial class AudioCppRuntimeSettingsViewData : ObservableObject
     private readonly SettingsWriteBack _writeBack;
 
     [ObservableProperty] private bool _forceCpu;
+    [ObservableProperty] private string _rocmRuntimePath = "";
     [ObservableProperty] private decimal _minFreeMemoryMb;
     [ObservableProperty] private decimal _threads;
     [ObservableProperty] private decimal _maxLoadedModels;
@@ -28,6 +29,7 @@ public partial class AudioCppRuntimeSettingsViewData : ObservableObject
         using (_writeBack.BeginLoad())
         {
             ForceCpu = settings.ForceCpu;
+            RocmRuntimePath = settings.RocmRuntimePath ?? "";
             MinFreeMemoryMb = settings.MinFreeMemoryMb;
             Threads = settings.Threads;
             MaxLoadedModels = settings.MaxLoadedModels;
@@ -37,6 +39,7 @@ public partial class AudioCppRuntimeSettingsViewData : ObservableObject
     }
 
     partial void OnForceCpuChanged(bool value) => _writeBack.Save();
+    partial void OnRocmRuntimePathChanged(string value) => _writeBack.Save();
     partial void OnMinFreeMemoryMbChanged(decimal value) => _writeBack.Save();
     partial void OnThreadsChanged(decimal value) => _writeBack.Save();
     partial void OnMaxLoadedModelsChanged(decimal value) => _writeBack.Save();
@@ -47,6 +50,7 @@ public partial class AudioCppRuntimeSettingsViewData : ObservableObject
     {
         AudioCppSettingConfig settings = _engine.Settings;
         settings.ForceCpu = ForceCpu;
+        settings.RocmRuntimePath = string.IsNullOrWhiteSpace(RocmRuntimePath) ? null : RocmRuntimePath.Trim();
         settings.MinFreeMemoryMb = (int)MinFreeMemoryMb;
         settings.Threads = (int)Threads;
         settings.MaxLoadedModels = (int)MaxLoadedModels;

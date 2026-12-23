@@ -199,6 +199,18 @@ internal sealed class FakeAudioOutput : IAudioOutput
         if (DrainGate != null) await DrainGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>当前是否被临时静音（抢话探针）</summary>
+    public bool Muted { get; private set; }
+
+    /// <summary>SetMuted(true) 的累计次数（验证文本复核前不会提前静音播放）</summary>
+    public int MuteOnCount { get; private set; }
+
+    public void SetMuted(bool muted)
+    {
+        if (muted) MuteOnCount++;
+        Muted = muted;
+    }
+
     public void Clear() => ClearCount++;
 
     public ValueTask DisposeAsync()
@@ -238,6 +250,9 @@ internal sealed class FakeFullDuplexAudio : IFullDuplexAudio
     IAudioOutput IFullDuplexAudio.Output => Output;
 
     public bool IsCapturing => Capture.IsCapturing;
+
+    /// <summary>最近一次诊断窗的 AEC 衰减（dB）；null 表示还没量到（按泄漏处理）</summary>
+    public double? EchoReturnLossDb { get; set; }
 
     public event PcmSamplesHandler? SamplesAvailable
     {
@@ -488,6 +503,9 @@ internal sealed class FakeRealtimeBinding : UiharuMind.Features.Audio.IRealtimeV
     public event Action? FirstTokenArrived;
 
     public SpeechStyle? ReplyStyle { get; set; }
+
+    /// <summary>忙态插话唤醒词（默认 null：不启用唤醒词门控，走静音探针）</summary>
+    public string? VoiceWakeWord { get; set; }
 
     /// <summary>宿主上下文是否允许进入实时（测禁用场景时置 false）</summary>
     public bool ContextAllowsStart { get; set; } = true;

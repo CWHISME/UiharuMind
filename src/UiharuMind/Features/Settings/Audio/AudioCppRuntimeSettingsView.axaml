@@ -11,6 +11,13 @@
                 <ToggleSwitch IsChecked="{Binding ForceCpu}" />
             </controls:SettingsRow.Field>
         </controls:SettingsRow>
+        <controls:SettingsRow Header="{loc:Loc AudioRocmRuntimePath}" Description="{loc:Loc AudioRocmRuntimePathDesc}">
+            <controls:SettingsRow.Field>
+                <TextBox Text="{Binding RocmRuntimePath}"
+                         PlaceholderText="{loc:Loc AudioRocmRuntimePathPlaceholder}"
+                         Width="260" VerticalAlignment="Center" />
+            </controls:SettingsRow.Field>
+        </controls:SettingsRow>
         <controls:SettingsRow Header="{loc:Loc ModelRuntimeThreads}" Description="{loc:Loc AudioThreadsDesc}">
             <controls:SettingsRow.Field>
                 <NumericUpDown Classes="runtime-field" Minimum="1" Maximum="512" Value="{Binding Threads}" />

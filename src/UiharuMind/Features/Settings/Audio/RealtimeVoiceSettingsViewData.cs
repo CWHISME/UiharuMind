@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -22,6 +23,7 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
     [ObservableProperty] private int _commitSilencePresetIndex;
     [ObservableProperty] private bool _bargeInEnabled;
     [ObservableProperty] private bool _bargeInFastMode;
+    [ObservableProperty] private string _extraWakeWordsText = "";
 
     /// <param name="settings">实时语音配置</param>
     /// <param name="messages">确认弹窗服务；拿不到时开启极速打断不弹确认</param>
@@ -41,6 +43,7 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
             CommitSilencePresetIndex = (int)settings.CommitSilencePreset;
             BargeInEnabled = settings.BargeInMode == ERealtimeBargeInMode.VoiceWithHeadphones;
             BargeInFastMode = settings.BargeInFastMode;
+            ExtraWakeWordsText = string.Join("，", settings.BargeInWakeWords);
         }
     }
 
@@ -55,14 +58,19 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
 
     partial void OnCommitSilencePresetIndexChanged(int value)
     {
-        Apply();
+        _writeBack.Save();
         OnPropertyChanged(nameof(IsCommitSilencePresetNotDefault));
     }
 
     partial void OnBargeInEnabledChanged(bool value)
     {
-        Apply();
+        _writeBack.Save();
         OnPropertyChanged(nameof(IsBargeInNotDefault));
+    }
+
+    partial void OnExtraWakeWordsTextChanged(string value)
+    {
+        _writeBack.Save();
     }
 
     partial void OnBargeInFastModeChanged(bool value)
@@ -78,7 +86,7 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
             _ = ConfirmFastModeAsync();
             return;
         }
-        Apply();
+        _writeBack.Save();
         OnPropertyChanged(nameof(IsBargeInFastNotDefault));
     }
 
@@ -95,7 +103,7 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
         _fastModeConfirmed = true;
         try
         {
-            Apply();
+            _writeBack.Save();
             OnPropertyChanged(nameof(IsBargeInFastNotDefault));
         }
         finally
@@ -124,6 +132,16 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
             ? ERealtimeBargeInMode.VoiceWithHeadphones
             : ERealtimeBargeInMode.ButtonOnly;
         _settings.BargeInFastMode = BargeInFastMode;
+        _settings.BargeInWakeWords = ParseWakeWords(ExtraWakeWordsText);
         _settings.Save();
+    }
+
+    // 额外唤醒词：支持中英文逗号、顿号、分号分隔；去空去重（大小写不敏感）
+    private static string[] ParseWakeWords(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return [];
+        return text.Split([',', '，', '、', ';', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
     }
 }

@@ -140,6 +140,42 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     /// <summary>回声消除的估计处理延迟（毫秒），用于对齐近端与远端信号</summary>
     public int AecLatencyMs { get; set; } = 40;
 
+    /// <summary>
+    /// 回声消除预热期（毫秒）：AEC 生效后累计播满这么多音频之前不做自动语音打断（留收敛时间）；
+    /// 参考实现取 3 秒。耳机模式且 AEC 回退时不受此限。
+    /// </summary>
+    public int AecWarmupMs { get; set; } = 3000;
+
+    /// <summary>实测 ERLE 低于它视为回声泄漏较多，自动打断改用更严格的回声阈值</summary>
+    public double BargeInLeakErleDb { get; set; } = 20;
+
+    /// <summary>自动打断复核文本的最小有效字数（不含标点，带插话指令词的短句除外）：挡 ASR 回声碎片</summary>
+    public int BargeInMinChars { get; set; } = 4;
+
+    /// <summary>
+    /// 唤醒词快速通道（默认取当前角色名，可另配）：听到唤醒词直接打断、跳过文本过滤与回声探针；
+    /// 不是必要条件，不喊也能直接说话打断
+    /// </summary>
+    public bool BargeInWakeWordEnabled { get; set; } = true;
+
+    /// <summary>额外唤醒词（当前角色名始终算一个）</summary>
+    public string[] BargeInWakeWords { get; set; } = [];
+
+    /// <summary>
+    /// 可选的声学回声探针（有 AEC 且播报中）：文本复核像是真抢话后临时静音播放，静音后采集仍有人声才真打断。
+    /// 默认关：耳机档直接说话即可打断；外放想靠探针防自声时再开（会多一次约 200 ms 的短暂静音）
+    /// </summary>
+    public bool BargeInProbeEnabled { get; set; } = false;
+
+    /// <summary>回声探针总时长（毫秒，含稳定期）：期间临时静音播放，采集端只听到真人声</summary>
+    public int BargeInProbeMs { get; set; } = 200;
+
+    /// <summary>回声探针开头忽略的稳定块数时长（毫秒）：等声卡/回声尾音落下</summary>
+    public int BargeInProbeSettleMs { get; set; } = 60;
+
+    /// <summary>回声探针判定「仍在说话」的块电平阈值（0..1 RMS）</summary>
+    public float BargeInProbeLevel { get; set; } = 0.004f;
+
     /// <summary>当前档位对应的总提交静音（毫秒）</summary>
     [JsonIgnore]
     public int CommitSilenceMs => CommitSilencePreset switch

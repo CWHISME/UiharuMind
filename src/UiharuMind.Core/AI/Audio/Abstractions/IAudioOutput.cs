@@ -21,6 +21,9 @@ public interface IAudioOutput : IAsyncDisposable
     /// <summary>等队列清空且设备尾音排完</summary>
     Task WaitDrainedAsync(CancellationToken cancellationToken);
 
+    /// <summary>临时静音/恢复输出（不改队列）：抢话回声探针用</summary>
+    void SetMuted(bool muted);
+
     /// <summary>立刻静音并丢弃未播内容；设备保持打开</summary>
     void Clear();
 }

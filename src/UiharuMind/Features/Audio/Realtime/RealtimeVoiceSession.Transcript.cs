@@ -182,6 +182,8 @@ internal sealed partial class RealtimeVoiceSession
     {
         if (!_inTurn) return;
         int gen = Volatile.Read(ref _generation);
+        bool stripWakeWord = _wakeWordStripPending;
+        _wakeWordStripPending = false;
         _inTurn = false;
         _commitPending = false;
         _silenceBlocks = 0;
@@ -203,13 +205,14 @@ internal sealed partial class RealtimeVoiceSession
         RealtimeLiveAsrTurn? asrTurn = _asrTurn;
         _asrTurn = null;
         SetState(ERealtimeVoiceState.Transcribing);
-        _ = Task.Run(() => CompleteTurnAsync(gen, commitWaitMs, turnPcm, asrTurn, preview, forceSubmit, semantic));
+        _ = Task.Run(() => CompleteTurnAsync(gen, commitWaitMs, turnPcm, asrTurn, preview, forceSubmit, semantic,
+            stripWakeWord));
     }
 
     // 后台：等预览退出 → 等 final（或整段回退）→ 文字判定（噪声/闭合/进 join 窗口）→ 提交或回听
     private async Task CompleteTurnAsync(int gen, long commitWaitMs, ReadOnlyMemory<byte> turnPcm,
         RealtimeLiveAsrTurn? asrTurn, Task? preview, bool forceSubmit,
-        (Task<SemanticTurnResult> Task, CancellationTokenSource Cts)? semantic)
+        (Task<SemanticTurnResult> Task, CancellationTokenSource Cts)? semantic, bool stripWakeWord)
     {
         await AwaitPreviewAsync(preview).ConfigureAwait(false);
         string? text;
@@ -227,6 +230,27 @@ internal sealed partial class RealtimeVoiceSession
 
         if (gen != Volatile.Read(ref _generation)) return;
         Log.Debug($"realtime asr_text chars={text?.Length ?? 0} text={text}");
+        if (stripWakeWord && !string.IsNullOrWhiteSpace(text))
+        {
+            // 唤醒词打断起头的新话轮：提交前去掉角色名，避免"小晴，帮我查…"整句连名一起发给模型
+            text = SpeechOverlap.StripWakeWords(text, _wakeWords);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                CancelSemantic(semantic);
+                Log.Debug("realtime dropped wake_word_only");
+                _metrics.BeginTurn(gen);
+                _metrics.Note(m =>
+                {
+                    m.CommitWaitMs = commitWaitMs;
+                    m.AsrFinalMs = asrFinalMs;
+                    m.AsrFallbackMs = asrFallbackMs;
+                });
+                _metrics.LogTurn();
+                SetState(ERealtimeVoiceState.Idle);
+                return;
+            }
+            Log.Debug($"realtime wake_word_stripped chars={text.Length}");
+        }
         if (string.IsNullOrWhiteSpace(text))
         {
             CancelSemantic(semantic);

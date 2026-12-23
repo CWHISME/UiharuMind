@@ -72,7 +72,8 @@ internal sealed partial class RealtimeVoiceSession
                     {
                         seed = pcm.ToArray();
                         endedByVad = _bargeEndedByVad;
-                        reference = CurrentReferenceText();
+                        long now = Environment.TickCount64;
+                        reference = CurrentReferenceText(now - 2000, now);
                     }
                     _bargeCandidateActive = false;
                     _bargeCandidateId++;
@@ -99,6 +100,9 @@ internal sealed partial class RealtimeVoiceSession
         // 否则会把远程音色传给本地模型、绕开设置里的服务
         bool allowStreaming = string.IsNullOrEmpty(style?.Provider) || style!.Provider == AudioCppProvider.LocalId;
         bool sentenceNoted = false;
+        long startTick = 0;
+        long durationMs = 0;
+        SpokenLine? line = null;
         try
         {
             await foreach (AudioChunk chunk in _speechChunks
@@ -109,9 +113,20 @@ internal sealed partial class RealtimeVoiceSession
                 {
                     sentenceNoted = true;
                     Log.Debug($"realtime tts path={(chunk.Streamed ? "stream" : "sentence")} chars={sentence.Length}");
-                    NoteSpokenSentence(sentence);
+                    // 真正出声时刻 = 当前排队播完的时刻；后续块把预计结束时刻往后延
+                    startTick = Environment.TickCount64 + (long)_output.Backlog.TotalMilliseconds;
+                    line = BeginSpokenLine(sentence, startTick);
+                }
+                float speed = chunk.PlaybackSpeed <= 0f ? 1f : chunk.PlaybackSpeed;
+                long chunkDurationMs = 0;
+                if (chunk.SampleRateHz > 0 && chunk.Samples.Length > 0)
+                {
+                    chunkDurationMs = (long)(chunk.Samples.Length * 1000.0 / chunk.SampleRateHz / speed);
+                    durationMs += chunkDurationMs;
+                    ExtendSpokenLine(line!, startTick + durationMs);
                 }
                 _output.Enqueue(chunk.Samples, chunk.SampleRateHz, chunk.PlaybackSpeed);
+                if (_aecActive && chunkDurationMs > 0) Interlocked.Add(ref _aecWarmupPlayedMs, chunkDurationMs);
                 NoteFirstPacket(gen);
             }
             cancellationToken.ThrowIfCancellationRequested(); // 取消把合成截断的不算成功

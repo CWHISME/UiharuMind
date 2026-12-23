@@ -19,7 +19,9 @@ internal sealed partial class RealtimeVoiceSession
             SetState(ERealtimeVoiceState.Interrupted); // 2. 瞬时态
 
             CancelTurn(); // 3. 停合成/播放/读句
+            SetOutputMuted(false);
             _output?.Clear();
+            NotePlaybackCleared();
             lock (_turnGate) ResetTurnState(); // 4. 清话轮与判停（泵独占状态，同一把锁）
 
             await _binding.InterruptTurnAsync().ConfigureAwait(false); // 5. 取消仍在跑的 Agent 轮
@@ -77,7 +79,7 @@ internal sealed partial class RealtimeVoiceSession
                     {
                         seed = pcm.ToArray();
                         endedByVad = _bargeEndedByVad;
-                        reference = CurrentReferenceText();
+                        reference = CurrentReferenceText(_bargeOnsetTick - 500, Environment.TickCount64);
                     }
                     _bargeCandidateActive = false;
                     _bargeConfirmed = false;
@@ -99,10 +101,12 @@ internal sealed partial class RealtimeVoiceSession
         if (Volatile.Read(ref _generation) != newGen || _sessionCts.IsCancellationRequested) return;
         string? heard = await ReviewButtonCandidateAsync(seed).ConfigureAwait(false);
         if (Volatile.Read(ref _generation) != newGen || _sessionCts.IsCancellationRequested) return;
-        string reason = ClassifyBargeInText(heard, reference, out double overlap, out double similarity);
+        string reason = ClassifyBargeInText(heard, reference, out double overlap, out double similarity,
+            out double lcs, out bool leaky);
         if (reason.Length > 0)
         {
-            Log.Debug($"realtime force_send_echo_dropped reason={reason} overlap={overlap:F2} sim={similarity:F2}");
+            Log.Debug($"realtime force_send_echo_dropped reason={reason} overlap={overlap:F2} sim={similarity:F2} " +
+                      $"lcs={lcs:F2} leaky={leaky} heard={heard ?? ""}");
             await FinishPureInterruptAsync(newGen).ConfigureAwait(false);
             return;
         }
@@ -122,7 +126,9 @@ internal sealed partial class RealtimeVoiceSession
         int newGen = Interlocked.Increment(ref _generation);
         SetState(ERealtimeVoiceState.Interrupted);
         CancelTurn();
+        SetOutputMuted(false);
         _output?.Clear();
+        NotePlaybackCleared();
         try
         {
             await _binding.InterruptTurnAsync().ConfigureAwait(false);

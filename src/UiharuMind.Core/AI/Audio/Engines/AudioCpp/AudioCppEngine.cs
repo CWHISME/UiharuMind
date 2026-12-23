@@ -126,6 +126,7 @@ public sealed class AudioCppEngine : IDisposable
 
         // 启动项与模型集合（含 Mode）变了，指纹跟着变，宿主下次用时换进程
         string launchKey = $"{version.Name}\n{BuildServerOptions(version.Name, _settings, Voices?.Directory)}\n" +
+                           $"{_settings.RocmRuntimePath}\n" +
                            string.Join("\n", Models.GetModelsForLaunch().Select(x => $"{x.Id}:{x.Task}:{x.Mode}"));
         return await _host.GetBaseUriAsync(launchKey, false, cancellationToken).ConfigureAwait(false);
     }
@@ -177,8 +178,12 @@ public sealed class AudioCppEngine : IDisposable
         if (Voices != null) Directory.CreateDirectory(Voices.Directory);
         AudioCppServerOptions options = BuildServerOptions(version.Name, _settings, Voices?.Directory);
         _launchedBackend = options.Backend;
-        return AudioCppServerConfig.Launch(exe, _configPath, models, options,
+        LocalServerLaunch launch = AudioCppServerConfig.Launch(exe, _configPath, models, options,
             TimeSpan.FromSeconds(Math.Max(10, _settings.ReadyTimeoutSeconds)));
+        // HIP 引擎要额外找 ROCm 运行时；其余后端不注入
+        IReadOnlyDictionary<string, string>? environment =
+            AudioCppRocmRuntime.BuildEnvironment(options.Backend, _settings.RocmRuntimePath);
+        return environment == null ? launch : launch with { Environment = environment };
     }
 
     /// <summary>

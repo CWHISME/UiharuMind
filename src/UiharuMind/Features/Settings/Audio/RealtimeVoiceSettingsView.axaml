@@ -36,6 +36,15 @@
                               IsEnabled="{Binding BargeInEnabled}" />
             </controls:SettingsRow.Field>
         </controls:SettingsRow>
+        <controls:SettingsRow Header="{loc:Loc RealtimeBargeInWakeWord}"
+                              Description="{loc:Loc RealtimeBargeInWakeWordDesc}">
+            <controls:SettingsRow.Field>
+                <TextBox Text="{Binding ExtraWakeWordsText}"
+                         PlaceholderText="{loc:Loc RealtimeBargeInWakeWordPlaceholder}"
+                         Width="260" VerticalAlignment="Center"
+                         IsEnabled="{Binding BargeInEnabled}" />
+            </controls:SettingsRow.Field>
+        </controls:SettingsRow>
         <controls:SettingsRow Header="{loc:Loc RealtimeModelsTitle}"
                               Description="{loc:Loc RealtimeModelsDesc}"
                               DividerVisible="False">

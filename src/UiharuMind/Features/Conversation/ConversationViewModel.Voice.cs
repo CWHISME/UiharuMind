@@ -83,8 +83,11 @@ public sealed partial class ConversationViewModel
         public event Action? FirstTokenArrived;
 
         private readonly VoiceTurnTracker _turn = new(); //最近一次提交的 Agent 轮
+        private readonly string _wakeWord = owner.ActiveCharacterName; //建绑定时缓存，后台线程可直接读
         private bool _firstTokenFired;
         private FirstTokenProbe? _probe;
+
+        public string? VoiceWakeWord => _wakeWord;
 
         /// <summary>首 token 只认第一次；探针与 reader 都走这里，避免重复计时</summary>
         private void FireFirstToken()

@@ -134,6 +134,96 @@ public static class SpeechOverlap
     }
 
     /// <summary>
+    /// 字符级最长公共子序列占 heard 的比例（0..1）：容忍识别错字与插字，按 heard 长度归一。
+    /// heard 归一化后不足 2 字符返回 0。
+    /// </summary>
+    /// <param name="heard">识别文本</param>
+    /// <param name="reference">参考文本（在播的句子）</param>
+    /// <returns>LCS 覆盖率 0..1</returns>
+    public static double LcsOverlap(string? heard, string? reference)
+    {
+        string left = Normalize(heard);
+        string right = Normalize(reference);
+        if (left.Length < 2 || right.Length == 0) return 0;
+        int[] previous = new int[right.Length + 1];
+        int[] current = new int[right.Length + 1];
+        for (int i = 1; i <= left.Length; i++)
+        {
+            for (int j = 1; j <= right.Length; j++)
+            {
+                current[j] = left[i - 1] == right[j - 1]
+                    ? previous[j - 1] + 1
+                    : Math.Max(previous[j], current[j - 1]);
+            }
+            (previous, current) = (current, previous);
+            Array.Clear(current);
+        }
+        return (double)previous[right.Length] / left.Length;
+    }
+
+    // 短句里出现这些词才算明确的插话指令，不按回声碎片丢掉
+    private static readonly string[] InterruptCommands =
+    [
+        "停", "别", "不", "等", "算了", "暂停", "打断", "闭嘴", "住口", "住手", "好了", "行了", "够了", "可以了",
+        "换个", "换一个", "重来", "纠正", "stop", "wait", "no", "cancel", "holdon"
+    ];
+
+    /// <summary>是否带明确的插话指令词（短句免于最小内容长度过滤）</summary>
+    /// <param name="text">识别文本</param>
+    /// <returns>含插话指令返回 true</returns>
+    public static bool HasInterruptCommand(string? text)
+    {
+        string normalized = Normalize(text);
+        if (normalized.Length == 0) return false;
+        foreach (string command in InterruptCommands)
+            if (normalized.Contains(command, StringComparison.Ordinal)) return true;
+        return false;
+    }
+
+    /// <summary>播报中自动打断的唤醒词门控：识别文本归一化后包含任一唤醒词（≥2 字）才算命中</summary>
+    /// <param name="text">复核识别文本</param>
+    /// <param name="wakeWords">唤醒词（如当前角色名）</param>
+    /// <returns>命中返回 true</returns>
+    public static bool ContainsWakeWord(string? text, IReadOnlyList<string> wakeWords)
+    {
+        string normalized = Normalize(text);
+        if (normalized.Length == 0) return false;
+        for (int i = 0; i < wakeWords.Count; i++)
+        {
+            string target = Normalize(wakeWords[i]);
+            if (target.Length >= 2 && normalized.Contains(target, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>把唤醒词（及紧跟其后的句读）从识别文本中去掉，用于「喊名字+正文」这类新话轮</summary>
+    /// <param name="text">识别文本</param>
+    /// <param name="wakeWords">唤醒词</param>
+    /// <returns>去掉唤醒词后的文本；仅唤醒词时返回空串</returns>
+    public static string StripWakeWords(string? text, IReadOnlyList<string> wakeWords)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        string result = text;
+        for (int i = 0; i < wakeWords.Count; i++)
+        {
+            string word = wakeWords[i]?.Trim() ?? "";
+            if (word.Length == 0) continue;
+            result = result.Replace(word, "", StringComparison.OrdinalIgnoreCase);
+        }
+        result = result.Trim();
+        result = result.TrimStart('，', ',', '。', '.', '、', '！', '!', '？', '?', '；', ';', '：', ':', ' ', '\u3000');
+        if (result.Length == 0) return "";
+        if (result.Trim().Length == 0) return "";
+        // 只有标点的残句视为空
+        bool hasContent = false;
+        foreach (char c in result)
+        {
+            if (!char.IsWhiteSpace(c) && !char.IsPunctuation(c)) { hasContent = true; break; }
+        }
+        return hasContent ? result : "";
+    }
+
+    /// <summary>
     /// 跨语种幻觉：参考文本以 CJK 为主而 heard 完全不含 CJK（或参考以拉丁为主而 heard 全是 CJK）。
     /// 低信噪比回声常被 ASR 吐成另一种语言的乱串，按回声处理。
     /// </summary>

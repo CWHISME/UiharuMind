@@ -47,10 +47,34 @@ public class AudioCppEngineTests : IDisposable
     [Theory]
     [InlineData("audio-v0.9.1-bin-macos-arm64-metal", "metal")]
     [InlineData("audio-v0.9.1-bin-windows-x64-vulkan", "vulkan")]
+    [InlineData("audio-v0.9.9-bin-windows-x64-rocm10.0.0-rocblas-test", "hip")]
+    [InlineData("audio-v0.9.1-bin-ubuntu-x64-hip", "hip")]
     [InlineData("audio-v0.9.1-bin-ubuntu-x64-cpu-portable", "cpu")]
     public void Backend_FollowsVariant(string package, string backend)
     {
         Assert.Equal(backend, AudioCppVariants.GetBackend(package));
+    }
+
+    [Fact]
+    public void RocmRuntime_FindsDllDirectoriesAndBuildsHipPath()
+    {
+        string root = Path.Combine(_directory, "rocm-runtime");
+        string core = Path.Combine(root, "Lib", "site-packages", "_rocm_sdk_core", "bin");
+        string libs = Path.Combine(root, "Lib", "site-packages", "_rocm_sdk_libraries", "bin");
+        Directory.CreateDirectory(core);
+        Directory.CreateDirectory(libs);
+        File.WriteAllText(Path.Combine(core, "amdhip64_7.dll"), "");
+        File.WriteAllText(Path.Combine(libs, "hipblas.dll"), "");
+        File.WriteAllText(Path.Combine(libs, "rocblas.dll"), "");
+
+        string[] dirs = AudioCppRocmRuntime.ResolveBinDirectories(root);
+        Assert.Equal([core, libs], dirs);
+
+        IReadOnlyDictionary<string, string>? env = AudioCppRocmRuntime.BuildEnvironment("hip", root);
+        Assert.NotNull(env);
+        Assert.StartsWith($"{core}{Path.PathSeparator}{libs}{Path.PathSeparator}", env!["PATH"]);
+        Assert.Null(AudioCppRocmRuntime.BuildEnvironment("vulkan", root)); //其他后端不注入
+        Assert.Empty(AudioCppRocmRuntime.ResolveBinDirectories(Path.Combine(_directory, "missing")));
     }
 
     [Theory]
