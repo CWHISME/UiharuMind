@@ -18,7 +18,7 @@ namespace UiharuMind.Features.Conversation;
 /// <summary>
 /// 实时语音与会话视图模型之间的窄口实现：提交走 SendAsMessageAsync、打断走 CancelRunningTurn、
 /// 读回复用 VoiceReplySpeechReader 监听本轮新气泡切句。
-/// 实时是跟着会话走的：本实例切走（不再展示）或弃用时，若实时正由它承载就退出。
+/// 实时是后台服务：切去别的会话不停，对话照旧提交回承载它的那份会话；只在本实例被弃用（关窗、退出、会话被删）或手动停止时才退出。
 /// </summary>
 public sealed partial class ConversationViewModel
 {
@@ -46,8 +46,8 @@ public sealed partial class ConversationViewModel
         _voiceBinding is { } binding && _realtimeVoice?.IsHosting(binding) == true;
 
     /// <summary>
-    /// 切走/关窗/弃用：实时若正由本会话承载就退出。只停听与念，不取消仍在跑的 Agent 轮
-    /// （轮次自己会在取消分支里正常落盘，见方案 6.1 #16 与 11.4）。
+    /// 本实例要被弃用了（关窗/退出/会话被删）：实时若正由本会话承载就退出。只停听与念，不取消仍在跑的 Agent 轮
+    /// （轮次自己会在取消分支里正常落盘，见方案 6.1 #16 与 11.4）。切去别的会话不调这里，实时留在后台
     /// </summary>
     private void StopRealtimeIfHosting()
     {

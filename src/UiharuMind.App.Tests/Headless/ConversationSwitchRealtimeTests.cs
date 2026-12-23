@@ -19,8 +19,8 @@ using UiharuMind.Shared.Services;
 namespace UiharuMind.App.Tests.Headless;
 
 /// <summary>
-/// 实时语音跟着会话走：页面壳切走（IsDisplayed=false）或弃用时，实时若正由本会话承载就退出，
-/// 不留着继续把话提交进已经看不见的会话；别的会话起的实时不该被它停掉，也不该禁用它输入框。
+/// 实时语音是后台服务：页面壳切走（IsDisplayed=false）不停，仍归属原本那片会话，话照旧提交回它；
+/// 只在本实例被弃用（Dispose）或手动停止时退出。别的会话起的实时不该被它停掉，也不该禁用它输入框。
 /// </summary>
 [Collection(HeadlessCollection.Name)]
 public class ConversationSwitchRealtimeTests
@@ -110,7 +110,7 @@ public class ConversationSwitchRealtimeTests
     }
 
     [Fact]
-    public void SwitchAway_StopsRealtimeHostedByThisConversation() => HeadlessUi.Run(() =>
+    public void SwitchAway_KeepsRealtimeHostedByThisConversation() => HeadlessUi.Run(() =>
     {
         FakeRealtime service = new();
         using ConversationViewModel vm = new(new RecordingMessageService());
@@ -118,7 +118,26 @@ public class ConversationSwitchRealtimeTests
         service.Start(vm.CreateRealtimeBinding());
 
         Assert.True(vm.IsRealtimeVoiceActive); // 自己承载的实时：输入框该禁用
-        vm.IsDisplayed = false; // 切走
+        vm.IsDisplayed = false; // 切去别的会话
+
+        Assert.Equal(0, service.StopCount);
+        Assert.True(service.IsActive);
+        Assert.True(vm.IsRealtimeVoiceActive); // 仍归属原会话（切回来接着用）
+
+        vm.IsDisplayed = true; // 切回来
+        Assert.Equal(0, service.StopCount);
+        Assert.True(vm.IsRealtimeVoiceActive);
+    });
+
+    [Fact]
+    public void Dispose_StopsRealtimeHostedByThisConversation() => HeadlessUi.Run(() =>
+    {
+        FakeRealtime service = new();
+        ConversationViewModel vm = new(new RecordingMessageService());
+        vm.AttachRealtimeVoice(service);
+        service.Start(vm.CreateRealtimeBinding());
+
+        vm.Dispose(); // 实例被弃用（关窗/退出/会话被删）
 
         Assert.Equal(1, service.StopCount);
         Assert.False(service.IsActive);

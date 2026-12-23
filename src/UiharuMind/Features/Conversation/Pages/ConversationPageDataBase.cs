@@ -194,8 +194,9 @@ public abstract partial class ConversationPageDataBase : PageDataBase
 
         ConversationViewModel? target = meta == null ? null : FindConversation(meta.SessionId);
         // 缓存着的视图钉着一份已被另一个实例改过的旧本体(ADR 0064):弃掉重建,新视图会读到盘上那份。
-        // 还在跑的不动——那一轮本就认领着会话,轮到它写盘时自会被拒
-        if (target is { IsGenerating: false, IsCompacting: false } && HoldsOutdatedCopy(meta!.SessionId))
+        // 还在跑或承载实时的不动——那一轮本就认领着会话,轮到它写盘时自会被拒
+        if (target is { IsGenerating: false, IsCompacting: false, IsRealtimeVoiceActive: false }
+            && HoldsOutdatedCopy(meta!.SessionId))
         {
             Discard(target);
             target = null;
@@ -290,10 +291,11 @@ public abstract partial class ConversationPageDataBase : PageDataBase
     }
 
     /// <summary>
-    /// 回收缓存。留下的理由有三个：正在展示、还在跑（含卡在审批上——
+    /// 回收缓存。留下的理由有四个：正在展示、还在跑（含卡在审批上——
     /// 那种情形 IsGenerating 仍为真，运行循环还等在审批的回应上）、
     /// 或正在整理交接文档（压缩不是轮次，IsGenerating 为假，但占位卡与
-    /// BusyLabel 都还挂在 VM 上，回收了切回来就什么都没了）。
+    /// BusyLabel 都还挂在 VM 上，回收了切回来就什么都没了）、
+    /// 或有实时语音正由它承载（实时是后台服务，切到别的会话也得能继续把话发回本会话）。
     /// 空闲且没有保留理由的，按最近使用留 <see cref="MaxIdleRetainedConversations"/> 份，
     /// 最旧的先裁——这样来回切同一个会话不用每次冷装载
     /// </summary>
@@ -303,7 +305,7 @@ public abstract partial class ConversationPageDataBase : PageDataBase
         foreach (ConversationViewModel conversation in _conversations)
         {
             if (conversation == Conversation || conversation.IsGenerating || conversation.IsCompacting
-                || ShouldRetainConversation(conversation)) continue;
+                || conversation.IsRealtimeVoiceActive || ShouldRetainConversation(conversation)) continue;
             discardable++;
         }
 
@@ -315,7 +317,7 @@ public abstract partial class ConversationPageDataBase : PageDataBase
         {
             ConversationViewModel conversation = _conversations[i];
             if (conversation == Conversation || conversation.IsGenerating || conversation.IsCompacting
-                || ShouldRetainConversation(conversation)) continue;
+                || conversation.IsRealtimeVoiceActive || ShouldRetainConversation(conversation)) continue;
             Discard(conversation);
             excess--;
         }

@@ -192,7 +192,6 @@ public partial class ConversationViewModel
             {
                 ForgetSearchReveal();
                 _stream.ScheduleBackgroundTrim();
-                StopRealtimeIfHosting(); // 切会话/关窗就退出本会话的实时（回话不该还能发进已经看不见的会话）
                 return;
             }
 
