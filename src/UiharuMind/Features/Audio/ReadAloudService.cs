@@ -314,7 +314,16 @@ public sealed class ReadAloudService : IReadAloudService
         CancellationTokenSource? session = _session;
         if (session == null) return;
         _session = null;
-        _liveOutput?.Clear(); // 先静音再取消：朗读循环醒来会立刻释放输出（并把 _liveOutput 置空）
+        IAudioOutput? liveOutput = _liveOutput;
+        _liveOutput = null;
+        try
+        {
+            liveOutput?.Clear(); // 先静音再取消：朗读循环醒来会立刻释放输出
+        }
+        catch (ObjectDisposedException)
+        {
+            // 输出刚被朗读循环那头释放了
+        }
         session.Cancel();
         SetState(null, EReadAloudState.Idle);
     }

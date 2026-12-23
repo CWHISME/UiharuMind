@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using UiharuMind.Core.Core.SimpleLog;
 
@@ -32,16 +34,17 @@ public sealed record SpeechChunkOptions
 
 /// <summary>
 /// 句子 → 音频块 的合成出口（实时语音与朗读共用）：流式优先，逐包 PCM 按结果里的声道数/采样率转单声道 float；
-/// 不支持、失败或首包超时回退整段（WAV/MP3 解码成同形状的一块）。一个实例管一条播放会话，
-/// 「确定性不支持（NotSupportedException）才在本会话内停用流式」的状态记在它上面
+/// 不支持、失败或首包超时回退整段（WAV/MP3 解码成同形状的一块）。
+/// 确定性不支持（NotSupportedException）按 provider 实例 + 模型 + 语种记下，之后不再试流式
 /// </summary>
 public sealed class SpeechChunkStreamer
 {
     private const int StreamingFallbackSampleRateHz = 48000; //流式结果没带采样率时的兜底
     private const int SentenceFallbackSampleRateHz = 16000; //整段裸 PCM16 没带采样率时的兜底
 
+    private static readonly ConditionalWeakTable<IAudioProvider, ConcurrentDictionary<string, byte>> Unsupported = new(); //确定性不支持流式的 provider：按模型与语种记，跨 streamer 共享
+
     private readonly SpeechChunkOptions _options;
-    private bool _streamingSupported = true; //会话内缓存：确定性不支持就不再每句试
 
     /// <param name="options">流式开关与超时等口径</param>
     public SpeechChunkStreamer(SpeechChunkOptions options)
@@ -50,24 +53,28 @@ public sealed class SpeechChunkStreamer
     }
 
     /// <summary>
-    /// 本会话是否仍会尝试流式（确定性不支持后会变成 false）
-    /// </summary>
-    public bool StreamingSupported => _streamingSupported;
-
-    /// <summary>
     /// 合成一句：流式优先、不支持或失败回退整段。块按到达顺序给出，异常在枚举时抛出
     /// </summary>
     /// <param name="provider">这次用哪个 provider（已按 provider id / 本地优先解析好）</param>
     /// <param name="request">合成请求（语种、音色、语速、模型、语气）</param>
     /// <param name="allowStreaming">这次要不要允许流式（如角色指定了非本地 provider 时不许）</param>
-    /// <param name="cancellationToken">取消：停下本次合成</param>
+    /// <param name="cancellationToken">取消：停下本次合成；消费方提前退出也会停掉后台合成</param>
     /// <returns>音频块序列</returns>
-    public IAsyncEnumerable<AudioChunk> SynthesizeAsync(IAudioProvider provider, AudioSynthesisRequest request,
-        bool allowStreaming, CancellationToken cancellationToken)
+    public async IAsyncEnumerable<AudioChunk> SynthesizeAsync(IAudioProvider provider, AudioSynthesisRequest request,
+        bool allowStreaming, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        using CancellationTokenSource pumpToken = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Channel<AudioChunk> channel = Channel.CreateUnbounded<AudioChunk>();
-        _ = PumpAsync(provider, request, allowStreaming, channel.Writer, cancellationToken);
-        return channel.Reader.ReadAllAsync(cancellationToken);
+        _ = PumpAsync(provider, request, allowStreaming, channel.Writer, pumpToken.Token);
+        try
+        {
+            await foreach (AudioChunk chunk in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+                yield return chunk;
+        }
+        finally
+        {
+            await pumpToken.CancelAsync().ConfigureAwait(false);
+        }
     }
 
     // 生产端：流式（可能回退）→ 整段；异常经 channel 交给消费端
@@ -77,10 +84,10 @@ public sealed class SpeechChunkStreamer
         try
         {
             bool streamTried = false;
-            if (allowStreaming && CanStream(provider, out IStreamingAudioSynthesizer? synth))
+            if (allowStreaming && CanStream(provider, request, out IStreamingAudioSynthesizer? synth))
             {
                 streamTried = true;
-                if (!await TryStreamAsync(synth!, request, writer, cancellationToken).ConfigureAwait(false))
+                if (!await TryStreamAsync(provider, synth!, request, writer, cancellationToken).ConfigureAwait(false))
                 {
                     writer.TryComplete();
                     return;
@@ -103,18 +110,30 @@ public sealed class SpeechChunkStreamer
         }
     }
 
-    private bool CanStream(IAudioProvider provider, out IStreamingAudioSynthesizer? synth)
+    private bool CanStream(IAudioProvider provider, AudioSynthesisRequest request,
+        out IStreamingAudioSynthesizer? synth)
     {
         synth = null;
-        if (!_streamingSupported) return false;
         if (_options.StreamingEnabled?.Invoke() == false) return false;
+        if (IsKnownUnsupported(provider, request)) return false;
         synth = _options.StreamingOf is { } streamingOf ? streamingOf(provider) : provider as IStreamingAudioSynthesizer;
         return synth != null;
     }
 
+    // 确定性不支持按 provider 实例 + 模型 + 语种记：换模型后要能重新试流式
+    private static bool IsKnownUnsupported(IAudioProvider provider, AudioSynthesisRequest request) =>
+        Unsupported.TryGetValue(provider, out ConcurrentDictionary<string, byte>? keys) &&
+        keys.ContainsKey(StreamingKey(request));
+
+    private static void MarkUnsupported(IAudioProvider provider, AudioSynthesisRequest request) =>
+        Unsupported.GetValue(provider, _ => new ConcurrentDictionary<string, byte>(StringComparer.Ordinal))
+            .TryAdd(StreamingKey(request), 0);
+
+    private static string StreamingKey(AudioSynthesisRequest request) => $"{request.Model}|{request.Language}";
+
     // 返回 true = 流式没成，要回退整段；false = 流式已处理完（含后续包空闲超时丢尾），不回退重播
-    private async Task<bool> TryStreamAsync(IStreamingAudioSynthesizer synth, AudioSynthesisRequest request,
-        ChannelWriter<AudioChunk> writer, CancellationToken cancellationToken)
+    private async Task<bool> TryStreamAsync(IAudioProvider provider, IStreamingAudioSynthesizer synth,
+        AudioSynthesisRequest request, ChannelWriter<AudioChunk> writer, CancellationToken cancellationToken)
     {
         AudioSynthesisResult audio;
         try
@@ -123,7 +142,7 @@ public sealed class SpeechChunkStreamer
         }
         catch (NotSupportedException)
         {
-            _streamingSupported = false; // 确定性「不支持」才在本会话内不再试流式
+            MarkUnsupported(provider, request); // 确定性「不支持」：之后同模型不再试流式
             return true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

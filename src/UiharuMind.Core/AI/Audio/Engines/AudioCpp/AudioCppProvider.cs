@@ -167,8 +167,7 @@ public sealed class AudioCppProvider : IAudioProvider, IStreamingTranscriber, IS
         return options;
     }
 
-    // 探测某模型的流式输出格式：发一次极短的非流式 WAV 合成，读 WAV 头（流式 PCM 的格式与离线 WAV 一致）。
-    // 先不带音色（更快）；模型不配音色就不合成时，再用已解析的那个音色重试一次
+    // 探测某模型的流式输出格式：直接用已解析的音色发一次极短的离线 WAV 合成，读 WAV 头（流式 PCM 的格式与离线 WAV 一致）
     private async Task<AudioCppStreamingFormat?> ProbeStreamingFormatAsync(string modelId, string? voice,
         CancellationToken cancellationToken)
     {
@@ -178,11 +177,7 @@ public sealed class AudioCppProvider : IAudioProvider, IStreamingTranscriber, IS
         Dictionary<string, string> options = family == null
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : StreamingOptions(model, family, null);
-        AudioCppStreamingFormat? format =
-            await ProbeFormatAsync(client, model.Id, options, null, cancellationToken).ConfigureAwait(false);
-        if (format == null && !string.IsNullOrWhiteSpace(voice))
-            format = await ProbeFormatAsync(client, model.Id, options, voice, cancellationToken).ConfigureAwait(false);
-        return format;
+        return await ProbeFormatAsync(client, model.Id, options, voice, cancellationToken).ConfigureAwait(false);
     }
 
     // 日志只带开头一小截，不打整句

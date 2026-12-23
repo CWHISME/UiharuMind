@@ -34,7 +34,7 @@ internal sealed class AudioCppStreamingFormatCache
     /// 某模型的流式输出格式：没探过就先探一次（并发同时触发只探一次）；探测失败回退兜底值，且不缓存失败、下次再试
     /// </summary>
     /// <param name="modelId">模型 id</param>
-    /// <param name="voice">探测时模型非要音色才肯合成的话用这个（只用于探测）</param>
+    /// <param name="voice">探测请求带上的音色（与正式请求一致）</param>
     /// <param name="cancellationToken">取消本次等待（探测本身不随之取消，并发等待方还要用它的结果）</param>
     /// <returns>该模型的流式输出格式</returns>
     public async Task<AudioCppStreamingFormat> GetAsync(string modelId, string? voice, CancellationToken cancellationToken)

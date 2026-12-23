@@ -72,10 +72,37 @@ public class SpeechChunkStreamerTests
             Assert.Equal(8, chunk.Samples.Length);
         }
 
-        Assert.False(streamer.StreamingSupported);
-        Assert.Equal(1, provider.StreamingCalls); // 确定性不支持后本会话不再试
+        Assert.Equal(1, provider.StreamingCalls); // 确定性不支持后不再试
         Assert.Equal(2, provider.SentenceCalls);
         Assert.Equal(1, fallbackNotified);
+
+        // 新建的 streamer（如朗读重新开一段）对同一 provider、同一模型与语种也不再试
+        SpeechChunkStreamer next = new(new SpeechChunkOptions { OnStreamFallback = () => fallbackNotified++ });
+        await Collect(next.SynthesizeAsync(provider, new AudioSynthesisRequest("hi"), true, CancellationToken.None));
+        Assert.Equal(1, provider.StreamingCalls);
+        Assert.Equal(3, provider.SentenceCalls);
+        Assert.Equal(1, fallbackNotified);
+    }
+
+    [Fact]
+    public async Task NotSupported_IsRememberedAcrossStreamers_ButNotForAnotherModel()
+    {
+        FakeSynthesisProvider provider = new()
+        {
+            StreamingError = () => new NotSupportedException("no streaming"),
+            SentenceResult = () => new AudioSynthesisResult(
+                new MemoryStream(WavEncoder.Encode(new float[8], 16000, 1)), EAudioFormat.Wav)
+        };
+        AudioSynthesisRequest request = new("hi", Model: "model-a", Language: "zh");
+
+        for (int i = 0; i < 2; i++)
+            await Collect(new SpeechChunkStreamer(new SpeechChunkOptions())
+                .SynthesizeAsync(provider, request, true, CancellationToken.None));
+        Assert.Equal(1, provider.StreamingCalls);
+
+        await Collect(new SpeechChunkStreamer(new SpeechChunkOptions())
+            .SynthesizeAsync(provider, request with { Model = "model-b" }, true, CancellationToken.None));
+        Assert.Equal(2, provider.StreamingCalls); // 换了模型要重新试流式
     }
 
     [Fact]
@@ -101,7 +128,6 @@ public class SpeechChunkStreamerTests
             provider, new AudioSynthesisRequest("two"), true, CancellationToken.None)));
 
         Assert.True(streamed.Streamed);
-        Assert.True(streamer.StreamingSupported);
         Assert.Equal(2, provider.StreamingCalls);
         Assert.Equal(1, provider.SentenceCalls);
         Assert.Equal(1, fallbackNotified);
@@ -200,6 +226,26 @@ public class SpeechChunkStreamerTests
     }
 
     [Fact]
+    public async Task ConsumerStopsEarly_CancelsBackgroundStreaming()
+    {
+        GatedStream stream = new(Pcm16(frames: 2, channels: 1, value: 800), blockAfterFirst: true);
+        FakeSynthesisProvider provider = new()
+        {
+            StreamingResult = () => new AudioSynthesisResult(stream, EAudioFormat.Pcm16, 16000)
+        };
+        SpeechChunkStreamer streamer = new(new SpeechChunkOptions());
+
+        await foreach (AudioChunk chunk in streamer.SynthesizeAsync(
+            provider, new AudioSynthesisRequest("hi"), true, CancellationToken.None))
+        {
+            Assert.True(chunk.Streamed);
+            break;
+        }
+
+        await stream.Canceled.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
     public async Task Cancellation_PropagatesInsteadOfFallingBack()
     {
         CancellationTokenSource cancel = new();
@@ -239,6 +285,8 @@ public class SpeechChunkStreamerTests
     {
         private int _sent;
 
+        public TaskCompletionSource Canceled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public override bool CanRead => true;
         public override bool CanSeek => false;
         public override bool CanWrite => false;
@@ -260,7 +308,19 @@ public class SpeechChunkStreamerTests
                 _sent += take;
                 return take;
             }
-            if (blockAfterFirst) await Task.Delay(Timeout.Infinite, cancellationToken);
+            if (blockAfterFirst)
+            {
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    Canceled.TrySetResult();
+                    throw;
+                }
+            }
+
             return 0;
         }
     }

@@ -107,8 +107,7 @@ internal sealed partial class RealtimeVoiceSession
                 if (!sentenceNoted)
                 {
                     sentenceNoted = true;
-                    Log.Debug($"realtime tts path={(chunk.Streamed ? "stream" : "sentence")} " +
-                              $"model={request.Model ?? "-"} voice={request.Voice ?? "-"} chars={sentence.Length}");
+                    Log.Debug($"realtime tts path={(chunk.Streamed ? "stream" : "sentence")} chars={sentence.Length}");
                     NoteSpokenSentence(sentence);
                 }
                 _output.Enqueue(chunk.Samples, chunk.SampleRateHz);
