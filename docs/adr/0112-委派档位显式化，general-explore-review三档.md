@@ -1,5 +1,8 @@
 # 委派档位显式化：general / explore / review
 
+> **后续补充**：2026-12 又增加了 `design`（设计）档，现为四档；见文末「补充：增加 design 档」。
+> 标题与正文前半保留当时的定版记录，当前档位口径以文末补充为准。
+
 新开子代理的那个参数从 `isExplore: bool` 换成 `mode: string`，取值 `general` / `explore` / `review`
 （中文 `通用` / `探索` / `评审` 也认）。`review` 是新增的**评审档**。
 
@@ -79,3 +82,27 @@
 - 这条修订推翻了 ADR 0021 / 0030 / 0044 / 0075 里「探索档恒定只读」的产品决定；
   那几篇保留原样作为当时的记录，当前口径看本篇与 `CONTEXT.md`。
 - 真要「这次委派不许动任何东西」，位置在权限档（或将来一个独立的只读开关），不在档位名上。
+
+## 补充：增加 design 档（2026-12）
+
+`mode` 再增一档 `design`（中文 `设计` / `设计档` / `设计师`，英文别名 `designer`），
+委派档位从三档变四档：`general` / `explore` / `review` / `design`。
+
+**为什么独立成档**：主代理派活时，「先出个方案再决定怎么改」和「照着方案去实现」是两件事——
+前者要摸清目标与约束，给出宏观的结构划分、关键接口、实施步骤与取舍依据；后者才是动手改代码。
+塞进 `general` 会让模型直接动手，塞进 `review` 又会让模型只挑毛病、不给方案。
+
+**形状**仍循本篇口径：四档挂同一份 `EAgentToolScope.SubAgent` 工具集，能不能改由权限档回答，
+差别只在产出纪律、身份卡与模型：
+
+- `SubAgentPrompts.DesignDiscipline`：「宏观方案设计……你的活是设计，不是抠实现细节」——
+  不写「只读」这种假边界；
+- 匿名身份卡 `DefaultCharacter.DesignAgent`（「设计子代理」，内部角色、Template 为空），
+  由 `SubAgentDefaultCharacter.IdentityIdOf` 统一映射；
+- 设置页多一行「设计模型」→ `AgentSettingConfig.DesignerSubAgentModelNames`，
+  多选与轮换语义同其余档（ADR 0111 + ADR 0114）；
+- `ESubAgentType.Designer` 与 `DefaultCharacter.DesignAgent` 都追加在枚举末尾，
+  老存档按数字反序列化不受影响。
+
+**代价**：`mode` 参数说明又多一行，随工具定义每轮重发；换来的是主代理能把「设计」与
+「实现 / 调研 / 评审」分开派。

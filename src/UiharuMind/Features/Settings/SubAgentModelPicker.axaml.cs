@@ -13,7 +13,7 @@ using Avalonia.Controls;
 namespace UiharuMind.Features.Settings;
 
 /// <summary>
-/// 一档子代理模型的选择器：外观与绑定只写在这里，页面里三行各给一个 <see cref="SubAgentModelSlot"/>。
+/// 一档子代理模型的选择器：外观与绑定只写在这里，页面里五行各给一个 <see cref="SubAgentModelSlot"/>。
 ///
 /// <b>不接管 DataContext</b>：控件里的绑定走 <c>RelativeSource AncestorType</c>，
 /// 页面那份 ViewData 照常继承下来——否则宿主的 <c>Slot="{Binding …}"</c> 会和自己的

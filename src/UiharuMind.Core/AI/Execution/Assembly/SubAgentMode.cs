@@ -10,7 +10,7 @@
 namespace UiharuMind.Core.AI.Execution.Assembly;
 
 /// <summary>
-/// 委派时点档位的字面量：<c>general</c> / <c>explore</c> / <c>review</c>（ADR 0112）。
+/// 委派时点档位的字面量：<c>general</c> / <c>explore</c> / <c>review</c> / <c>design</c>（ADR 0112）。
 ///
 /// 从前这件事是一个 <c>isExplore: bool</c>：加第三档时 bool 就没地方放了（要么再塞一个 bool，
 /// 要么让模型去猜组合）。档位名直接给模型看，模型训练里也见过这组词，比布尔更容易用对。
@@ -33,8 +33,11 @@ public static class SubAgentMode
     /// <summary>评审（同上：档位只管分工，不管能不能改）</summary>
     public const string Review = "review";
 
+    /// <summary>设计（同上：档位只管分工，不管能不能改）</summary>
+    public const string Design = "design";
+
     /// <summary>给模型看的可选值清单，按「常用 → 专用」排</summary>
-    public static IReadOnlyList<string> All { get; } = [General, Explore, Review];
+    public static IReadOnlyList<string> All { get; } = [General, Explore, Review, Design];
 
     /// <summary>
     /// 把参数值解析成档位。空白 = 没填，落默认档（<see cref="ESubAgentType.General"/>）。
@@ -59,6 +62,9 @@ public static class SubAgentMode
             case Review or "reviewer" or "评审" or "评审档" or "审阅":
                 type = ESubAgentType.Reviewer;
                 return true;
+            case Design or "designer" or "设计" or "设计档" or "设计师":
+                type = ESubAgentType.Designer;
+                return true;
             default:
                 return false;
         }
@@ -72,6 +78,6 @@ public static class SubAgentMode
     /// <returns>工具结果文本</returns>
     public static string Reject(string? text) =>
         $"Error: 未知的 mode '{text}'。可选：{string.Join(" / ", All)}"
-        + "（general 干活、explore 做调研、review 做评审；三档的工具与边界一样）。"
-        + "也认中文：通用 / 探索 / 评审。留空等同 general。";
+        + "（general 干活、explore 做调研、review 做评审、design 做设计；四档的工具与边界一样）。"
+        + "也认中文：通用 / 探索 / 评审 / 设计。留空等同 general。";
 }

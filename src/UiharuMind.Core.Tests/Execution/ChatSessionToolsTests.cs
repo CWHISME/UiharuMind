@@ -64,7 +64,7 @@ public sealed class ChatSessionToolsTests : IDisposable
     }
 
     /// <summary>
-    /// 「只读」标记看的是<b>会话自己的权限档</b>，不是档位（ADR 0112 修订：三档工具集一样，
+    /// 「只读」标记看的是<b>会话自己的权限档</b>，不是档位（ADR 0112 修订：委派档工具集一样，
     /// 边界只由权限档回答）。主代理续用前要知道这位改不了东西，才好决定让不让他动手
     /// </summary>
     [Fact]

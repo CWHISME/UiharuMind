@@ -41,6 +41,7 @@ public class AgentSettingConfig : TConfigBase<AgentSettingConfig>
     private List<string> _brainSubAgentModelNames = new(); //脑的模型名单
     private List<string> _explorerSubAgentModelNames = new(); //探索档的模型名单
     private List<string> _reviewerSubAgentModelNames = new(); //评审档的模型名单
+    private List<string> _designerSubAgentModelNames = new(); //设计档的模型名单
 
     /// <summary>新会话默认权限档(0 只读 / 1 自动编辑 / 2 完全自动)</summary>
     public int DefaultPermissionModeIndex { get; set; } = FactoryDefaultPermissionModeIndex;
@@ -127,6 +128,17 @@ public class AgentSettingConfig : TConfigBase<AgentSettingConfig>
     }
 
     /// <summary>
+    /// 设计档使用的模型名(空列表 = 回退到主代理模型)。设计是置 `design` 派出的方案设计者，
+    /// 与其它委派档同工具集，差别在产出纪律、身份卡与模型（见 SubAgentProfile.Designer）。
+    /// 可配多个，语义同 <see cref="BrainSubAgentModelNames"/>。
+    /// </summary>
+    public List<string> DesignerSubAgentModelNames
+    {
+        get => _designerSubAgentModelNames;
+        set => _designerSubAgentModelNames = value ?? new();
+    }
+
+    /// <summary>
     /// 通用子代理使用的模型名(空列表 = 回退到主代理模型)。
     /// 通用子代理做实际修改操作,可给它配一个与主代理不同的模型
     /// (比如主代理用推理慢的大模型,通用子代理用快模型)。
@@ -144,8 +156,8 @@ public class AgentSettingConfig : TConfigBase<AgentSettingConfig>
     /// 通用子代理默认使用的角色卡标识。<b>空 = 内置「通用子代理」身份卡</b>（那张卡没有
     /// 人格正文，于是通用子代理只拿任务书与身份段）。
     ///
-    /// 只作用于<b>不点名的通用档</b>：点名的子智能体自带人格，脑与只读档职责固定
-    /// （整理 / 调研 / 评审），给它们塞人设只会干扰。取用见 <c>SubAgentDefaultCharacter</c>。
+    /// 只作用于<b>不点名的通用档</b>：点名的子智能体自带人格，脑与专职档职责固定
+    /// （整理 / 调研 / 评审 / 设计），给它们塞人设只会干扰。取用见 <c>SubAgentDefaultCharacter</c>。
     ///
     /// 存标识而不是角色对象：角色被改写时下一批派活就跟着变，删掉了则自动回退内置卡。
     /// </summary>

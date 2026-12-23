@@ -39,7 +39,7 @@ public partial class AgentSettingViewData : ViewModelBase
     [ObservableProperty] private int _defaultPermissionModeIndex;
 
     /// <summary>
-    /// 可选模型列表(与顶栏模型选择器同源)。各档子代理模型都从它里多选，四行都在常规页里。
+    /// 可选模型列表(与顶栏模型选择器同源)。各档子代理模型都从它里多选，五行都在常规页里。
     /// </summary>
     public ObservableCollection<ModelRunningData> AvailableModels { get; } = new();
 
@@ -64,8 +64,13 @@ public partial class AgentSettingViewData : ViewModelBase
     public SubAgentModelSlot ReviewerSubAgentModels { get; }
 
     /// <summary>
+    /// 设计档模型（CreateAgent 置 design 派出，ADR 0112 补充），多选语义同上。空 = 回退到主代理模型。
+    /// </summary>
+    public SubAgentModelSlot DesignerSubAgentModels { get; }
+
+    /// <summary>
     /// 通用子代理默认使用的角色卡。null = 内置「通用子代理」基座卡（无人格，只拿任务书）。
-    /// <b>只作用于不点名的通用档</b>，脑与探索档不受影响。
+    /// <b>只作用于不点名的通用档</b>，脑与探索 / 评审 / 设计档不受影响。
     /// </summary>
     [ObservableProperty] private CharacterData? _defaultSubAgentCharacter;
 
@@ -78,8 +83,8 @@ public partial class AgentSettingViewData : ViewModelBase
     /// <summary>记忆清单字数上限可设范围，与 Core 夹值同一处</summary>
     public decimal MemoryIndexBudgetMax => MemoryIndex.MaxListBudget;
 
-    // 四行依次是 通用 / 探索 / 评审 / 整理（顺序由 XAML 与一条无头测试钉住）：
-    // 前三个是派活时能选的档位（CreateAgent 的 mode），整理是工具内部按需起的那一档。
+    // 五行依次是 通用 / 探索 / 评审 / 设计 / 整理（顺序由 XAML 与一条无头测试钉住）：
+    // 前四个是派活时能选的档位（CreateAgent 的 mode），整理是工具内部按需起的那一档。
     // 都是多选（ADR 0111）：同一档配多个模型，派活依次取用，不让并发子代理全挤在一个模型上。
 
     //================= 联网搜索(能力开关已下沉到角色,见 ADR 0003) =================
@@ -147,6 +152,8 @@ public partial class AgentSettingViewData : ViewModelBase
             (config, names) => config.ExplorerSubAgentModelNames = names);
         ReviewerSubAgentModels = CreateSlot(config => config.ReviewerSubAgentModelNames,
             (config, names) => config.ReviewerSubAgentModelNames = names);
+        DesignerSubAgentModels = CreateSlot(config => config.DesignerSubAgentModelNames,
+            (config, names) => config.DesignerSubAgentModelNames = names);
 
         // 回填照常走属性:handler 会跑,但闸门关着,不会在打开设置页的瞬间把配置重写一遍
         using (_writeBack.BeginLoad())
@@ -272,6 +279,7 @@ public partial class AgentSettingViewData : ViewModelBase
             BrainSubAgentModels.Refresh();
             ExplorerSubAgentModels.Refresh();
             ReviewerSubAgentModels.Refresh();
+            DesignerSubAgentModels.Refresh();
         }
     }
 
@@ -286,6 +294,7 @@ public partial class AgentSettingViewData : ViewModelBase
         BrainSubAgentModels.Load();
         ExplorerSubAgentModels.Load();
         ReviewerSubAgentModels.Load();
+        DesignerSubAgentModels.Load();
     }
 
     /// <summary>

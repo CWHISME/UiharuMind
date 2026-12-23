@@ -85,7 +85,7 @@ public class SubAgentModelChooserTests
         Assert.Equal(string.Empty, pick.Notice);
     }
 
-    /// <summary>各档读各自那一列：通用档配的模型不该被脑拿去用</summary>
+    /// <summary>各档读各自那一列：通用档配的模型不该被脑或设计档拿去用</summary>
     [Fact]
     public void EachProfileReadsItsOwnColumn()
     {
@@ -93,11 +93,14 @@ public class SubAgentModelChooserTests
         {
             GeneralSubAgentModelNames = { "general-model" },
             BrainSubAgentModelNames = { "brain-model" },
+            DesignerSubAgentModelNames = { "designer-model" },
         };
-        FakeProbe probe = new("general-model", "brain-model");
+        FakeProbe probe = new("general-model", "brain-model", "designer-model");
 
         Assert.Equal("brain-model",
             SubAgentModelChooser.Pick(SubAgentProfile.Brain, null, config, probe).Name);
+        Assert.Equal("designer-model",
+            SubAgentModelChooser.Pick(SubAgentProfile.Designer, null, config, probe).Name);
         Assert.Equal("general-model",
             SubAgentModelChooser.Pick(SubAgentProfile.General, null, config, probe).Name);
     }

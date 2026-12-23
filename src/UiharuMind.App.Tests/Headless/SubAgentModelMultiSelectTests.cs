@@ -22,7 +22,7 @@ namespace UiharuMind.App.Tests.Headless;
 /// 所以槽里只能清空重填、不能换实例；写反了（或有人「顺手」改成 TwoWay）的表现是
 /// 用户勾了模型、界面也变了，配置里却永远只有第一次的那几个。
 ///
-/// 控件而不是裸 ComboBox：页面里那三行只有 <c>Slot="{Binding …}"</c>，绑定由控件内部的
+/// 控件而不是裸 ComboBox：页面里那五行只有 <c>Slot="{Binding …}"</c>，绑定由控件内部的
 /// <c>RelativeSource AncestorType</c> 完成——那一层错了页面就是空白，而这里量得到。
 /// </summary>
 [Collection(HeadlessCollection.Name)]

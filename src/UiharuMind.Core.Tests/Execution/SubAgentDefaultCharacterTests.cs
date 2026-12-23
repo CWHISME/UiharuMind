@@ -41,11 +41,11 @@ public class SubAgentDefaultCharacterTests
     }
 
     /// <summary>
-    /// 只读档与脑不吃这一项：探索 / 评审恒定只读，共用一张卡会让用户分不清这次委派能不能改东西；
+    /// 专职档与脑不吃这一项：职责固定（调研 / 评审 / 设计），共用一张卡会让用户分不清这次派的是谁；
     /// 脑不挂人格。
     /// </summary>
     [Fact]
-    public void ExplorerAndBrain_IgnoreTheDefaultCard()
+    public void ExplorerReviewDesignAndBrain_IgnoreTheDefaultCard()
     {
         AgentSettingConfig config = new() { DefaultSubAgentCharacterId = "Assistant" };
 
@@ -53,6 +53,8 @@ public class SubAgentDefaultCharacterTests
             SubAgentDefaultCharacter.IdentityIdOf(ESubAgentType.Explorer, config));
         Assert.Equal(nameof(DefaultCharacter.ReviewAgent),
             SubAgentDefaultCharacter.IdentityIdOf(ESubAgentType.Reviewer, config));
+        Assert.Equal(nameof(DefaultCharacter.DesignAgent),
+            SubAgentDefaultCharacter.IdentityIdOf(ESubAgentType.Designer, config));
         Assert.Equal(nameof(DefaultCharacter.AnonymousAgent),
             SubAgentDefaultCharacter.IdentityIdOf(ESubAgentType.Brain, config));
     }

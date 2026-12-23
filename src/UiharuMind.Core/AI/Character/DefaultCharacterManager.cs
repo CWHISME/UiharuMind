@@ -66,6 +66,9 @@ public enum DefaultCharacter
     /// <summary>思维链</summary>
     ChainOfThoughtPrompt,
 
+    /// <summary>设计档匿名委派的身份载体（内部角色，提示词现拼；追加在末尾以免既有枚举值偏移）</summary>
+    DesignAgent,
+
     Max
 }
 

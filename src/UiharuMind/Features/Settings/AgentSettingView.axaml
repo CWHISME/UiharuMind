@@ -32,7 +32,7 @@
                                         </ComboBox>
                                     </controls:SettingsRow.Field>
                                 </controls:SettingsRow>
-                                <!-- 子代理模型选择：四行并在常规里，不值得单独一个 Tab。
+                                <!-- 子代理模型选择：五行并在常规里，不值得单独一个 Tab。
                                      多选（Ursa MultiComboBox）：同一档配多个模型时，派活依次取用（ADR 0111）——
                                      主代理一轮里连派几个子代理，全挤在同一个模型上会撞并发限额，看起来就是卡。
                                      勾选先后即轮换顺序。各档形状一致，控件是共用的 SubAgentModelPicker。 -->
@@ -60,6 +60,15 @@
                                                       ResetVisible="{Binding ReviewerSubAgentModels.IsNotDefault}">
                                     <controls:SettingsRow.Field>
                                         <vm:SubAgentModelPicker Slot="{Binding ReviewerSubAgentModels}" />
+                                    </controls:SettingsRow.Field>
+                                </controls:SettingsRow>
+                                <!-- 设计档模型：CreateAgent 置 design 派出的方案设计者（ADR 0112 补充） -->
+                                <controls:SettingsRow Header="{loc:Loc AgentSettingDesignerSubAgentModel}"
+                                                      Description="{loc:Loc AgentSettingDesignerSubAgentModelDesc}"
+                                                      ResetCommand="{Binding DesignerSubAgentModels.ResetCommand}"
+                                                      ResetVisible="{Binding DesignerSubAgentModels.IsNotDefault}">
+                                    <controls:SettingsRow.Field>
+                                        <vm:SubAgentModelPicker Slot="{Binding DesignerSubAgentModels}" />
                                     </controls:SettingsRow.Field>
                                 </controls:SettingsRow>
                                 <!-- 整理模型：同步只读地整理大文件与被截断的工具结果（ADR 0082），排最后一行——

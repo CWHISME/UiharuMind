@@ -485,8 +485,8 @@ public static class SubAgentTool
         };
 
     /// <summary>
-    /// 派一位出去。<c>mode</c> 选档位（general / explore / review，ADR 0112），
-    /// 它只决定<b>产出纪律、身份卡与模型</b>——<b>不决定权限边界与工具集</b>（三档同一份，
+    /// 派一位出去。<c>mode</c> 选档位（general / explore / review / design，ADR 0112），
+    /// 它只决定<b>产出纪律、身份卡与模型</b>——<b>不决定权限边界与工具集</b>（四档同一份，
     /// 能不能改由权限档回答），人格仍由 <c>agent</c> 点名决定。三者正交。
     /// </summary>
     private static string Launch(LaunchContext context, string task, string? agent, string? topic = null,
@@ -516,7 +516,7 @@ public static class SubAgentTool
         ChatSession session = CreateSubSession(context, profile.Type,
             // 匿名子代理用身份角色卡,不沿用派活者的——否则子会话窗口会顶着派活者的
             // 名字和头像,看起来像在跟主代理说话。通用档可能是用户指定的默认卡（人格也从它取），
-            // 探索 / 评审各有自己的卡，署名上能看出这次派的是谁。
+            // 探索 / 评审 / 设计各有自己的卡，署名上能看出这次派的是谁。
             // 能力仍然直接取派活者那一份(不经交集,见 SubAgentAssembly.BuildFromPlan)
             choice?.CharacterId ?? AnonymousCharacterOf(profile.Type),
             BuildTitle(task, normalizedTopic), task,
@@ -1018,9 +1018,10 @@ public static class SubAgentTool
     /// <summary>
     /// 匿名委派用哪张身份卡。
     ///
-    /// 委派的三档各一张（脑经 BrainTool 另建，取基座卡）：通用档用用户指定的默认卡
+    /// 委派的四档各一张（脑经 BrainTool 另建，取基座卡）：通用档用用户指定的默认卡
     /// （未指定则为匿名基座卡）；探索档沿用「探索子代理」那张内置卡
-    /// （名字带 Legacy 但现在是活档）、评审档用「评审子代理」——各档身份卡分开，署名上能看出这次派的是谁。
+    /// （名字带 Legacy 但现在是活档）、评审档用「评审子代理」、设计档用「设计子代理」——
+    /// 各档身份卡分开，署名上能看出这次派的是谁。
     ///
     /// 判定本身收在 <see cref="SubAgentDefaultCharacter"/>：装配侧按同一处取人格，
     /// 若两边各读一次配置，就会出现「窗口显示 A、实跑人格 B」。

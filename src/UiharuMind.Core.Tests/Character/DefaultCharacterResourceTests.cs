@@ -95,6 +95,7 @@ public class DefaultCharacterResourceTests
     [InlineData(DefaultCharacter.AnonymousAgent)]
     [InlineData(DefaultCharacter.LegacyExploreAgent)]
     [InlineData(DefaultCharacter.ReviewAgent)]
+    [InlineData(DefaultCharacter.DesignAgent)]
     public void AnonymousAgentCard_IsInternalAgent(DefaultCharacter character)
     {
         CharacterData data = DefaultCharacterManager.Instance.GetCharacterData(character);
@@ -122,6 +123,7 @@ public class DefaultCharacterResourceTests
     [InlineData(DefaultCharacter.AnonymousAgent)]
     [InlineData(DefaultCharacter.LegacyExploreAgent)]
     [InlineData(DefaultCharacter.ReviewAgent)]
+    [InlineData(DefaultCharacter.DesignAgent)]
     public void AnonymousAgentCard_TemplateStaysEmpty(DefaultCharacter character)
     {
         CharacterData data = DefaultCharacterManager.Instance.GetCharacterData(character);

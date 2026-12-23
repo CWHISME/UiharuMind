@@ -599,6 +599,12 @@ Hit rate = cached input / reported input. The row above is the session total, wi
     <data name="AgentSettingReviewerSubAgentModelDesc" xml:space="preserve">
         <value>Model(s) for reviews: a verdict plus a severity-grouped list of problems. Multiple picks are used in turn; empty follows the main agent.</value>
     </data>
+    <data name="AgentSettingDesignerSubAgentModel" xml:space="preserve">
+        <value>Design model</value>
+    </data>
+    <data name="AgentSettingDesignerSubAgentModelDesc" xml:space="preserve">
+        <value>Model(s) for design: structure, interfaces, steps and trade-offs. Multiple picks are used in turn; empty follows the main agent.</value>
+    </data>
     <data name="AgentSettingMemoryIndexBudget" xml:space="preserve">
         <value>Memory list size limit</value>
     </data>

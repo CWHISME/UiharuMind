@@ -8,17 +8,17 @@ using UiharuMind.Features.Settings;
 namespace UiharuMind.App.Tests.Headless;
 
 /// <summary>
-/// 智能体设置页那四行模型配置的<b>顺序</b>：通用 → 探索 → 评审 → 整理。
+/// 智能体设置页那五行模型配置的<b>顺序</b>：通用 → 探索 → 评审 → 设计 → 整理。
 ///
-/// 顺序是产品语义（前三个是「派活时能选的档位」，整理是工具内部按需起的），但 XAML 里没有任何
-/// 东西拦着你把它插到中间——四行长得一模一样，调错了没人看得出来。这里按屏幕上的纵坐标取实际渲染顺序，
+/// 顺序是产品语义（前四个是「派活时能选的档位」，整理是工具内部按需起的），但 XAML 里没有任何
+/// 东西拦着你把它插到中间——五行长得一模一样，调错了没人看得出来。这里按屏幕上的纵坐标取实际渲染顺序，
 /// 钉的是「用户看到的顺序」，不是文件里的书写顺序。
 /// </summary>
 [Collection(HeadlessCollection.Name)]
 public class SettingsSubAgentRowsTests
 {
     [Fact]
-    public void ModelRows_AreOrderedGeneralExploreReviewBrain()
+    public void ModelRows_AreOrderedGeneralExploreReviewDesignBrain()
     {
         HeadlessUi.Run(() =>
         {
@@ -46,7 +46,7 @@ public class SettingsSubAgentRowsTests
                     new[]
                     {
                         vm.GeneralSubAgentModels, vm.ExplorerSubAgentModels, vm.ReviewerSubAgentModels,
-                        vm.BrainSubAgentModels,
+                        vm.DesignerSubAgentModels, vm.BrainSubAgentModels,
                     },
                     order);
             }

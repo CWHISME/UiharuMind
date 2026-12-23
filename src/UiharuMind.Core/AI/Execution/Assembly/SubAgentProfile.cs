@@ -15,7 +15,7 @@ using UiharuMind.Core.Configs;
 namespace UiharuMind.Core.AI.Execution.Assembly;
 
 /// <summary>
-/// 子代理类型。不同类型配不同模型、不同权限边界、不同提示词侧重点。
+/// 子代理类型。不同类型配不同模型、身份卡与产出纪律；权限边界只由权限档决定（脑除外，恒只读）。
 /// </summary>
 public enum ESubAgentType
 {
@@ -51,6 +51,14 @@ public enum ESubAgentType
     /// 不在权限边界上。
     /// </summary>
     Reviewer,
+
+    /// <summary>
+    /// 设计档：异步后台的方案设计者，配设计模型
+    /// （<c>AgentSettingConfig.DesignerSubAgentModelNames</c>）。
+    /// 与其余委派档同工具集、同权限边界，差别只在产出纪律（给出可落地的设计与取舍，而非直接实现）、
+    /// 身份卡与模型。枚举值追加在末尾，保证老存档按数字反序列化不受影响。
+    /// </summary>
+    Designer,
 }
 
 /// <summary>
@@ -76,7 +84,7 @@ public sealed record SubAgentProfile
     /// <summary>
     /// 是否强制只读。只有脑：它同步、有界、只拿 Grep/Read（ADR 0082）。
     ///
-    /// <b>委派的三档（通用 / 探索 / 评审）都不在这里</b>：它们的工具集完全相同，
+    /// <b>委派的四档（通用 / 探索 / 评审 / 设计）都不在这里</b>：它们的工具集完全相同，
     /// 能不能改东西一概由<b>权限档</b>回答——档位只决定产出纪律、身份卡与模型（ADR 0112 修订）。
     /// 曾经探索档恒定只读（ADR 0021 / 0044 / 0075 的产品决定），现在这条没了：
     /// 派活者把权限档调成「自动编辑 / 完全自动」，派出去做调研或评审的子代理也就能改文件。
@@ -90,7 +98,7 @@ public sealed record SubAgentProfile
     public int MaxIterations => Type == ESubAgentType.Brain ? BrainTool.MaxIterations : SubAgentTool.MaxIterations;
 
     /// <summary>
-    /// 装配侧是否按脑处理。只有真脑；委派的三档都走同一份委派装配。
+    /// 装配侧是否按脑处理。只有真脑；委派的四档都走同一份委派装配。
     /// <b>唯一判据在 <see cref="IsBrainLineage"/></b>，实例属性只是便捷入口——不会两边漂移。
     /// </summary>
     public bool IsBrain => IsBrainLineage(Type);
@@ -117,6 +125,7 @@ public sealed record SubAgentProfile
             ESubAgentType.Brain => config.BrainSubAgentModelNames,
             ESubAgentType.Explorer => config.ExplorerSubAgentModelNames,
             ESubAgentType.Reviewer => config.ReviewerSubAgentModelNames,
+            ESubAgentType.Designer => config.DesignerSubAgentModelNames,
             _ => config.GeneralSubAgentModelNames,
         };
 
@@ -145,6 +154,11 @@ public sealed record SubAgentProfile
     public static SubAgentProfile Reviewer { get; } = new() { Type = ESubAgentType.Reviewer };
 
     /// <summary>
+    /// 设计策略：异步后台的方案设计者，配设计模型。
+    /// </summary>
+    public static SubAgentProfile Designer { get; } = new() { Type = ESubAgentType.Designer };
+
+    /// <summary>
     /// 按类型取档案。<b>类型 → 档案的唯一映射处</b>：装配、轮次上限、模型源都从这里取，
     /// 各写一份 switch 迟早漏一个分支（那种漏法不会报错，只会悄悄落进 default）。
     ///
@@ -159,6 +173,7 @@ public sealed record SubAgentProfile
         ESubAgentType.Brain => Brain,
         ESubAgentType.Explorer => Explorer,
         ESubAgentType.Reviewer => Reviewer,
+        ESubAgentType.Designer => Designer,
         _ => General,
     };
 }

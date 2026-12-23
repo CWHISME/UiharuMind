@@ -24,7 +24,7 @@ public class AgentSettingConfigTests
         Assert.Empty(config.GeneralSubAgentModelNames);
     }
 
-    /// <summary>三档各自独立：读一档不该把别档带出来</summary>
+    /// <summary>各档各自独立：读一档不该把别档带出来</summary>
     [Fact]
     public void Lists_AreIndependentPerTier()
     {
@@ -32,13 +32,15 @@ public class AgentSettingConfigTests
             {
               "GeneralSubAgentModelNames": ["a"],
               "BrainSubAgentModelNames": [],
-              "ExplorerSubAgentModelNames": ["b", "c"]
+              "ExplorerSubAgentModelNames": ["b", "c"],
+              "DesignerSubAgentModelNames": ["d"]
             }
             """);
 
         Assert.Equal(new[] { "a" }, config.GeneralSubAgentModelNames);
         Assert.Empty(config.BrainSubAgentModelNames);
         Assert.Equal(new[] { "b", "c" }, config.ExplorerSubAgentModelNames);
+        Assert.Equal(new[] { "d" }, config.DesignerSubAgentModelNames);
     }
 
     /// <summary>顺序就是轮换顺序，落盘再读回来不能被打散</summary>

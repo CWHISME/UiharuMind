@@ -1,0 +1,17 @@
+{
+  "IsAgent": true,
+  "IsUserCard": false,
+  "IsInternal": true,
+  "Config": {
+    "PromptConfig": {
+      "name": "设计子代理",
+      "description": "由智能体派出去做方案设计的子代理。"
+    },
+    "ExecutionSettings": {
+      "omit_sampling_params": false,
+      "temperature": 0.5,
+      "top_p": 1
+    }
+  },
+  "FirstGreeting": ""
+}

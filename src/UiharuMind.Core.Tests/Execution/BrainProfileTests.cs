@@ -57,13 +57,14 @@ public class BrainProfileTests
     //================= 探索档（ADR 0044 复活） =================
 
     /// <summary>
-    /// 委派的三档都<b>不</b>强制只读（ADR 0112 修订）：工具集相同，能不能改由权限档回答。
+    /// 委派的四档都<b>不</b>强制只读（ADR 0112 修订）：工具集相同，能不能改由权限档回答。
     /// 从前探索档恒定只读，那条产品决定已取消。
     /// </summary>
     [Theory]
     [InlineData(ESubAgentType.General)]
     [InlineData(ESubAgentType.Explorer)]
     [InlineData(ESubAgentType.Reviewer)]
+    [InlineData(ESubAgentType.Designer)]
     public void DelegationTiers_AreNotForcedReadOnly(ESubAgentType type)
     {
         Assert.False(SubAgentProfile.Of(type).ForceReadOnly);
@@ -137,12 +138,40 @@ public class BrainProfileTests
         Assert.Equal(new[] { "r1", "r2" }, SubAgentProfile.Reviewer.ResolveModelNames(config));
     }
 
+    //================= 设计档（ADR 0112 补充） =================
+
+    /// <summary>设计档与其它委派档同边界：它不「顺手改」是分工，不是挂不上写工具</summary>
+    [Fact]
+    public void Designer_HasNoReadOnlyBoundaryOfItsOwn()
+    {
+        Assert.False(SubAgentProfile.Designer.ForceReadOnly);
+        Assert.True(SubAgentProfile.Designer.MountsGlob);
+        Assert.False(SubAgentProfile.IsBrainLineage(ESubAgentType.Designer));
+    }
+
+    /// <summary>读自己那一列模型，不吃通用 / 探索 / 评审的配置</summary>
+    [Fact]
+    public void Designer_ResolveModelNames_ReadsItsOwnColumn()
+    {
+        AgentSettingConfig config = new()
+        {
+            GeneralSubAgentModelNames = { "g" },
+            ExplorerSubAgentModelNames = { "e" },
+            ReviewerSubAgentModelNames = { "r" },
+            DesignerSubAgentModelNames = { "d1", "d2" },
+        };
+
+        Assert.Equal(new[] { "d1", "d2" }, SubAgentProfile.Designer.ResolveModelNames(config));
+        Assert.Empty(SubAgentProfile.Designer.ResolveModelNames(new AgentSettingConfig()));
+    }
+
     /// <summary>类型 → 档案只有一处映射：每个枚举值都必须映射到自己那档，不能落进 default</summary>
     [Theory]
     [InlineData(ESubAgentType.General)]
     [InlineData(ESubAgentType.Brain)]
     [InlineData(ESubAgentType.Explorer)]
     [InlineData(ESubAgentType.Reviewer)]
+    [InlineData(ESubAgentType.Designer)]
     public void Of_MapsEveryTypeToItsOwnProfile(ESubAgentType type)
     {
         Assert.Equal(type, SubAgentProfile.Of(type).Type);

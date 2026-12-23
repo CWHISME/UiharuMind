@@ -83,7 +83,7 @@ public static class SubAgentDescriptor
             ? $"- {title}[{SubSessionIdAlias.Short(sessionId)}]"
             : $"- [{SubSessionIdAlias.Short(sessionId)}]");
         if (name.Length > 0) sb.Append(" · 点名：").Append(name);
-        // 「这位改不了东西」：判据是<b>会话自己的权限档</b>（ADR 0112 修订：三档工具集一样，
+        // 「这位改不了东西」：判据是<b>会话自己的权限档</b>（ADR 0112 修订：委派档工具集一样，
         // 边界只由权限档回答），<b>外加脑</b>——脑的权限档是从父会话继承来的，但它本身恒只读。
         // 主代理续用前需要这条，好决定要不要让它动手
         if (permissionModeIndex == (int)EAgentPermissionMode.ReadOnly

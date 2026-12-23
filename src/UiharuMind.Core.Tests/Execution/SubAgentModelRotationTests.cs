@@ -68,13 +68,15 @@ public class SubAgentModelRotationTests
         Assert.Null(SubAgentModelRotation.Next(ESubAgentType.General, TwoModels, Only("alive")));
     }
 
-    /// <summary>游标按档各一份：通用档推了两次，探索档还是从它自己的第一条起</summary>
+    /// <summary>游标按档各一份：通用档推了两次，探索与设计档还是从各自的第一条起</summary>
     [Fact]
     public void Next_CursorIsPerSubAgentType()
     {
         SubAgentModelRotation.Next(ESubAgentType.General, TwoModels, Only(TwoModels));
+        SubAgentModelRotation.Next(ESubAgentType.General, TwoModels, Only(TwoModels));
 
         Assert.Equal("model-a", SubAgentModelRotation.Next(ESubAgentType.Explorer, TwoModels, Only(TwoModels)));
+        Assert.Equal("model-a", SubAgentModelRotation.Next(ESubAgentType.Designer, TwoModels, Only(TwoModels)));
     }
 
     /// <summary>不是原样回吐候选名：判据做了规范化（如 ModelName 的 trim）时以判据为准</summary>

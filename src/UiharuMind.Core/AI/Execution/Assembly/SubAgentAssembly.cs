@@ -195,7 +195,7 @@ internal static class SubAgentAssembly
         AgentBuildProfile profile = plan.Profile;
         SubAgentIdentity identity = profile.SubAgent
                                     ?? throw new InvalidOperationException("BuildFromPlan 只接受子会话的装配计划");
-        // 各档按自己的档案装配：委派的三档（通用 / 探索 / 评审）只差产出纪律、身份卡与模型，
+        // 各档按自己的档案装配：委派的四档（通用 / 探索 / 评审 / 设计）只差产出纪律、身份卡与模型，
         // 边界一律由权限档定；脑同步有界只读（ADR 0082）。类型到档案只有 SubAgentProfile.Of 一个映射处。
         SubAgentProfile subProfile = SubAgentProfile.Of(identity.Type);
 
@@ -307,7 +307,7 @@ internal static class SubAgentAssembly
     /// <returns>两把工具;无任何能力可用时为 null</returns>
     public static IReadOnlyList<AITool>? TryCreateTools(AgentAssemblyPlan plan, IChatClient client)
     {
-        // 委派的三档共用这一份装配（ADR 0112 修订）：档位由调用方参数 <c>mode</c> 现选，
+        // 委派的四档共用这一份装配（ADR 0112 修订）：档位由调用方参数 <c>mode</c> 现选，
         // 这里只给「派活者那一档」当默认。曾经按档案分派 Explore/General 两条路，随只读边界一起退场
         SubAgentProfile subProfile = SubAgentProfile.General;
         AgentBuildProfile profile = plan.Profile;
@@ -328,7 +328,7 @@ internal static class SubAgentAssembly
             Browser = PuppeteerBrowserHost.Shared,
             Desktop = DesktopHost.Shared,
             Character = plan.Character,
-            PermissionMode = profile.PermissionMode, // 委派三档都继承派活者的权限档（档位不再是边界）
+            PermissionMode = profile.PermissionMode, // 委派四档都继承派活者的权限档（档位不再是边界）
             WorkspaceInstructions = plan.WorkspaceInstructions,
             ShellTool = shellTool,
             ShellBinary = shellBinary,
@@ -425,7 +425,7 @@ internal static class SubAgentAssembly
     /// <summary>
     /// 子代理装配选项(纯函数,不碰单例)。工具与主代理同一份装配(<see cref="AgentToolsetBuilder"/>),
     /// 比主代理少的那几档(委派、技能、定时任务、知识库、朗读、后台任务)只写在场合表里(<see cref="AgentToolScopes"/>);
-    /// 委派的三档共用一份工具集（ADR 0112 修订）。能不能动手由 <see cref="ApprovalModeMapper"/> 定——与主代理同一口径,
+    /// 委派的四档共用一份工具集（ADR 0112 修订）。能不能动手由 <see cref="ApprovalModeMapper"/> 定——与主代理同一口径,
     /// 因为子代理跑自己的 <c>TurnDriver</c>,审批请求冒到派活者这一轮的回应口(ADR 0021)。不变量均由测试钉住。
     /// </summary>
     /// <param name="input">装配输入</param>
@@ -433,7 +433,7 @@ internal static class SubAgentAssembly
     internal static HarnessAgentOptions? BuildSubAgentOptions(SubAgentAssemblyInput input)
     {
         AgentToolConfig config = input.Config;
-        // 场合只有两种：委派（三档共用一份工具集，边界由权限档定）与脑（ADR 0082，恒定只读、
+        // 场合只有两种：委派（四档共用一份工具集，边界由权限档定）与脑（ADR 0082，恒定只读、
         // 只给 Grep/Read）。scope 说话，工具名不在此处猜测。
         EAgentToolScope scope = input.SubAgentProfile.IsBrain
             ? EAgentToolScope.Brain
@@ -493,7 +493,7 @@ internal static class SubAgentAssembly
         // 脑是有界活:内部工具轮压到 BrainTool.MaxIterations,到顶返回已得部分(ADR 0082)
         options.MaximumIterationsPerRequest = input.SubAgentProfile.MaxIterations;
         // 审批中间件照挂,规则与主代理同源——权限档语义只有一处定义(ApprovalModeMapper)。
-        // 委派三档的写工具在哪个权限档下都挂着（ADR 0112 修订），所以这一层在只读/自动编辑档下
+        // 委派四档的写工具在哪个权限档下都挂着（ADR 0112 修订），所以这一层在只读/自动编辑档下
         // 真的会被用到：写调用落到审批，子会话窗口里点，无人值守则到点按拒绝收口
         options.ToolApprovalAgentOptions = new ToolApprovalAgentOptions
         {
@@ -532,7 +532,7 @@ internal static class SubAgentAssembly
     /// <param name="hasPersona">人格段是否有内容（决定要不要再补匿名身份句）</param>
     /// <param name="role">派活时给的一句话主题；空串则不写那一句</param>
     /// <param name="canMutate">是否挂了可变更工具（决定边界句取哪一档）</param>
-    /// <param name="type">子代理档：只读档各自追加自己的产出纪律（脑 / 评审）</param>
+    /// <param name="type">子代理档：带专属产出纪律的档位各自追加（脑 / 评审 / 设计）</param>
     /// <returns># 主题 段正文（不含标题）；可能为空串</returns>
     private static string BuildIdentitySection(bool hasPersona, string role, bool canMutate,
         ESubAgentType type = ESubAgentType.General)
@@ -544,10 +544,12 @@ internal static class SubAgentAssembly
         // 边界句置空(见 SubAgentPrompts 注释):能力由工具集决定,规则由任务书指明。非空才入列。
         string? boundary = canMutate ? SubAgentPrompts.BoundaryCanMutate : SubAgentPrompts.BoundaryReadOnly;
         if (boundary.Length > 0) identity.Add(boundary);
-        // 只读档的产出纪律是身份的一部分：脑 = 一段话总结 + 可被追问（ADR 0082）；
-        // 评审 = 总体判断 + 按严重度排的问题清单（ADR 0112）。探索不发——它的产出形状由任务书定
+        // 产出纪律是身份的一部分：脑 = 一段话总结 + 可被追问（ADR 0082）；
+        // 评审 = 挑问题（ADR 0112）；设计 = 可落地方案与取舍（ADR 0112 补充）。
+        // 通用与探索不发——它们的产出形状由任务书定
         if (type == ESubAgentType.Brain) identity.Add(SubAgentPrompts.BrainDiscipline);
         else if (type == ESubAgentType.Reviewer) identity.Add(SubAgentPrompts.ReviewDiscipline);
+        else if (type == ESubAgentType.Designer) identity.Add(SubAgentPrompts.DesignDiscipline);
         return string.Join("\n", identity);
     }
 
@@ -577,7 +579,7 @@ internal static class SubAgentAssembly
     /// <param name="outputRoomDirectory">草稿目录(派活者会话的房间)绝对路径；空串则不写该段</param>
     /// <param name="workspaceInstructions">工作区说明文件内容(只取有无,有则给指针,不拼正文)</param>
     /// <param name="extensionsSection">扩展名单段（挂了扩展的元工具才有）</param>
-    /// <param name="type">子代理档（决定要不要追加脑 / 评审的产出纪律）</param>
+    /// <param name="type">子代理档（决定要不要追加脑 / 评审 / 设计的产出纪律）</param>
     /// <returns>提示词</returns>
     private static string BuildSubAgentInstructions(AgentToolConfig config, bool hasShell,
         string shellBinary, bool canMutate, string pythonOutputDirectory,
@@ -605,7 +607,7 @@ internal static class SubAgentAssembly
         {
             FileRead = config.EnableFileAccess,
             // 只有脑拿的是 disableWriteTools 裁过的那份（有 Glob/Grep/Read,没有 Edit/Write）;
-            // 委派三档的写工具随能力配置走（边界由审批档管）。脑再裁一刀没有 Glob(ADR 0082)——
+            // 委派四档的写工具随能力配置走（边界由审批档管）。脑再裁一刀没有 Glob(ADR 0082)——
             // 纪律段点名了它而工具集里没有,违反不变量
             FileGlob = !brain,
             FileWrite = config.EnableFileAccess && canMutate,

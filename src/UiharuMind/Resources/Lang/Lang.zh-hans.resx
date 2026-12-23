@@ -594,6 +594,12 @@
     <data name="AgentSettingReviewerSubAgentModelDesc" xml:space="preserve">
         <value>评审用哪个模型：对着改动、文档、方案给总结论与问题清单。可多选，依次取用；留空跟随主代理模型。</value>
     </data>
+    <data name="AgentSettingDesignerSubAgentModel" xml:space="preserve">
+        <value>设计模型</value>
+    </data>
+    <data name="AgentSettingDesignerSubAgentModelDesc" xml:space="preserve">
+        <value>设计用哪个模型：摸清目标与约束，给出结构、接口、步骤与取舍依据。可多选，依次取用；留空跟随主代理模型。</value>
+    </data>
     <data name="AgentSettingMemoryIndexBudget" xml:space="preserve">
         <value>记忆清单字数上限</value>
     </data>

@@ -4,7 +4,8 @@ using UiharuMind.Core.AI.Execution.Prompts;
 namespace UiharuMind.Core.Tests.Execution;
 
 /// <summary>
-/// 派活的档位参数（ADR 0112）：<c>mode</c> 收 <c>general</c> / <c>explore</c> / <c>review</c>。
+/// 派活的档位参数（ADR 0112）：<c>mode</c> 收
+/// <c>general</c> / <c>explore</c> / <c>review</c> / <c>design</c>。
 ///
 /// 之前这里是一个 <c>isExplore: bool</c>。换掉它不只是好看：布尔只放得下两档，加第三档时模型
 /// 只能靠猜组合（两个布尔？还是干脆不传？），而猜错的后果是「以为派了评审，实际派了个通用档」——
@@ -17,6 +18,7 @@ public class SubAgentModeTests
     [InlineData("general", ESubAgentType.General)]
     [InlineData("explore", ESubAgentType.Explorer)]
     [InlineData("review", ESubAgentType.Reviewer)]
+    [InlineData("design", ESubAgentType.Designer)]
     public void ParsesCanonicalNames(string text, ESubAgentType expected)
     {
         Assert.True(SubAgentMode.TryParse(text, out ESubAgentType type));
@@ -25,13 +27,15 @@ public class SubAgentModeTests
 
     /// <summary>大小写与空白不该影响判定：模型常把参数写成「Review」或带换行</summary>
     [Theory]
-    [InlineData(" Review ")]
-    [InlineData("REVIEW")]
-    [InlineData("review\n")]
-    public void TrimsAndIgnoresCase(string text)
+    [InlineData(" Review ", ESubAgentType.Reviewer)]
+    [InlineData("REVIEW", ESubAgentType.Reviewer)]
+    [InlineData("review\n", ESubAgentType.Reviewer)]
+    [InlineData(" Design ", ESubAgentType.Designer)]
+    [InlineData("DESIGN", ESubAgentType.Designer)]
+    public void TrimsAndIgnoresCase(string text, ESubAgentType expected)
     {
         Assert.True(SubAgentMode.TryParse(text, out ESubAgentType type));
-        Assert.Equal(ESubAgentType.Reviewer, type);
+        Assert.Equal(expected, type);
     }
 
     /// <summary>空白 = 没填 = 默认档。这条要成立，否则不传参数的普通委派会变成一个错误</summary>
@@ -50,6 +54,9 @@ public class SubAgentModeTests
     [InlineData("通用", ESubAgentType.General)]
     [InlineData("探索", ESubAgentType.Explorer)]
     [InlineData("评审", ESubAgentType.Reviewer)]
+    [InlineData("设计", ESubAgentType.Designer)]
+    [InlineData("设计档", ESubAgentType.Designer)]
+    [InlineData("设计师", ESubAgentType.Designer)]
     public void AcceptsChineseAliases(string text, ESubAgentType expected)
     {
         Assert.True(SubAgentMode.TryParse(text, out ESubAgentType type));
@@ -60,6 +67,7 @@ public class SubAgentModeTests
     [Theory]
     [InlineData("explorer", ESubAgentType.Explorer)]
     [InlineData("reviewer", ESubAgentType.Reviewer)]
+    [InlineData("designer", ESubAgentType.Designer)]
     public void AcceptsEnumStyleNames(string text, ESubAgentType expected)
     {
         Assert.True(SubAgentMode.TryParse(text, out ESubAgentType type));
