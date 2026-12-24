@@ -387,7 +387,8 @@ public class AudioToolTests : IDisposable
         });
         tool.SpeakText = "你好";
 
-        Task running = tool.SynthesizeCommand.ExecuteAsync(null);
+        Task running;
+        using (new InlineSyncContext()) running = tool.SynthesizeCommand.ExecuteAsync(null);
         // Progress<T> 把回调调度到捕获的上下文，异步到达；等它落地
         SpinWait.SpinUntil(() => tool.ProgressDetail == "2 / 3", TimeSpan.FromSeconds(2));
         Assert.Equal("2 / 3", tool.ProgressDetail);
@@ -412,7 +413,8 @@ public class AudioToolTests : IDisposable
         });
         tool.SpeakText = "你好"; //没有现成结果，这条会真合成
 
-        Task running = tool.SynthesizeAndSaveCommand.ExecuteAsync(null);
+        Task running;
+        using (new InlineSyncContext()) running = tool.SynthesizeAndSaveCommand.ExecuteAsync(null);
         SpinWait.SpinUntil(() => tool.ProgressDetail == "1 / 2", TimeSpan.FromSeconds(2));
         Assert.Equal("1 / 2", tool.ProgressDetail);
         Assert.Equal(2, tool.ProgressMaximum);
@@ -434,7 +436,8 @@ public class AudioToolTests : IDisposable
         tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Transcribe);
         await tool.PickAudioCommand.ExecuteAsync(null);
 
-        Task running = tool.TranscribeCommand.ExecuteAsync(null);
+        Task running;
+        using (new InlineSyncContext()) running = tool.TranscribeCommand.ExecuteAsync(null);
         SpinWait.SpinUntil(() => tool.ProgressDetail == "01:05 · 3 段", TimeSpan.FromSeconds(2));
         Assert.Equal("01:05 · 3 段", tool.ProgressDetail);
         Assert.True(tool.ProgressIndeterminate); //转写不知道总时长，用不确定进度条
@@ -516,5 +519,22 @@ public class AudioToolTests : IDisposable
 
         tool.SelectedModeOption = tool.Modes.Single(x => x.Mode == EAudioToolMode.Synthesize);
         Assert.False(tool.IsWorking);
+    }
+
+    /// <summary>
+    /// 让 Progress&lt;T&gt; 的回调按 Report 顺序同步落地。测试线程没有 UI 的 SynchronizationContext，
+    /// Progress&lt;T&gt; 会把每条 Report 各 post 到线程池，连续两条可能乱序（后到的旧进度盖掉新进度）；
+    /// 真实 UI 线程的上下文是串行的，这里补上同样的语义。只包住命令启动那一刻即可——
+    /// Progress&lt;T&gt; 在构造时捕获上下文，之后都往它 post。
+    /// </summary>
+    private sealed class InlineSyncContext : SynchronizationContext, IDisposable
+    {
+        private readonly SynchronizationContext? _previous = Current;
+
+        public InlineSyncContext() => SetSynchronizationContext(this);
+
+        public void Dispose() => SetSynchronizationContext(_previous);
+
+        public override void Post(SendOrPostCallback d, object? state) => d(state);
     }
 }

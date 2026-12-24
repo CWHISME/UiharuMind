@@ -327,19 +327,25 @@ public class ChunkedMarkdownViewerTests
         RealizeNow(chunk);
 
         chunk.AppendText("追加的一句。");
-        for (int i = 0; i < 50 && !RenderedText(viewer).Contains("追加的一句"); i++)
-        {
-            Thread.Sleep(10);
-            Settle(window);
-        }
+        WaitForRenderedText(window, viewer, "追加的一句");
         Assert.Contains("追加的一句", RenderedText(viewer));
 
         chunk.ForceSetText("替换后的内容。");
-        Settle(window);
+        WaitForRenderedText(window, viewer, "替换后的内容");
         Assert.Contains("替换后的内容", RenderedText(viewer));
         Assert.DoesNotContain("开头一段", RenderedText(viewer));
         window.Close();
     });
+
+    /// <summary>渲染器的文档更新是异步发布的，追加与全量替换后都要等它落地再断言</summary>
+    private static void WaitForRenderedText(Window window, ChunkedMarkdownViewer viewer, string expected)
+    {
+        for (int i = 0; i < 50 && !RenderedText(viewer).Contains(expected); i++)
+        {
+            Thread.Sleep(10);
+            Settle(window);
+        }
+    }
 
     private static string RenderedText(Visual root) => string.Concat(root.GetVisualDescendants()
         .OfType<MarkdownTextBlock>()
