@@ -232,7 +232,7 @@ public class ExtensionTests
             Resources(desktop: new DesktopHost(null) { Vision = new StubVision() }),
             EReadImageMode.None, mountFiles: true);
         Assert.Equal(["recognize"], ready.Commands.Select(x => x.Name));
-        Assert.Equal(["create", "set", "sync", "remove", "list", "status"], worktree.Commands.Select(x => x.Name));
+        Assert.Equal(["create", "set", "use", "sync", "reset", "remove", "list", "status"], worktree.Commands.Select(x => x.Name));
         Assert.NotNull(image.Unavailable);
         Assert.Equal(["transcribe"],
             AudioExtension.Spec.Assemble(Resources(), EReadImageMode.None, mountFiles: true).Commands.Select(x => x.Name));
