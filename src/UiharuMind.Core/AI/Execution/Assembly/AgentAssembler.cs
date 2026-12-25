@@ -85,16 +85,16 @@ internal static class AgentAssembler
 
         // ShellEnvironment 带草稿目录简写与(受管 Python 就绪时的)venv 激活,见 AgentAssemblyPlan
         // ShellBinaryPath 是 Resolve 固化的装配事实(空=跟随系统默认),见 AgentAssemblyPlan
-        LocalShellExecutor? shellExecutor = plan.Config.EnableShellExecution
-            ? ShellExecutorFactory.Create(plan.WorkingDirectory, plan.ShellEnvironment, plan.ShellBinaryPath)
+        ShellExecutor? shellExecutor = plan.Config.EnableShellExecution
+            ? ShellExecutorFactory.CreateLive(plan.EffectiveWorkingDirectory, plan.ShellEnvironment,
+                plan.ShellBinaryPath)
             : null;
-
-        List<AgentToolEntry> toolEntries = BuildTools(plan, client, shellExecutor);
-        chatOptions.Tools = toolEntries.Select(x => x.Tool).ToList();
 
         // 构造后即可读,不必等 InitializeAsync(实测)。读不到就不写那一句——
         // 宁可不说,也不能告诉模型一个错的 shell
-        string shellBinary = shellExecutor?.ResolvedShellBinary ?? string.Empty;
+        string shellBinary = shellExecutor is SwitchableShellExecutor live ? live.ResolvedShellBinary : string.Empty;
+        List<AgentToolEntry> toolEntries = BuildTools(plan, client, shellExecutor, shellBinary);
+        chatOptions.Tools = toolEntries.Select(x => x.Tool).ToList();
 
         // 历史落到自有会话文件,框架 blob 里只剩 todos/mode/审批与一个会话标识指针
         HarnessAgentOptions options = AgentOptionsFactory.BuildAgentOptions(plan,
@@ -141,16 +141,17 @@ internal static class AgentAssembler
     /// <param name="plan">装配计划</param>
     /// <param name="client">模型客户端（子代理与主代理共用同一惰性客户端）</param>
     /// <param name="shellExecutor">shell 执行器；未启用为 null</param>
+    /// <param name="shellBinary">实际解析出的 shell；没挂 shell 为空</param>
     /// <returns>工具集，每项带能力归属</returns>
     private static List<AgentToolEntry> BuildTools(AgentAssemblyPlan plan, IChatClient client,
-        LocalShellExecutor? shellExecutor)
+        ShellExecutor? shellExecutor, string shellBinary)
     {
         AgentBuildProfile profile = plan.Profile;
         EAgentToolScope scope = AgentToolScopes.ScopeOf(profile);
         AgentToolResources resources = new()
         {
-            // 文件工具与识图共用一份路径口径,草稿目录简写的写法跟 shell 走
-            Paths = plan.CreatePathResolver(shellExecutor?.ResolvedShellBinary),
+            // 文件工具与识图共用一份路径口径,草稿目录简写的写法跟 shell 走；相对路径基准现取有效目录
+            Paths = plan.CreateLivePathResolver(shellBinary),
             SessionId = profile.SessionId,
             // worktree 扩展写登记用：只在会话运行中被取，取不到时工具如实报错
             Session = () => SessionManager.Instance.GetLoaded(profile.SessionId),
@@ -164,11 +165,11 @@ internal static class AgentAssembler
             // 1.16:shell 作为普通工具挂载,默认名即 run_shell、默认自包审批,预授权规则按名匹配不变
             Shell = shellExecutor == null
                 ? null
-                : hasBackgroundTasks => ShellExecutorFactory.CreateTool(shellExecutor, hasBackgroundTasks),
+                : hasBackgroundTasks => ShellExecutorFactory.CreateTool(shellExecutor, shellBinary, hasBackgroundTasks),
             // 群成员跑完由群调度叫他在群里开口,其余回到发起的会话
             BackgroundTasks = shellExecutor == null
                 ? null
-                : () => BackgroundTaskTool.Create(profile.SessionId, CreateBackgroundTaskLaunch(plan, shellExecutor),
+                : () => BackgroundTaskTool.Create(profile.SessionId, CreateBackgroundTaskLaunch(plan, shellBinary),
                     scope == EAgentToolScope.GroupMember ? GroupMemberReportSink.Instance : SessionReportSink.Instance),
             // 委派:工具集与权限档都从主代理派生,全部能力都关掉时不挂载。两把:CreateAgent 新开、SendMessage 续聊(ADR 0065)
             Delegation = () => SubAgentAssembly.TryCreateTools(plan, client),
@@ -191,12 +192,14 @@ internal static class AgentAssembler
     }
 
     // 与这个会话的 Shell 同一个 shell、目录与环境;日志放在草稿目录下,模型按 $DRAFT 就找得到
-    private static BackgroundTaskLaunch CreateBackgroundTaskLaunch(AgentAssemblyPlan plan,
-        LocalShellExecutor shellExecutor) =>
-        new(shellExecutor.ResolvedShellBinary, plan.WorkingDirectory,
+    private static BackgroundTaskLaunch CreateBackgroundTaskLaunch(AgentAssemblyPlan plan, string shellBinary) =>
+        new(shellBinary, plan.WorkingDirectory,
             ShellExecutorFactory.BuildEnvironment(plan.ShellEnvironment),
             Path.Combine(plan.OutputRoomDirectory.Length > 0 ? plan.OutputRoomDirectory : Path.GetTempPath(),
-                BackgroundTask.LogDirectoryName));
+                BackgroundTask.LogDirectoryName))
+        {
+            WorkingDirectorySource = plan.EffectiveWorkingDirectory,
+        };
 
     /// <summary>
     /// 把装配好的选项变成一个可运行的 agent 句柄

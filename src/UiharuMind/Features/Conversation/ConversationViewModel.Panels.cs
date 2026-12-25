@@ -61,6 +61,9 @@ public partial class ConversationViewModel
     /// <summary>工作目录选择器(当前目录与最近列表);工作目录这份状态由它持有</summary>
     public WorkspacePickerViewData Workspace { get; }
 
+    /// <summary>右栏工作目录下方的 worktree 切换器；没有 worktree 时整块隐藏</summary>
+    public WorktreePickerViewData Worktree { get; }
+
     /// <summary>本会话模型（默认跟随全局，选过即钉选）。右栏面板绑这一份</summary>
     public SessionModelViewData SessionModel { get; }
 
@@ -116,6 +119,7 @@ public partial class ConversationViewModel
     private async Task OnWorkspaceChangedAsync(string? workspacePath)
     {
         await _mcpApproval.PromptAsync(workspacePath);
+        await Worktree.RefreshAsync();
         await RefreshCapabilitiesAsync();
     }
 

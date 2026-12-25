@@ -61,8 +61,14 @@ internal static class SubAgentAssembly
         /// </summary>
         public string Name { get; init; } = string.Empty;
 
-        /// <summary>文件工具的根目录</summary>
+        /// <summary>文件工具的主工作区根目录</summary>
         public required string WorkingDirectory { get; init; }
+
+        /// <summary>活的有效工作目录来源（active worktree 时现取）；为 null 用 <see cref="WorkingDirectory"/></summary>
+        public Func<string>? EffectiveWorkingDirectorySource { get; init; }
+
+        /// <summary>登记带的工作区守卫（主工作区）</summary>
+        public string? GrantWorkspaceRoot { get; init; }
 
         /// <summary>
         /// 当前模型自带视觉:Read 直接附图;看不了图时识图另挂 AnalyzeImage。
@@ -181,7 +187,7 @@ internal static class SubAgentAssembly
     /// <summary>子会话装配的产物：框架选项，以及要随句柄一同释放的 shell 执行器</summary>
     /// <param name="Options">框架选项</param>
     /// <param name="Shell">shell 执行器；未挂时为 null</param>
-    internal readonly record struct SubSessionAssembly(HarnessAgentOptions Options, LocalShellExecutor? Shell);
+    internal readonly record struct SubSessionAssembly(HarnessAgentOptions Options, ShellExecutor? Shell);
 
     /// <summary>
     /// 把子会话的装配计划变成框架选项。<b>与造 agent 分开</b>是为了能不起模型地单测——
@@ -226,10 +232,12 @@ internal static class SubAgentAssembly
             ? CharacterPromptBuilder.Build(plan.Character, profile.PromptArguments)
             : string.Empty;
 
-        LocalShellExecutor? shellExecutor = canMutate && effectiveConfig.EnableShellExecution
-            ? ShellExecutorFactory.Create(plan.WorkingDirectory, plan.ShellEnvironment, plan.ShellBinaryPath)
+        ShellExecutor? shellExecutor = canMutate && effectiveConfig.EnableShellExecution
+            ? ShellExecutorFactory.CreateLive(plan.EffectiveWorkingDirectory, plan.ShellEnvironment,
+                plan.ShellBinaryPath)
             : null;
-        AITool? shellTool = shellExecutor == null ? null : ShellExecutorFactory.CreateTool(shellExecutor);
+        AITool? shellTool = shellExecutor == null ? null : ShellExecutorFactory.CreateTool(shellExecutor,
+            shellExecutor is SwitchableShellExecutor live ? live.ResolvedShellBinary : string.Empty);
         McpToolSet mcp = canMutate ? plan.Mcp : McpToolSet.Empty;
 
         SubAgentAssemblyInput input = new()
@@ -251,7 +259,9 @@ internal static class SubAgentAssembly
             PermissionMode = effectivePermission,
             WorkspaceInstructions = plan.WorkspaceInstructions,
             ShellTool = shellTool,
-            ShellBinary = shellExecutor?.ResolvedShellBinary,
+            ShellBinary = (shellExecutor as SwitchableShellExecutor)?.ResolvedShellBinary,
+            EffectiveWorkingDirectorySource = plan.EffectiveWorkingDirectory,
+            GrantWorkspaceRoot = plan.Profile.WorkspacePath,
             Mcp = mcp,
             PreAuthorizedShellPatterns = profile.PreAuthorizedShellPatterns,
             SessionShellApprovalSource = profile.SessionShellApprovalSource,
@@ -322,6 +332,8 @@ internal static class SubAgentAssembly
             Persona = persona,
             Name = name,
             WorkingDirectory = workingDirectory,
+            EffectiveWorkingDirectorySource = profile.EffectiveWorkingDirectorySource,
+            GrantWorkspaceRoot = profile.WorkspacePath,
             ModelSupportsVision = plan.ModelSupportsVision,
             ImageModelsConfigured = plan.ImageModelsConfigured,
             SessionId = profile.SessionId,
@@ -413,6 +425,7 @@ internal static class SubAgentAssembly
             ParentSessionId = profile.SessionId,
             ParentOutputFolderName = profile.OutputFolderName,
             WorkspacePath = profile.WorkspacePath,
+            InheritedActiveWorktreeRoot = plan.ActiveWorktreeRootSource(),
             PermissionModeIndex = (int)profile.PermissionMode,
             PreAuthorizedShellPatterns = profile.PreAuthorizedShellPatterns,
             Profile = subProfile,
@@ -444,7 +457,8 @@ internal static class SubAgentAssembly
         // worktree 根与主代理同一份——提示词教了 $WORKTREES,文件工具必须认
         AgentPathResolver paths = new(input.WorkingDirectory, outputRoom, shellBinary: input.ShellBinary,
             transcriptPath: SessionManager.TranscriptPathOf(input.SessionId),
-            worktreesRoot: input.WorktreesRoot);
+            worktreesRoot: input.WorktreesRoot,
+            workspaceRootSource: input.EffectiveWorkingDirectorySource);
 
         // 挂哪些与主代理同一份装配(AgentToolsetBuilder):子代理比主代理少的那几档只写在场合表里
         List<AgentToolEntry> entries = AgentToolsetBuilder.Build(config, scope, new AgentToolResources
@@ -504,7 +518,9 @@ internal static class SubAgentAssembly
                 sessionWorktreeRootsSource: input.SessionWorktreeRootsSource,
                 worktreesRoot: input.WorktreesRoot,
                 // 无人在场（定时运行派出的子代理、群离席）：「只认扩展不再询问」那一档直接拒，与主会话同源
-                unattendedSource: input.UnattendedSource),
+                unattendedSource: input.UnattendedSource,
+                effectiveWorkspaceRootSource: input.EffectiveWorkingDirectorySource,
+                grantWorkspaceRoot: input.GrantWorkspaceRoot ?? input.WorkingDirectory),
             // 自动放行链与 MaximumIterationsPerRequest 同源同值:不设就落框架默认 40,
             // 长轮后半段的工具调用不再自动放行、转成审批请求弹卡(主代理同口径见 AgentOptionsFactory)
             MaxAutoApprovalIterations = input.SubAgentProfile.MaxIterations,

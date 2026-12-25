@@ -414,6 +414,15 @@
     <data name="AgentWorkspaceLabel" xml:space="preserve">
         <value>工作目录</value>
     </data>
+    <data name="AgentWorktreeLabel" xml:space="preserve">
+        <value>Worktree</value>
+    </data>
+    <data name="AgentWorktreeMain" xml:space="preserve">
+        <value>主工作区</value>
+    </data>
+    <data name="AgentWorktreeSwitch" xml:space="preserve">
+        <value>切换 Worktree</value>
+    </data>
     <data name="AgentStatusRunning" xml:space="preserve">
         <value>运行中…</value>
     </data>

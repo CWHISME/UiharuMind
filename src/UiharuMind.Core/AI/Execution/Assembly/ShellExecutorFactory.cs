@@ -62,7 +62,15 @@ internal static class ShellExecutorFactory
     /// <param name="hasBackgroundTasks">同一会话是否挂了后台任务工具：挂了就把长命令指过去</param>
     /// <returns>需审批的 shell 工具</returns>
     public static AIFunction CreateTool(LocalShellExecutor executor, bool hasBackgroundTasks = false) =>
-        new ApprovalRequiredAIFunction(CreateGuardedTool(executor, hasBackgroundTasks));
+        CreateTool(executor, executor.ResolvedShellBinary, hasBackgroundTasks);
+
+    /// <summary>同上，供活目录执行器等自定义 <see cref="ShellExecutor"/> 共用同一套描述与护栏</summary>
+    /// <param name="executor">shell 执行器</param>
+    /// <param name="shellBinary">实际解析出的 shell；只用于描述，不随目录变</param>
+    /// <param name="hasBackgroundTasks">同一会话是否挂了后台任务工具</param>
+    /// <returns>需审批的 shell 工具</returns>
+    public static AIFunction CreateTool(ShellExecutor executor, string shellBinary, bool hasBackgroundTasks = false) =>
+        new ApprovalRequiredAIFunction(CreateGuardedTool(executor, shellBinary, hasBackgroundTasks));
 
     /// <summary>
     /// 审批之内的那一层：结果形态还原、参数说明改写、兜底时限。
@@ -71,9 +79,13 @@ internal static class ShellExecutorFactory
     /// <param name="executor">shell 执行器</param>
     /// <param name="hasBackgroundTasks">同一会话是否挂了后台任务工具</param>
     /// <returns>尚未套审批的 shell 工具</returns>
-    internal static AIFunction CreateGuardedTool(LocalShellExecutor executor, bool hasBackgroundTasks = false)
+    internal static AIFunction CreateGuardedTool(LocalShellExecutor executor, bool hasBackgroundTasks = false) =>
+        CreateGuardedTool(executor, executor.ResolvedShellBinary, hasBackgroundTasks);
+
+    internal static AIFunction CreateGuardedTool(ShellExecutor executor, string shellBinary,
+        bool hasBackgroundTasks = false)
     {
-        string description = BuildDescription(executor);
+        string description = BuildDescription(shellBinary);
         // 执行器是框架造的，字符串结果会被它序列化成 JsonElement{String}（发给模型是带引号与 \n 字面量的一串），
         // 而读盘回来是纯文本——两种字节就是前缀分叉。与 ToolJson 造的工具同一道还原
         AIFunction gated = ToolJson.KeepStringResult(
@@ -86,12 +98,11 @@ internal static class ShellExecutorFactory
             hasBackgroundTasks ? ShellHangGuardFunction.HangNoticeWithBackgroundTasks : ShellHangGuardFunction.HangNotice));
     }
 
-    private static string BuildDescription(LocalShellExecutor executor)
+    private static string BuildDescription(string binary)
     {
         string os = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "Windows"
             : RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? "macOS"
             : RuntimeInformation.IsOSPlatform(OSPlatform.Linux) ? "Linux" : "POSIX";
-        string binary = executor.ResolvedShellBinary;
         StringBuilder sb = new($"在本地机器上执行一条 shell 命令，返回它的标准输出、标准错误与退出码。操作系统：{os}。");
         // binary 读不到就整句省掉:宁可不说,也不能给模型一个错的 shell
         if (binary.Length > 0) sb.Append($"shell 可执行文件：'{binary}'");
@@ -116,6 +127,20 @@ internal static class ShellExecutorFactory
             Shell = string.IsNullOrWhiteSpace(shellBinaryPath) ? null : shellBinaryPath,
         });
     }
+
+    /// <summary>
+    /// 活目录版：工作目录每次执行现取（active worktree 切换即时生效），按目录委托给 <see cref="LocalShellExecutor"/>。
+    /// 工具描述与 schema 与静态版逐字一致
+    /// </summary>
+    /// <param name="workingDirectorySource">活的有效工作目录源</param>
+    /// <param name="environment">追加环境变量，可空</param>
+    /// <param name="shellBinaryPath">显式 shell 路径；空则跟随系统默认</param>
+    /// <returns>活目录执行器</returns>
+    public static SwitchableShellExecutor CreateLive(
+        Func<string> workingDirectorySource,
+        IReadOnlyDictionary<string, string?>? environment,
+        string? shellBinaryPath = null) =>
+        new(workingDirectorySource, environment, shellBinaryPath);
 
     /// <summary>
     /// shell 子进程的环境覆盖表：追加项照搬，宿主注入的诊断变量置 null（即删除）。后台任务起进程也用这一份

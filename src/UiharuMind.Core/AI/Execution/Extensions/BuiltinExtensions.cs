@@ -90,10 +90,13 @@ public static class BuiltinExtensions
     /// <summary>worktree：一键创建并登记</summary>
     public const string WorktreeCreate = "create";
 
-    /// <summary>worktree：登记自己已有的</summary>
+    /// <summary>worktree：登记自己已有的并切过去</summary>
     public const string WorktreeSet = "set";
 
-    /// <summary>worktree：取消登记（动态切回）</summary>
+    /// <summary>worktree：切换有效工作目录到某棵树或切回主工作区</summary>
+    public const string WorktreeUse = "use";
+
+    /// <summary>worktree：取消登记（当前树被取消时切回主工作区）</summary>
     public const string WorktreeReset = "reset";
 
     /// <summary>worktree：删除并取消登记（清理）</summary>

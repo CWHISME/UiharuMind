@@ -56,6 +56,9 @@ public sealed record AgentPathResolver
     private static readonly SearchValues<char> VariableNameChars =
         SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_");
 
+    private readonly Func<string>? _workspaceRootSource; //活目录源（active worktree 时现取）；不参与值相等比较
+    private readonly string _baseWorkspaceRoot;
+
     /// <summary>
     /// 构造解析口径
     /// </summary>
@@ -65,10 +68,14 @@ public sealed record AgentPathResolver
     /// <param name="shellBinary">会话的 shell，决定写回路径时用哪种简写（见 <see cref="ShorthandFor"/>）</param>
     /// <param name="transcriptPath">本会话的转录文件绝对路径；空表示没有（<c>$TRANSCRIPT</c> 会报错）</param>
     /// <param name="worktreesRoot">worktree 根（create 的默认落盘处）；空表示没有（<c>$WORKTREES</c> 会报错）</param>
+    /// <param name="workspaceRootSource">活目录源：每次现取相对路径基准（active worktree 时切到那棵树）；
+    /// 取到空串回落 <paramref name="workspaceRoot"/>。草稿/记忆/worktree 根仍按主工作区固定</param>
     public AgentPathResolver(string? workspaceRoot, string? draftRoot = null, string? memoryRoot = null,
-        string? shellBinary = null, string? transcriptPath = null, string? worktreesRoot = null)
+        string? shellBinary = null, string? transcriptPath = null, string? worktreesRoot = null,
+        Func<string>? workspaceRootSource = null)
     {
-        WorkspaceRoot = Normalize(workspaceRoot);
+        _baseWorkspaceRoot = Normalize(workspaceRoot);
+        _workspaceRootSource = workspaceRootSource;
         DraftRoot = Normalize(draftRoot);
         MemoryRoot = Normalize(memoryRoot);
         TranscriptPath = Normalize(transcriptPath);
@@ -78,8 +85,28 @@ public sealed record AgentPathResolver
         WorktreesToken = ShorthandFor(WorktreesVariable, shellBinary);
     }
 
-    /// <summary>工作区根（已规范化）；空串表示没有工作区</summary>
-    public string WorkspaceRoot { get; }
+    /// <summary>工作区根（已规范化）；空串表示没有工作区。有活目录源时每次现取，切换 worktree 即时生效</summary>
+    public string WorkspaceRoot => _workspaceRootSource is { } source
+        ? Normalize(source()) is { Length: > 0 } live ? live : _baseWorkspaceRoot
+        : _baseWorkspaceRoot;
+
+    /// <summary>值相等只看路径事实，不比活目录源闭包（保持 record 的值语义）</summary>
+    /// <param name="other">另一份口径</param>
+    /// <returns>路径事实逐项相等为 true</returns>
+    public bool Equals(AgentPathResolver? other) => other is not null &&
+        _baseWorkspaceRoot == other._baseWorkspaceRoot &&
+        DraftRoot == other.DraftRoot &&
+        MemoryRoot == other.MemoryRoot &&
+        TranscriptPath == other.TranscriptPath &&
+        WorktreesRoot == other.WorktreesRoot &&
+        DraftToken == other.DraftToken &&
+        MemoryToken == other.MemoryToken &&
+        WorktreesToken == other.WorktreesToken;
+
+    /// <inheritdoc />
+    public override int GetHashCode() => HashCode.Combine(
+        _baseWorkspaceRoot, DraftRoot, MemoryRoot, TranscriptPath, WorktreesRoot,
+        DraftToken, MemoryToken, WorktreesToken);
 
     /// <summary>草稿目录（已规范化）；空串表示没有</summary>
     public string DraftRoot { get; }

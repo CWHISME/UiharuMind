@@ -38,6 +38,7 @@ using UiharuMind.Core.AI.Execution.Files;
 using UiharuMind.Core.AI.Execution.Mcp;
 using UiharuMind.Core.AI.Execution.ToolCall;
 using UiharuMind.Core.AI.Execution.Tools;
+using UiharuMind.Core.AI.Execution.Tools.Worktree;
 using UiharuMind.Core.AI.Execution.Skills;
 using UiharuMind.Core.AI.Character;
 using UiharuMind.Features.Characters;
@@ -226,6 +227,10 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
         long workspaceBegin = StartupPhaseProbe.Begin();
         Workspace = new WorkspacePickerViewData(null, OnWorkspacePathChanged,
             path => Group?.ConfirmWorkspaceChangeAsync(path) ?? Task.FromResult(true));
+        Worktree = new WorktreePickerViewData(
+            () => CurrentSession is { } session ? GroupChatSessions.WorkspaceOf(session) : Workspace.Path,
+            () => CurrentSession,
+            () => IsSessionIdle);
         SessionModel = new SessionModelViewData(() => CurrentMeta, () => _isLoadingSession, OnSessionModelChanged,
             () => InlineImageDegrading.CountIn(CurrentSession?.History));
         SessionModel.Refresh();
@@ -248,10 +253,18 @@ public partial class ConversationViewModel : ViewModelBase, IConversationItemAct
             approveExtension: extension => CurrentSession?.SetSessionApprovedExtension(extension, true),
             // 卡片与规则侧同一份界内判据：worktree 里的文件页面不该被标成「每次都问」
             worktreeGrantsSource: () => CurrentSession?.SnapshotSessionApprovedWorktreeRoots(),
-            sink: ItemSink);
+            sink: ItemSink,
+            // 登记守卫按主工作区，active worktree 时与有效目录不同（与规则侧 grantWorkspaceRoot 同源）
+            grantWorkspaceRootSource: () => CurrentSession is { } session ? GroupChatSessions.WorkspaceOf(session) : null);
         // 用量不经转录器转发:运行侧看得见同一条内容流,由它记账并写回会话本体,
         // 这里只负责把数字刷到界面上(UsageObserved 通知)
         _transcript.HousekeepingToolCalled += () => _ = RefreshTodosAsync();
+        _transcript.ToolCallCompleted += name =>
+        {
+            if (name is WorktreeTools.CreateToolName or WorktreeTools.SetToolName or WorktreeTools.UseToolName
+                or WorktreeTools.RemoveToolName or WorktreeTools.ResetToolName)
+                _ = Worktree.RefreshAsync();
+        };
         _transcript.UserMessageRendered += Interjections.OnRendered;
         _approvalAdopter = new RegisteredApprovalAdopter(_transcript, () => CurrentMeta?.SessionId, () => CurrentSession);
         _transcript.SubSessionAttached += RefreshSubSessionApprovalWait;

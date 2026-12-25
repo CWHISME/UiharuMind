@@ -17,8 +17,8 @@ using UiharuMind.Core.AI.Execution.Tools.Worktree;
 namespace UiharuMind.Core.AI.Execution.Extensions;
 
 /// <summary>
-/// worktree 扩展：git worktree 的创建与登记。项目 Worktrees 根内写入天然免审批，
-/// 登记只覆盖根外落点；不改会话的工作目录（相对路径基准不变）、不动草稿与记忆
+/// worktree 扩展：git worktree 的创建、登记与切换。项目 Worktrees 根内写入天然免审批，
+/// 登记覆盖根外落点；create/set/use 会切换会话的有效工作目录，但不动系统提示、草稿与记忆
 /// </summary>
 public sealed class WorktreeExtension : BuiltinExtension
 {
@@ -30,15 +30,16 @@ public sealed class WorktreeExtension : BuiltinExtension
     public override string Guide => Summary;
 
     public override string Summary =>
-        "worktree（隔离工作副本）的创建与登记：worktree 归项目共享、跨会话可见；" +
-        "项目 Worktrees 根内写入天然免审批，登记只覆盖根外落点，不动工作目录与草稿目录";
+        "worktree（隔离工作副本）的创建、登记与切换：worktree 归项目共享、跨会话可见；" +
+        "项目 Worktrees 根内写入天然免审批，登记只覆盖根外落点；create/set/use 切换会话工作目录，不动系统提示与草稿目录";
 
     public override IReadOnlyList<(string Command, string ToolName)> CommandNames =>
     [
         (BuiltinExtensions.WorktreeCreate, WorktreeTools.CreateToolName),
         (BuiltinExtensions.WorktreeSet, WorktreeTools.SetToolName),
+        (BuiltinExtensions.WorktreeUse, WorktreeTools.UseToolName),
         (BuiltinExtensions.WorktreeSync, WorktreeTools.SyncToolName),
-        // (BuiltinExtensions.WorktreeReset, WorktreeTools.ResetToolName), // 已临时注释（2026-10-24）：见 WorktreeTools.Create
+        (BuiltinExtensions.WorktreeReset, WorktreeTools.ResetToolName),
         (BuiltinExtensions.WorktreeRemove, WorktreeTools.RemoveToolName),
         (BuiltinExtensions.WorktreeList, WorktreeTools.ListToolName),
         (BuiltinExtensions.WorktreeStatus, WorktreeTools.StatusToolName),
@@ -47,6 +48,7 @@ public sealed class WorktreeExtension : BuiltinExtension
     /// <summary>status/list/reset 纯查询/只撤豁免（恢复要审批，无副作用），都不问；
     /// create 跟随全自动档免审批（隔离副本不影响主工作区；其余档按一般问一次）；
     /// remove/set 要求额外审批（逐项：删目录、把根外任意已有目录登记为免审批，create 的放行不连带）；
+    /// use 只切会话工作目录、不动盘，按一般档问一次；
     /// 项目 Worktrees 根内的写入由 InScopePredicate 判界内，无需 set</summary>
     public override EExtensionRisk Classify(FunctionCallContent call, ExtensionRiskContext? context = null)
     {
@@ -55,9 +57,8 @@ public sealed class WorktreeExtension : BuiltinExtension
         if (CanonicalCommand(invocation.Command) == null) return EExtensionRisk.ReadOnly;
         return invocation.Command switch
         {
-            BuiltinExtensions.WorktreeStatus or BuiltinExtensions.WorktreeList =>
-                EExtensionRisk.ReadOnly,
-            // reset 已临时注释（2026-10-24）：命令不存在自然走下面的未知命令分支 ReadOnly
+            BuiltinExtensions.WorktreeStatus or BuiltinExtensions.WorktreeList or
+                BuiltinExtensions.WorktreeReset => EExtensionRisk.ReadOnly,
             BuiltinExtensions.WorktreeCreate => EExtensionRisk.FullAutoOnly,
             BuiltinExtensions.WorktreeRemove or BuiltinExtensions.WorktreeSet => EExtensionRisk.PerScope,
             _ => EExtensionRisk.Standard,

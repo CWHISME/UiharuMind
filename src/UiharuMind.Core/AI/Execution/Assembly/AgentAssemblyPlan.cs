@@ -45,8 +45,17 @@ internal sealed class AgentAssemblyPlan
     /// <summary>调用方给的构建配置（含各路活的钩子）</summary>
     public required AgentBuildProfile Profile { get; init; }
 
-    /// <summary>文件与 shell 工具的根目录：绑定的工作目录，或沙箱目录。普通角色为空串</summary>
+    /// <summary>主工作目录：绑定的工作目录，或沙箱目录。普通角色为空串。提示词/工作区说明/草稿记忆根都按它算</summary>
     public string WorkingDirectory { get; init; } = string.Empty;
+
+    /// <summary>
+    /// 每次现取的有效工作目录（active worktree 或主工作区）；文件工具、shell、审批与后台任务共用这一处。
+    /// 空串时回落 <see cref="WorkingDirectory"/>。不进装配快照，切 worktree 不重建、不破前缀缓存
+    /// </summary>
+    public Func<string> EffectiveWorkingDirectorySource { get; init; } = static () => string.Empty;
+
+    /// <summary>派活者此刻激活的 worktree 根（子代理继承用）；空串 = 主工作区</summary>
+    public Func<string?> ActiveWorktreeRootSource { get; init; } = static () => null;
 
     /// <summary>工作区说明文件内容（AGENTS.md / CLAUDE.md）；无则空串</summary>
     public string WorkspaceInstructions { get; init; } = string.Empty;
@@ -235,6 +244,8 @@ internal sealed class AgentAssemblyPlan
             Compaction = compaction,
             InputEstimate = estimate,
             WorkingDirectory = profile.WorkspacePath ?? GetScratchDirectory(),
+            EffectiveWorkingDirectorySource = profile.EffectiveWorkingDirectorySource ?? (static () => string.Empty),
+            ActiveWorktreeRootSource = profile.ActiveWorktreeRootSource ?? (static () => null),
             // 只是读一个文件在不在,不起进程、不等网络——建环境是设置页的显式一步(见 PythonEnvironment)。
             // 没挂 shell 就没人跑得动它,那时说了也是纯噪声
             PythonInterpreterPath = config.EnableShellExecution && PythonEnvironment.IsReady
@@ -291,14 +302,33 @@ internal sealed class AgentAssemblyPlan
     /// 会话绑定模型优先,回落全局当前模型——与 LazyChatClient 同一解析次序
     private static ModelRunningData? CurrentModel(AgentBuildProfile profile) => profile.ResolveCurrentModel();
 
+    /// <summary>此刻的有效工作目录：active worktree 或主工作区（未绑工作区时回落到沙箱目录）</summary>
+    /// <returns>有效目录绝对路径</returns>
+    public string EffectiveWorkingDirectory()
+    {
+        string live = EffectiveWorkingDirectorySource();
+        return live.Length > 0 ? live : WorkingDirectory;
+    }
+
     /// <summary>
     /// 本会话工具的路径口径。简写的写法随 shell 而定，所以要等 shell 解析出来再建
     /// </summary>
     /// <param name="shellBinary">实际解析出的 shell；没挂 shell 为空</param>
-    /// <returns>路径解析口径</returns>
+    /// <returns>路径解析口径（静态基准，供历史投影等不随切换改写的场合用）</returns>
     public AgentPathResolver CreatePathResolver(string? shellBinary) =>
         new(WorkingDirectory, OutputRoomDirectory, MemoryDirectory, shellBinary,
             SessionManager.TranscriptPathOf(Profile.SessionId), WorktreesRoot);
+
+    /// <summary>
+    /// 工具与审批共用的活路径口径：相对路径基准现取有效目录，草稿/记忆/worktree 根仍按主工作区固定。
+    /// 历史投影刻意不用它，免得切换 worktree 改写旧消息的路径形态、断掉前缀缓存
+    /// </summary>
+    /// <param name="shellBinary">实际解析出的 shell；没挂 shell 为空</param>
+    /// <returns>活路径口径</returns>
+    public AgentPathResolver CreateLivePathResolver(string? shellBinary) =>
+        new(WorkingDirectory, OutputRoomDirectory, MemoryDirectory, shellBinary,
+            SessionManager.TranscriptPathOf(Profile.SessionId), WorktreesRoot,
+            workspaceRootSource: EffectiveWorkingDirectory);
 
     /// <summary>
     /// 合出 shell 的追加环境（见 <see cref="ShellEnvironment"/>）

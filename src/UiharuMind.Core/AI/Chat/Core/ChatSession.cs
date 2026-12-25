@@ -14,6 +14,7 @@ using Microsoft.Extensions.AI;
 using UiharuMind.Core.AI;
 using UiharuMind.Core.AI.Execution;
 using UiharuMind.Core.AI.Execution.Assembly;
+using UiharuMind.Core.AI.Execution.Files;
 using UiharuMind.Core.AI.Chat;
 using UiharuMind.Core.AI.Chat.Group;
 using UiharuMind.Core.AI.Character;
@@ -710,6 +711,8 @@ public class ChatSession
             SessionApprovedWorktreeRoots.RemoveAll(x => WorktreeRootComparer.Equals(x.Root, normalized));
         }
 
+        if (WorktreeRootComparer.Equals(NormalizeWorktreeRoot(ActiveWorktreeRoot ?? string.Empty), normalized))
+            ActiveWorktreeRoot = null;
         SaveMeta();
     }
 
@@ -723,6 +726,8 @@ public class ChatSession
         {
             SessionApprovedWorktreeRoots.Clear();
         }
+
+        ActiveWorktreeRoot = null;
     }
 
     /// <summary>
@@ -735,6 +740,73 @@ public class ChatSession
         {
             return SessionApprovedWorktreeRoots.ToArray();
         }
+    }
+
+    /// <summary>
+    /// 本会话当前激活的 worktree 根（绝对路径）；空串/null = 主工作区。
+    /// 随会话持久化；读取时按当前工作区与登记校验，换绑工作区或取消登记后自动回落主工作区。
+    /// </summary>
+    public string? ActiveWorktreeRoot { get; set; }
+
+    /// <summary>
+    /// 当前生效的 worktree 根。没激活、或它已不属于当前工作区/登记时返回 null。
+    /// 工作区守卫与 <see cref="SessionWorktreeGrant"/> 同一口径：群成员跟群走，换绑即失效
+    /// </summary>
+    /// <returns>生效的 worktree 根；没有时为 null</returns>
+    public string? EffectiveWorktreeRoot()
+    {
+        string active = NormalizeWorktreeRoot(ActiveWorktreeRoot ?? string.Empty);
+        if (active.Length == 0) return null;
+        string workspace = NormalizeWorktreeRoot(GroupChatSessions.WorkspaceOf(this) ?? string.Empty);
+        if (workspace.Length == 0) return null;
+
+        bool granted = SnapshotSessionApprovedWorktreeRoots().Any(x =>
+            WorktreeRootComparer.Equals(x.Root, active) &&
+            WorktreeRootComparer.Equals(x.Workspace, workspace));
+        if (granted) return active;
+
+        // 项目 Worktrees 根内天然界内，不逐会话登记（与 ApprovalModeMapper.InScopePredicate 同源）
+        string worktreesRoot = NormalizeWorktreeRoot(WorktreeLayout.GetWorktreesRoot(workspace));
+        return worktreesRoot.Length > 0 && AgentPathResolver.IsUnder(active, worktreesRoot) ? active : null;
+    }
+
+    /// <summary>
+    /// 会话此刻的有效工作目录：激活的 worktree 或主工作区（群成员跟群走）。
+    /// 每次现取、不进装配快照——切换 worktree 时系统提示与工具定义字节不变，前缀缓存不失效
+    /// </summary>
+    /// <returns>有效工作目录；没绑工作区时为空串</returns>
+    [JsonIgnore]
+    public string EffectiveWorkingDirectory =>
+        EffectiveWorktreeRoot() ?? NormalizeWorktreeRoot(GroupChatSessions.WorkspaceOf(this) ?? string.Empty);
+
+    /// <summary>
+    /// 切换生效 worktree 并立即持久化；path 为空表示切回主工作区。
+    /// 登记带工作区守卫，换绑工作区后旧的激活态自动失效
+    /// </summary>
+    /// <param name="path">worktree 根绝对路径；空 = 切回主工作区</param>
+    /// <param name="register">根外且尚未登记时是否顺手登记（worktree.use 用 true）</param>
+    public void SetActiveWorktreeRoot(string? path, bool register = true)
+    {
+        string normalized = NormalizeWorktreeRoot(path ?? string.Empty);
+        string workspace = GroupChatSessions.WorkspaceOf(this) ?? string.Empty;
+        if (normalized.Length == 0 || workspace.Length == 0)
+        {
+            ActiveWorktreeRoot = null;
+            SaveMeta();
+            return;
+        }
+
+        if (register)
+        {
+            string normalizedWorkspace = NormalizeWorktreeRoot(workspace);
+            bool already = SnapshotSessionApprovedWorktreeRoots().Any(x =>
+                WorktreeRootComparer.Equals(x.Root, normalized) &&
+                WorktreeRootComparer.Equals(x.Workspace, normalizedWorkspace));
+            if (!already) AddSessionApprovedWorktreeRoot(normalized, workspace);
+        }
+
+        ActiveWorktreeRoot = normalized;
+        SaveMeta();
     }
 
     /// 规范化登记路径：绝对化 + 去尾分隔符；空或不成形返回空串

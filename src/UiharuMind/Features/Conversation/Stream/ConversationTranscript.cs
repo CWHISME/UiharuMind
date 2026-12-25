@@ -61,6 +61,7 @@ public sealed partial class ConversationTranscript : ITurnSink
     private readonly Func<AgentPathResolver?>? _pathsSource; //审批卡片预演 diff 要用它解析路径
     private readonly Func<string?>? _sessionIdSource; //审批卡片说清浏览器动作、接管切窗口要认会话
     private readonly Func<IReadOnlyList<ChatSession.SessionWorktreeGrant>?>? _worktreeGrantsSource; //卡片据此把 worktree 里的文件页面当界内
+    private readonly Func<string?>? _grantWorkspaceRootSource; //登记带的工作区守卫(主工作区)，active worktree 时与有效目录不同
     private readonly ThinkTagStreamParser _thinkParser = new();
     private readonly List<ApprovalRequestItem> _pending = new(); //待决审批(可被整体取消)
     private readonly List<ApprovalRequestItem> _round = new(); //本轮新增审批(供运行循环回应)
@@ -81,6 +82,9 @@ public sealed partial class ConversationTranscript : ITurnSink
 
     /// <summary>调用了框架内务工具（todo 之类），调用方据此刷新对应面板</summary>
     public event Action? HousekeepingToolCalled;
+
+    /// <summary>一条工具调用收尾（参数为工具名）；右栏据此在 worktree 工具完成后刷新候选</summary>
+    public event Action<string>? ToolCallCompleted;
 
     /// <summary>一条用户消息被模型消费并画出来了（插话的待发提示据此撤掉）</summary>
     public event Action<ChatMessage>? UserMessageRendered;
@@ -124,6 +128,7 @@ public sealed partial class ConversationTranscript : ITurnSink
     /// <param name="sessionIdSource">当前会话 id 来源：浏览器调用的审批卡按它的标签页把编号翻成元素</param>
     /// <param name="approveExtension">扩展卡上「本会话允许」的落点（参数是扩展名）</param>
     /// <param name="worktreeGrantsSource">当前会话登记的 worktree 来源：卡片据此把 worktree 里的文件页面当界内</param>
+    /// <param name="grantWorkspaceRootSource">登记带的工作区守卫（主工作区）；active worktree 时与有效目录不同，卡片与规则侧必须同一份</param>
     public ConversationTranscript(
         IList<ConversationItemBase> target,
         Func<TextConversationItem> createAssistantItem,
@@ -134,7 +139,8 @@ public sealed partial class ConversationTranscript : ITurnSink
         Func<string?>? sessionIdSource = null,
         Action<string>? approveExtension = null,
         Func<IReadOnlyList<ChatSession.SessionWorktreeGrant>?>? worktreeGrantsSource = null,
-        ConversationItemSink? sink = null)
+        ConversationItemSink? sink = null,
+        Func<string?>? grantWorkspaceRootSource = null)
     {
         _target = target;
         _sink = sink;
@@ -147,6 +153,7 @@ public sealed partial class ConversationTranscript : ITurnSink
         _sessionIdSource = sessionIdSource;
         _approveExtension = approveExtension;
         _worktreeGrantsSource = worktreeGrantsSource;
+        _grantWorkspaceRootSource = grantWorkspaceRootSource;
     }
 
     // [诊断探针] 界面绑定集合必须在 UI 线程写入:Avalonia 的弱事件簿记不是线程安全的,

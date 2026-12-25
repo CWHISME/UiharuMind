@@ -196,6 +196,9 @@ public static class SubAgentTool
         /// <summary>继承的工作目录</summary>
         public string? WorkspacePath { get; init; }
 
+        /// <summary>派活者此刻激活的 worktree 根（子会话继承；空 = 主工作区）</summary>
+        public string? InheritedActiveWorktreeRoot { get; init; }
+
         /// <summary>继承的权限档序号</summary>
         public int PermissionModeIndex { get; init; }
 
@@ -463,8 +466,9 @@ public static class SubAgentTool
     /// 子会话字段几乎全部从派活者继承，差异只有类型、身份卡、标题与模型。两处各写一遍就会漂移。
     /// </summary>
     internal static ChatSession CreateSubSession(LaunchContext context, ESubAgentType type,
-        string characterId, string title, string description, string name, string topic, string? modelName) =>
-        new()
+        string characterId, string title, string description, string name, string topic, string? modelName)
+    {
+        ChatSession session = new()
         {
             CharacterId = characterId,
             // 子会话恒为 agent 形态。<b>不跟着身份卡的身份走</b>：用户可以把一张普通角色卡
@@ -483,6 +487,15 @@ public static class SubAgentTool
             SubAgentRole = topic,
             SessionModelName = modelName,
         };
+        // 继承派活者的 active worktree：登记带工作区守卫，子代理自己 set 也可覆盖
+        if (!string.IsNullOrWhiteSpace(context.InheritedActiveWorktreeRoot))
+        {
+            session.AddSessionApprovedWorktreeRoot(context.InheritedActiveWorktreeRoot, context.WorkspacePath);
+            session.ActiveWorktreeRoot = context.InheritedActiveWorktreeRoot;
+        }
+
+        return session;
+    }
 
     /// <summary>
     /// 派一位出去。<c>mode</c> 选档位（general / explore / review / design，ADR 0112），

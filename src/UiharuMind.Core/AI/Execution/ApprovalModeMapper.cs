@@ -71,6 +71,8 @@ public static class ApprovalModeMapper
     /// 否则模型写 <c>$WORKTREES/…</c> 时执行落在树里、审批判成界外</param>
     /// <param name="unattendedSource">无人在场的来源（定时运行、被定时运行派出、离席）：每次判定现取；
     /// 「只认扩展不再询问」那一档在这一刻直接拒，可空</param>
+    /// <param name="effectiveWorkspaceRootSource">活的有效工作目录来源（active worktree 时现取）；为 null 用 <paramref name="workspaceRoot"/></param>
+    /// <param name="grantWorkspaceRoot">登记带的工作区守卫（主工作区）；为 null 用 <paramref name="workspaceRoot"/></param>
     /// <returns>规则列表</returns>
     public static List<Func<ToolAutoApprovalRuleContext, ValueTask<bool>>> BuildRules(
         EAgentPermissionMode mode, string workspaceRoot = "",
@@ -79,10 +81,11 @@ public static class ApprovalModeMapper
         string approvedWriteRoot = "", string memoryWriteRoot = "",
         Func<IReadOnlyList<string>?>? sessionExtensionApprovalSource = null,
         Func<IReadOnlyList<ChatSession.SessionWorktreeGrant>?>? sessionWorktreeRootsSource = null,
-        string worktreesRoot = "", Func<bool>? unattendedSource = null) =>
+        string worktreesRoot = "", Func<bool>? unattendedSource = null,
+        Func<string>? effectiveWorkspaceRootSource = null, string? grantWorkspaceRoot = null) =>
         BuildRules(() => mode, workspaceRoot, preAuthorizedShellPatterns, sessionShellApprovalSource,
             approvedWriteRoot, memoryWriteRoot, sessionExtensionApprovalSource, sessionWorktreeRootsSource,
-            worktreesRoot, unattendedSource);
+            worktreesRoot, unattendedSource, effectiveWorkspaceRootSource, grantWorkspaceRoot);
 
     /// <summary>
     /// 同上，但档位每次判断时现取：用户中途改档（或群改档推给成员），下一条调用就按新档来，
@@ -98,6 +101,8 @@ public static class ApprovalModeMapper
     /// <param name="sessionWorktreeRootsSource">本会话额外登记的 worktree 来源(根外落点),可空</param>
     /// <param name="worktreesRoot">项目 worktree 根（create 的默认落盘处）;空串表示没有;根内写入天然界内</param>
     /// <param name="unattendedSource">无人在场的来源：每次判定现取（离席可能在一轮中途开始或结束），可空</param>
+    /// <param name="effectiveWorkspaceRootSource">活的有效工作目录来源（active worktree 时现取）；为 null 用 <paramref name="workspaceRoot"/></param>
+    /// <param name="grantWorkspaceRoot">登记带的工作区守卫（主工作区）；为 null 用 <paramref name="workspaceRoot"/></param>
     /// <returns>规则列表</returns>
     public static List<Func<ToolAutoApprovalRuleContext, ValueTask<bool>>> BuildRules(
         Func<EAgentPermissionMode> modeSource, string workspaceRoot = "",
@@ -106,12 +111,17 @@ public static class ApprovalModeMapper
         string approvedWriteRoot = "", string memoryWriteRoot = "",
         Func<IReadOnlyList<string>?>? sessionExtensionApprovalSource = null,
         Func<IReadOnlyList<ChatSession.SessionWorktreeGrant>?>? sessionWorktreeRootsSource = null,
-        string worktreesRoot = "", Func<bool>? unattendedSource = null)
+        string worktreesRoot = "", Func<bool>? unattendedSource = null,
+        Func<string>? effectiveWorkspaceRootSource = null, string? grantWorkspaceRoot = null)
     {
         // 产出房间就是草稿目录:简写 $DRAFT / $MEMORY / $WORKTREES 按它们展开,与工具执行时落到同一处
         AgentPathResolver paths = new(workspaceRoot, approvedWriteRoot, memoryWriteRoot,
-            worktreesRoot: worktreesRoot);
+            worktreesRoot: worktreesRoot, workspaceRootSource: effectiveWorkspaceRootSource);
         string memory = paths.MemoryRoot;
+        // 登记工作区与 paths.WorkspaceRoot 同一规范化口径（测试里常给 /tmp/... 这种需绝对化的路径）
+        string guardWorkspace = grantWorkspaceRoot is { Length: > 0 }
+            ? new AgentPathResolver(grantWorkspaceRoot).WorkspaceRoot
+            : paths.WorkspaceRoot;
 
         List<Func<ToolAutoApprovalRuleContext, ValueTask<bool>>> rules = new()
         {
@@ -126,7 +136,7 @@ public static class ApprovalModeMapper
         rules.Add(context => new ValueTask<bool>(
             modeSource() == EAgentPermissionMode.FullAuto &&
             !ExtensionCalls.IsCall(context.FunctionCallContent) &&
-            !IsOutOfWorkspaceWrite(context.FunctionCallContent, paths, sessionWorktreeRootsSource?.Invoke())));
+            !IsOutOfWorkspaceWrite(context.FunctionCallContent, paths, sessionWorktreeRootsSource?.Invoke(), guardWorkspace)));
 
         // 扩展:只读的三档都不问;一般的本会话放行过这个扩展就不问;逐项的(桌面真实键鼠)只认单独放行过的那一格;
         // 只认「扩展不再询问」的(本机服务、界外本地文件)看全局那一格;内网设备与非 http(s) 永远问;
@@ -134,8 +144,10 @@ public static class ApprovalModeMapper
         // 界内文件页面的判据夹在 context 里递下去：分级与放行两侧必须同一份（见 InScopePredicate）
         ExtensionRiskContext riskContext = new()
         {
+            // MCP 工具集按主工作区解析挂载（AgentAssemblyPlan），只读声明也必须按主工作区查；
+            // 切到 worktree 后 paths.WorkspaceRoot 是活目录，那里没有项目级 MCP 配置
             McpReadOnly = (server, tool) => McpManager.Instance.IsReadOnlyTool(server, tool, workspaceRoot),
-            IsPathInScope = InScopePredicate(paths, sessionWorktreeRootsSource),
+            IsPathInScope = InScopePredicate(paths, sessionWorktreeRootsSource, guardWorkspace),
             IsUnattended = unattendedSource,
         };
         rules.Add(context => new ValueTask<bool>(
@@ -148,7 +160,7 @@ public static class ApprovalModeMapper
         rules.Add(context => new ValueTask<bool>(
             modeSource() == EAgentPermissionMode.AutoEdit &&
             IsMutatingFileTool(context.FunctionCallContent) &&
-            !IsOutOfWorkspaceWrite(context.FunctionCallContent, paths, sessionWorktreeRootsSource?.Invoke())));
+            !IsOutOfWorkspaceWrite(context.FunctionCallContent, paths, sessionWorktreeRootsSource?.Invoke(), guardWorkspace)));
 
         // 记忆目录:任何权限档可写(ADR 0028)——记忆是 agent 的工作台,只读/计划档也得能记笔记。
         // 范围只认 Memory/ 这一格;删除不在这里,走 shell 由命令行审批纪律兜。
@@ -290,8 +302,9 @@ public static class ApprovalModeMapper
     /// <param name="worktreeGrants">会话额外登记的 worktree（根外落点，含登记工作区）；落在里面且工作区一致的写入视为界内</param>
     /// <returns>越界写入为 true</returns>
     public static bool IsOutOfWorkspaceWrite(FunctionCallContent functionCall, AgentPathResolver paths,
-        IReadOnlyList<ChatSession.SessionWorktreeGrant>? worktreeGrants) =>
-        IsOutOfWorkspaceWriteCore(functionCall, paths, worktreeGrants);
+        IReadOnlyList<ChatSession.SessionWorktreeGrant>? worktreeGrants,
+        string? grantWorkspaceRoot = null) =>
+        IsOutOfWorkspaceWriteCore(functionCall, paths, worktreeGrants, grantWorkspaceRoot);
 
     /// <summary>
     /// 这次调用是否是「工作区外的写入」。
@@ -311,7 +324,7 @@ public static class ApprovalModeMapper
     /// 有效工作区一致才视为界内；空则根外无豁免（项目 worktree 根内仍靠 paths 判界内）。换绑工作区后旧登记自然失效</param>
     /// <returns>越界写入为 true</returns>
     private static bool IsOutOfWorkspaceWriteCore(FunctionCallContent functionCall, AgentPathResolver paths,
-        IReadOnlyList<ChatSession.SessionWorktreeGrant>? worktreeGrants)
+        IReadOnlyList<ChatSession.SessionWorktreeGrant>? worktreeGrants, string? grantWorkspaceRoot = null)
     {
         if (!IsMutatingFileTool(functionCall)) return false;
         if (paths.WorkspaceRoot.Length == 0) return true;
@@ -322,36 +335,43 @@ public static class ApprovalModeMapper
         //路径非法(含非法字符/过长)一样交给用户看一眼
         if (!paths.TryResolve(path, out string full)) return true;
 
-        return !InScopePredicate(paths, () => worktreeGrants)(full);
+        return !InScopePredicate(paths, () => worktreeGrants, grantWorkspaceRoot)(full);
     }
 
     /// <summary>
-    /// 「这个绝对路径算不算本会话界内」的判据：工作区、草稿房间、项目 worktree 根（跟工作区走、
-    /// 根内天然界内），以及登记且同工作区的根外 worktree。
+    /// 「这个绝对路径算不算本会话界内」的判据：有效工作目录（active worktree 或主工作区）、草稿房间、
+    /// 项目 worktree 根（跟工作区走、根内天然界内），以及登记且同工作区的根外 worktree。
     /// <b>只有这一处定义</b>：审批放行、风险分级（浏览器的界内文件页面）与离席化身都问它，
     /// 各写一份就会出现「规则放行了、卡上却写着每次都问」。
     /// 没绑工作区时一律 false：沙箱里没有「界内」可言。
     /// </summary>
     /// <param name="paths">发起调用的会话的路径口径</param>
     /// <param name="worktreeGrantsSource">会话登记的 worktree 来源（每次判定现取，变化无需重建装配），可空</param>
+    /// <param name="grantWorkspaceRoot">登记带的工作区守卫；缺省用 <c>paths.WorkspaceRoot</c>。
+    /// 切到 worktree 时传主工作区，否则登记时记的主工作区会与生效目录对不上</param>
     /// <returns>判定函数</returns>
     public static Func<string, bool> InScopePredicate(AgentPathResolver paths,
-        Func<IReadOnlyList<ChatSession.SessionWorktreeGrant>?>? worktreeGrantsSource = null) => full =>
+        Func<IReadOnlyList<ChatSession.SessionWorktreeGrant>?>? worktreeGrantsSource = null,
+        string? grantWorkspaceRoot = null) => full =>
     {
-        if (paths.WorkspaceRoot.Length == 0) return false;
+        string workspaceRoot = paths.WorkspaceRoot;
+        if (workspaceRoot.Length == 0) return false;
         // 入参必须是绝对路径，且先规范化再比：判据是字面前缀比较（见 AgentPathResolver.IsUnder），
         // 带着 ".." 传进来就能跳出工作区。相对路径与非法路径按「不在界内」处理（安全侧）
         string normalized = NormalizeInScopePath(full);
         if (normalized.Length == 0) return false;
-        if (AgentPathResolver.IsUnder(normalized, paths.WorkspaceRoot)) return true;
+        if (AgentPathResolver.IsUnder(normalized, workspaceRoot)) return true;
         if (AgentPathResolver.IsUnder(normalized, paths.DraftRoot)) return true;
         // 项目 worktree 根是程序管辖的共享副本区，跟工作区走、落在里面的写入天然界内，无需逐会话登记。
         // 按当前工作区算：换绑后旧树自然不在界内，与登记带工作区同一层保护。
         if (AgentPathResolver.IsUnder(normalized, paths.WorktreesRoot)) return true;
         IReadOnlyList<ChatSession.SessionWorktreeGrant>? grants = worktreeGrantsSource?.Invoke();
+        string guard = grantWorkspaceRoot is { Length: > 0 }
+            ? new AgentPathResolver(grantWorkspaceRoot).WorkspaceRoot
+            : workspaceRoot;
         return grants is { Count: > 0 } && grants.Any(g =>
             g is { Root.Length: > 0, Workspace.Length: > 0 } &&
-            SameWorkspace(g.Workspace, paths.WorkspaceRoot) &&
+            SameWorkspace(g.Workspace, guard) &&
             AgentPathResolver.IsUnder(normalized, g.Root));
     };
 

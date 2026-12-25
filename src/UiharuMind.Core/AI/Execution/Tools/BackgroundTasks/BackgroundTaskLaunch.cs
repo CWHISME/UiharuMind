@@ -25,6 +25,9 @@ public sealed record BackgroundTaskLaunch(
     IReadOnlyDictionary<string, string?> Environment,
     string LogDirectory)
 {
+    /// <summary>活目录源：启动时现取有效工作目录（active worktree 切换即时生效）；空则取 <see cref="WorkingDirectory"/></summary>
+    public Func<string>? WorkingDirectorySource { get; init; }
+
     /// <summary>
     /// 按 shell 种类给出执行一条命令的参数。
     ///

@@ -156,7 +156,7 @@ public sealed partial class ConversationTranscript
             case ToolApprovalRequestContent approvalRequest:
                 ThinkingBoundary.Dispatch(approvalRequest, _thinkParser, AppendText, AppendThinking, CloseSegment);
                 ApprovalRequestItem approvalItem = new(approvalRequest, _pathsSource?.Invoke(), _sessionIdSource?.Invoke(),
-                    worktreeGrantsSource: _worktreeGrantsSource)
+                    worktreeGrantsSource: _worktreeGrantsSource, grantWorkspaceRoot: _grantWorkspaceRootSource?.Invoke())
                 {
                     RememberShellPatternCallback = pattern => _rememberShellPattern?.Invoke(pattern),
                     ApproveExtensionCallback = extension => _approveExtension?.Invoke(extension),

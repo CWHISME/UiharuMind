@@ -100,9 +100,12 @@ public sealed class GroupAwayApprover
         // MCP 只读声明也一并传：不传的话离席侧会把只读工具当一般级，与规则侧对不上
         ExtensionRiskContext riskContext = new()
         {
-            McpReadOnly = (server, tool) => McpManager.Instance.IsReadOnlyTool(server, tool, requesterPaths.WorkspaceRoot),
+            // MCP 只读声明按主工作区查（工具集按主工作区挂载），与 IsPathInScope 的守卫同源
+            McpReadOnly = (server, tool) => McpManager.Instance.IsReadOnlyTool(server, tool,
+                GroupChatSessions.WorkspaceOf(party.Requester)),
             IsPathInScope = ApprovalModeMapper.InScopePredicate(requesterPaths,
-                () => party.Requester.SnapshotSessionApprovedWorktreeRoots()),
+                () => party.Requester.SnapshotSessionApprovedWorktreeRoots(),
+                GroupChatSessions.WorkspaceOf(party.Requester)),
             // 离席时「只认扩展不再询问」那一档照拒：那一刻人不在，去不了勾
             IsUnattended = static () => true,
         };

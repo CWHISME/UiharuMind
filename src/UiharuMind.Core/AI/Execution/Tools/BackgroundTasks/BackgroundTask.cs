@@ -142,7 +142,7 @@ public sealed class BackgroundTask : IBackgroundTask
         ProcessStartInfo info = new()
         {
             FileName = launch.ShellBinary,
-            WorkingDirectory = launch.WorkingDirectory,
+            WorkingDirectory = launch.WorkingDirectorySource?.Invoke() is { Length: > 0 } live ? live : launch.WorkingDirectory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,

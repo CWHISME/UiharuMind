@@ -94,7 +94,8 @@ public sealed partial class GroupApprovalViewData
         MemberSessionId = member.SessionId;
         MemberName = member.CharacterData.CharacterName;
         Card = new ApprovalRequestItem(request, AgentBuildProfile.PathResolverOf(member), member.SessionId,
-            worktreeGrantsSource: member.SnapshotSessionApprovedWorktreeRoots)
+            worktreeGrantsSource: member.SnapshotSessionApprovedWorktreeRoots,
+            grantWorkspaceRoot: GroupChatSessions.WorkspaceOf(member))
         {
             RememberShellPatternCallback = member.AddSessionApprovedShellPattern,
             ApproveExtensionCallback = extension => member.SetSessionApprovedExtension(extension, true),

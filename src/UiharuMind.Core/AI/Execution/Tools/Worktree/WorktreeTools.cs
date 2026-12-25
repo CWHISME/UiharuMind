@@ -14,7 +14,7 @@ using UiharuMind.Core.AI.Chat;
 namespace UiharuMind.Core.AI.Execution.Tools.Worktree;
 
 /// <summary>
-/// worktree 扩展背后的工具：create / set / sync / remove / list / status。
+/// worktree 扩展背后的工具：create / set / use / sync / reset / remove / list / status。
 /// 命令名与原工具名的对照只写在 <see cref="Extensions.BuiltinExtensions"/>，
 /// 这里只负责造工具。命令执行在 <see cref="WorktreeGitService"/>，git 在
 /// <see cref="IWorktreeGitRunner"/>——都是可注入的，测试用假 git 跑逻辑
@@ -33,7 +33,10 @@ public static class WorktreeTools
     /// <summary>status：查询当前状态</summary>
     public const string StatusToolName = "WorktreeStatus";
 
-    /// <summary>reset：取消登记（动态切回仅工作目录免审批）。已临时注释待删（2026-10-24）</summary>
+    /// <summary>use：把会话的有效工作目录切到某棵 worktree，或切回主工作区</summary>
+    public const string UseToolName = "WorktreeUse";
+
+    /// <summary>reset：取消登记（当前生效树被取消时自动切回主工作区）</summary>
     public const string ResetToolName = "WorktreeReset";
 
     /// <summary>remove：删除并取消登记（清理）</summary>
@@ -43,11 +46,11 @@ public static class WorktreeTools
     public const string SyncToolName = "WorktreeSync";
 
     /// <summary>
-    /// 造六把工具（reset 已临时注释待删）
+    /// 造八把工具
     /// </summary>
     /// <param name="sessionSource">当前会话（写登记与读工作目录）；取不到为 null 时报错</param>
     /// <param name="git">git 执行器；缺省用系统 git</param>
-    /// <returns>六把工具，顺序 create/set/sync/remove/list/status</returns>
+    /// <returns>八把工具，顺序 create/set/use/sync/reset/remove/list/status</returns>
     public static IReadOnlyList<AITool> Create(Func<ChatSession?> sessionSource, IWorktreeGitRunner? git = null)
     {
         git ??= GitWorktreeRunner.Shared;
@@ -79,18 +82,29 @@ public static class WorktreeTools
                 "带 git 身份的子模块在目标 commit 上建同名分支）、按平台能力修复软链接（Windows 需开发者模式/管理员），" +
                 "同名分支已存在则直接检出；不是 git 仓库时：复制工作目录内容成隔离副本（跳过 node_modules 等常见大目录）。" +
                 "落盘默认数据目录项目共享的 Worktrees 下（directory 给绝对路径即落在别处，目标须为空/不存在）。" +
-                "本工具不动会话的工作目录（相对路径仍解析到原工作目录），worktree 内用绝对路径或 $WORKTREES/<名字> 简写" +
-                "（该环境变量已注入 shell，文件工具与命令行都认）。"),
+                "创建成功后自动把本会话的工作目录切到新树，之后的相对路径、Shell、文件工具与后台任务都以它为基准；" +
+                "草稿目录 $DRAFT、记忆目录 $MEMORY 与 worktree 根 $WORKTREES 都不变；" +
+                "用 worktree.use main 切回主工作区。"),
             ToolJson.CreateFunction(
                 async ([Description("worktree 根目录的绝对路径（可写 $WORKTREES/<名字> 简写；可给树内子目录，会归到树根）。必须属于会话绑定的同一仓库")]
                         string path,
                     CancellationToken cancellationToken = default) =>
                     await service.SetAsync(RequireSession(), path, cancellationToken).ConfigureAwait(false),
                 SetToolName,
-                "把项目 Worktrees 根<b>之外</b>的隔离工作副本登记为免审批（AutoEdit/FullAuto 档）：" +
-                "根内的树天然免审批，不需要本命令；只有落到别处的树才要 set。子代理派活时登记自动继承。" +
-                "git 仓库时校验目标属于同一仓库；不是 git 仓库时登记你准备的副本（确认目录是你的）。" +
-                "不动工作目录与草稿目录。"),
+                "认领项目 Worktrees 根<b>之外</b>已有的隔离工作副本（免审批，AutoEdit/FullAuto 档），并把本会话的工作目录切到它：" +
+                "根内的树天然免审批，但也要用本命令切换过去；子代理派活时登记与激活的树自动继承。" +
+                "git 仓库时校验目标属于同一仓库；不是 git 仓库时认领你准备的副本（确认目录是你的）。" +
+                "草稿目录与记忆目录不变；用 worktree.use main 切回主工作区。"),
+            ToolJson.CreateFunction(
+                async ([Description("要切到的 worktree 路径（可写 $WORKTREES/<名字> 简写，或相对当前有效目录）；" +
+                                      "传 main、. 或空串切回主工作区")]
+                        string? path = null,
+                    CancellationToken cancellationToken = default) =>
+                    await service.UseAsync(RequireSession(), path, cancellationToken).ConfigureAwait(false),
+                UseToolName,
+                "切换本会话的有效工作目录到项目里的某棵 worktree，或切回主工作区（path 传 main）。" +
+                "切换后相对路径、Shell、文件工具与后台任务立即以新目录为基准，草稿与记忆目录不变；" +
+                "主工作区的写入不再自动免审批，切回 main 后恢复。只读、不动磁盘。"),
             ToolJson.CreateFunction(
                 async ([Description("要同步的 worktree 根目录的绝对路径（可写 $WORKTREES/<名字> 简写）；不填只同步本会话认领的树，跳过别的会话的")]
                         string? path = null,
@@ -104,15 +118,13 @@ public static class WorktreeTools
                 "带 path 时同步项目里指名的那棵（不限于本会话认领的）；不填则只同步本会话认领的树，" +
                 "跳过别的会话的树（纯副本同步是覆盖式复制，免得抹掉人家未提交的改动）。" +
                 "有分叉/冲突/未提交改动照实报告，不强制、不回滚。不动会话的工作目录。"),
-            // reset 已临时注释（2026-10-24）：模型看到它以为能真正「切回」主工作目录，实际做不到动态换目录，
-            // 只是取消豁免——留着会让模型误会。底层 WorktreeGitService.Reset 与测试保留，恢复时把下面三行放出来。
-            // ToolJson.CreateFunction(
-            //     ([Description("要取消登记的 worktree 根；不填取消全部")]
-            //         string? path = null) => WorktreeGitService.Reset(RequireSession(), path),
-            //     ResetToolName,
-            //     "取消登记本会话的 worktree（动态切回）：取消后该目录内的写入恢复要审批。" +
-            //     "只给 path 就只取消那一个，不给就全部取消。只动会话登记，不改盘、不动工作目录；" +
-            //     "切回后结果会提示清理（worktree.remove）。"),
+            ToolJson.CreateFunction(
+                ([Description("要取消登记的 worktree 根；不填取消全部")]
+                    string? path = null) => WorktreeGitService.Reset(RequireSession(), path),
+                ResetToolName,
+                "取消本会话的 worktree 登记：取消后该目录内的写入恢复要审批；" +
+                "若取消的正是当前生效目录，会自动切回主工作区。只给 path 就只取消那一个，不给就全部取消。" +
+                "只动会话登记，不改盘；结果会提示是否需要 worktree.remove 清理。"),
             ToolJson.CreateFunction(
                 async ([Description("要删除的 worktree 根目录的绝对路径（可写 $WORKTREES/<名字> 简写，须属于当前项目）")]
                         string path,
@@ -134,8 +146,8 @@ public static class WorktreeTools
                 async (CancellationToken cancellationToken = default) =>
                     await service.StatusAsync(RequireSession(), cancellationToken).ConfigureAwait(false),
                 StatusToolName,
-                "查询当前项目的 worktree 状态：工作目录（相对路径基准）、项目里的 worktree" +
-                "（标注本会话是否登记）、草稿目录与记忆目录。只读。"),
+                "查询当前项目的 worktree 状态：当前有效工作目录（相对路径基准）、主工作区、已激活的树、" +
+                "项目里的 worktree（标注本会话是否登记与哪棵是当前）、草稿目录与记忆目录。只读。"),
         ];
     }
 }

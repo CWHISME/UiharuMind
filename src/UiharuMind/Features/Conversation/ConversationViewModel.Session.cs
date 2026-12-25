@@ -299,6 +299,7 @@ public partial class ConversationViewModel
         }
 
         NotifyExtensionsApprovedChanged();
+        _ = Worktree.RefreshAsync();
 
         // 分帧:先让"清空旧会话"渲染出去,再构建新会话,把一次长冻结拆成两段短的
         await UiDispatcher.InvokeAsync(static () => { }, DispatcherPriority.Background);

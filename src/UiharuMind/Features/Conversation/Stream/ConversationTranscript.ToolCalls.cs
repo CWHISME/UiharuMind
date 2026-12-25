@@ -83,6 +83,7 @@ public sealed partial class ConversationTranscript
     {
         if (FindCall(result.CallId) is not { } item) return;
 
+        ToolCallCompleted?.Invoke(item.ToolName);
         item.IsRunning = false;
         // 取消补写的结果要显示成失败:它没跑完,绿点会是假消息。
         // 判据只能取正文——Exception 带 [JsonIgnore],存盘再读回来就没了

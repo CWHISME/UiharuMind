@@ -17,12 +17,14 @@ using UiharuMind.Core.AI.Execution.Files;
 namespace UiharuMind.Core.AI.Execution.Tools.Worktree;
 
 /// <summary>
-/// worktree 扩展的业务逻辑：创建（自动拉取/子模块/软链接）与登记（免审批）。
+/// worktree 扩展的业务逻辑：创建（自动拉取/子模块/软链接）、登记（免审批）与切换有效工作目录。
 /// 唯一依赖是 <see cref="IWorktreeGitRunner"/>，因此命令序列与判定都可单测。
 ///
-/// 边界刻意收在这里：<b>不改会话的工作目录、不动系统提示</b>——登记只把 worktree 根
-/// 记进会话的 <see cref="ChatSession.SessionApprovedWorktreeRoots"/>，审批规则每次现取，
-/// 于是「切过去 / 切回来」都动态生效，无需重建装配。
+/// 边界刻意收在这里：<b>不动系统提示</b>——create/set/use 把 worktree 根记进会话的
+/// <see cref="ChatSession.SessionApprovedWorktreeRoots"/> 并设 <see cref="ChatSession.ActiveWorktreeRoot"/>，
+/// 活目录源、审批规则每次现取，于是「切过去 / 切回来」动态生效，无需重建装配、不破前缀缓存。
+/// 项目级共享的 list/status/sync/remove 一律按主工作区算（见 <see cref="WorkspaceOf"/>），
+/// 否则切换后 create 会基于 worktree 再建嵌套树。
 ///
 /// worktree 落盘是项目级共享，list/status/sync/remove 一律从共享集合取目标（见
 /// <see cref="CollectProjectWorktreesAsync"/>）；落在项目 Worktrees 根内的写入天然免审批，
@@ -101,15 +103,16 @@ internal sealed class WorktreeGitService
         if (error != null) return error;
 
         session.AddSessionApprovedWorktreeRoot(target);
+        session.SetActiveWorktreeRoot(target, register: false);
         return $"已创建 worktree：{Display(workspaceFull, target)}\n" +
                $"分支：{branchName}（{branchNote}）\n" +
                $"步骤：\n  " + string.Join("\n  ", steps) + "\n" +
                "它落在项目 Worktrees 根内，里面的文件写入天然免审批（AutoEdit/FullAuto 档）；" +
                "登记只标记本会话认领（决定无参 worktree.sync 的范围），子代理派活时继承。\n" +
                ShorthandNote(workspaceFull) +
-               $"注意：本会话的工作目录（相对路径基准）没有变，仍是 {workspaceFull}；" +
-               "在 worktree 里干活用绝对路径或上面那个简写。草稿目录 $DRAFT 与记忆目录 $MEMORY 都不变。\n" +
-               "用 worktree.status 查询状态，用 worktree.list 看每个 worktree 的上次修改时间。";
+               $"本会话已切换到这棵树：相对路径、Shell、文件工具与后台任务都以 {target} 为基准；" +
+               "草稿目录 $DRAFT 与记忆目录 $MEMORY 都不变。\n" +
+               "用 worktree.use main 切回主工作区，worktree.status 查询当前基准，worktree.list 看每个树的上次修改时间。";
     }
 
     /// <summary>
@@ -563,6 +566,7 @@ internal sealed class WorktreeGitService
         }
 
         session.AddSessionApprovedWorktreeRoot(target);
+        session.SetActiveWorktreeRoot(target, register: false);
         string excludedNote = excluded.Count > 0
             ? $"\n已跳过常见大目录：{string.Join("、", excluded)}"
             : string.Empty;
@@ -571,9 +575,9 @@ internal sealed class WorktreeGitService
                "它落在项目 Worktrees 根内，里面的文件写入天然免审批（AutoEdit/FullAuto 档）；" +
                "登记只标记本会话认领（决定无参 worktree.sync 的范围），子代理派活时继承。\n" +
                ShorthandNote(workspaceFull) +
-               $"注意：本会话的工作目录（相对路径基准）没有变，仍是 {workspaceFull}；" +
-               "在 worktree 里干活用绝对路径或上面那个简写。草稿目录 $DRAFT 与记忆目录 $MEMORY 都不变。\n" +
-               "用 worktree.status 查询状态。";
+               $"本会话已切换到这棵树：相对路径、Shell、文件工具与后台任务都以 {target} 为基准；" +
+               "草稿目录 $DRAFT 与记忆目录 $MEMORY 都不变。\n" +
+               "用 worktree.use main 切回主工作区，worktree.status 查询当前基准。";
     }
 
     /// <summary>复制时跳过的顶层目录（各生态的构建/缓存产物；复制是给没有 git 的工作目录做隔离副本，
@@ -666,15 +670,57 @@ internal sealed class WorktreeGitService
         }
 
         session.AddSessionApprovedWorktreeRoot(root);
+        session.SetActiveWorktreeRoot(root, register: false);
         bool gitInRoot = AgentPathResolver.IsUnder(root, WorktreeLayout.GetWorktreesRoot(workspaceFull));
-        return $"已认领 worktree：{root}\n" +
+        return $"已认领并切换到 worktree：{root}\n" +
                (gitInRoot
                    ? "它落在项目 Worktrees 根内，里面的文件写入天然免审批（AutoEdit/FullAuto 档）。\n"
                    : "它在项目 Worktrees 根外，认领后里面的文件写入免审批（AutoEdit/FullAuto 档）。\n") +
                "认领只标记本会话归属（决定无参 worktree.sync 的范围），子代理派活时继承。\n" +
-               $"注意：本会话的工作目录（相对路径基准）没有变，仍是 {workspaceFull}；" +
-               "在 worktree 里干活请用绝对路径。草稿目录 $DRAFT 与记忆目录 $MEMORY 都不变。\n" +
-               "用 worktree.status 查询状态，用 worktree.reset 动态切回，用 worktree.remove 清理磁盘。";
+               $"本会话已切换到这棵树：相对路径、Shell、文件工具与后台任务都以 {root} 为基准；" +
+               "草稿目录 $DRAFT 与记忆目录 $MEMORY 都不变。\n" +
+               "用 worktree.use main 切回主工作区，worktree.status 查询当前基准，worktree.remove 清理磁盘。";
+    }
+
+    /// <summary>
+    /// 切换本会话的有效工作目录到项目里的某棵 worktree，或切回主工作区。
+    /// 只改会话活目录源与登记，不动系统提示、不动磁盘、不动草稿与记忆目录
+    /// </summary>
+    /// <param name="session">会话</param>
+    /// <param name="path">worktree 路径（支持 $WORKTREES/名字、绝对路径或相对当前有效目录）；空 / main / . 表示切回主工作区</param>
+    /// <param name="cancellationToken">取消令牌</param>
+    /// <returns>给模型的文本</returns>
+    public async Task<string> UseAsync(ChatSession session, string? path, CancellationToken cancellationToken)
+    {
+        string workspace = WorkspaceOf(session)?.Trim() ?? string.Empty;
+        if (workspace.Length == 0) return "Error: 会话没有绑定工作目录。";
+        string workspaceFull = Full(workspace, "工作目录");
+        if (workspaceFull.Length == 0) return "Error: 工作目录路径不成形。";
+
+        string wanted = path?.Trim() ?? string.Empty;
+        if (wanted.Length == 0 || wanted.Equals("main", StringComparison.OrdinalIgnoreCase) || wanted == ".")
+        {
+            session.SetActiveWorktreeRoot(null, register: false);
+            return $"已切回主工作区：{workspaceFull}\n" +
+                   "相对路径、Shell、文件工具与后台任务都恢复以主工作区为基准；草稿目录与记忆目录不变。" +
+                   "已登记的 worktree 仍在，用 worktree.use <path> 可再切回去。";
+        }
+
+        (string resolved, string pathError) = ResolvePath(workspaceFull, session.EffectiveWorktreeRoot(), wanted);
+        if (resolved.Length == 0) return $"Error: path 解析不了：{pathError}";
+
+        IReadOnlyList<ProjectWorktree> worktrees =
+            await CollectProjectWorktreesAsync(session, workspaceFull, cancellationToken).ConfigureAwait(false);
+        string? root = FindProjectRoot(worktrees, resolved);
+        if (root == null)
+            return $"Error: 当前项目里没有 worktree {resolved}。用 worktree.list 查看，或先 worktree.create / worktree.set。";
+
+        session.AddSessionApprovedWorktreeRoot(root);
+        session.SetActiveWorktreeRoot(root, register: false);
+        return $"已切换 worktree：{Display(workspaceFull, root)}\n" +
+               $"本会话的有效工作目录现在是 {root}；相对路径、Shell、文件工具与后台任务都以它为基准。" +
+               "草稿目录 $DRAFT 与记忆目录 $MEMORY 不变。\n" +
+               "用 worktree.use main 切回主工作区，worktree.status 查询当前基准。";
     }
 
     /// <summary>
@@ -874,6 +920,8 @@ internal sealed class WorktreeGitService
         if (!Directory.Exists(root))
         {
             session.RemoveSessionApprovedWorktreeRoot(root);
+            if (RootComparer.Equals(session.EffectiveWorktreeRoot() ?? string.Empty, root))
+                session.SetActiveWorktreeRoot(null, register: false);
             _ = await _git.RunAsync(workspaceFull, ["worktree", "prune"], cancellationToken).ConfigureAwait(false);
             return $"目录已不存在，已清理：{root}（git worktree prune 已清理）。";
         }
@@ -907,8 +955,11 @@ internal sealed class WorktreeGitService
         }
 
         bool registered = worktrees.FirstOrDefault(x => RootComparer.Equals(x.Root, root))?.Registered ?? false;
+        bool wasActive = RootComparer.Equals(session.EffectiveWorktreeRoot() ?? string.Empty, root);
         session.RemoveSessionApprovedWorktreeRoot(root);
-        return $"已删除 worktree：{root}{(registered ? "（并取消本会话登记）" : string.Empty)}。";
+        if (wasActive) session.SetActiveWorktreeRoot(null, register: false);
+        return $"已删除 worktree：{root}{(registered ? "（并取消本会话登记）" : string.Empty)}" +
+               (wasActive ? "；本会话已切回主工作区。" : "。");
     }
 
     /// <summary>项目共享的一个 worktree：路径 + 本会话是否已登记（免审批）</summary>
@@ -923,82 +974,12 @@ internal sealed class WorktreeGitService
     private async Task<IReadOnlyList<ProjectWorktree>> CollectProjectWorktreesAsync(
         ChatSession session, string workspaceFull, CancellationToken cancellationToken)
     {
-        Dictionary<string, bool> roots = new(RootComparer);
-        string mainRoot = NormalizeRoot(workspaceFull);
-
-        void Add(string candidate, bool registered)
-        {
-            string normalized = NormalizeRoot(candidate);
-            if (normalized.Length == 0 || (mainRoot.Length > 0 && RootComparer.Equals(normalized, mainRoot))) return;
-            roots[normalized] = roots.TryGetValue(normalized, out bool already) ? already || registered : registered;
-        }
-
-        // git 注册表：同一仓库的全部 worktree（含别的会话建的、目录已失效的）
-        WorktreeGitResult listed = await _git.RunAsync(workspaceFull, ["worktree", "list", "--porcelain"],
-            cancellationToken).ConfigureAwait(false);
-        if (listed.Succeeded)
-        {
-            foreach (string line in listed.Output.Split('\n'))
-            {
-                string trimmed = line.Trim();
-                if (trimmed.StartsWith("worktree ", StringComparison.Ordinal))
-                    Add(trimmed["worktree ".Length..], registered: false);
-            }
-        }
-
-        // 会话登记：create 的 directory 可落在根外，只靠扫描会漏
-        foreach (string approved in session.SnapshotSessionApprovedWorktreeRoots().Select(x => x.Root))
-            Add(approved, registered: true);
-
-        // 纯副本不进 git 注册表：扫项目共享根；撞到 worktree 就停，不深入其内部
-        string worktreesRoot = WorktreeLayout.GetWorktreesRoot(workspaceFull);
-        if (worktreesRoot.Length > 0 && Directory.Exists(worktreesRoot))
-        {
-            foreach (string dir in EnumerateWorktreeRoots(worktreesRoot)) Add(dir, registered: false);
-        }
-
-        return roots.OrderBy(x => x.Key, RootComparer)
-            .Select(x => new ProjectWorktree(x.Key, x.Value)).ToList();
+        IReadOnlyList<ChatSession.SessionWorktreeGrant> grants = session.SnapshotSessionApprovedWorktreeRoots();
+        IReadOnlyList<string> roots = await WorktreeCatalog.ListAsync(workspaceFull, _git,
+            grants.Select(x => x.Root), cancellationToken).ConfigureAwait(false);
+        return roots.Select(root => new ProjectWorktree(root,
+            grants.Any(g => RootComparer.Equals(g.Root, root)))).ToList();
     }
-
-    /// <summary>
-    /// Worktrees 根下递归找 worktree：只认 create 留的标记（纯副本）或 .git（外部搬进来的真 worktree），
-    /// 找到即停、不下钻进树内部。<paramref name="root"/> 自身和纯容器目录继续下钻——create 的 name 可含斜杠，
-    /// 树会落在嵌套目录里。刻意不猜「目录里有没有文件」：那会把只有子目录的树漏掉、把容器的子目录误当树，
-    /// 后果是 sync 覆盖错地方、remove 删错目录。
-    /// </summary>
-    private static IEnumerable<string> EnumerateWorktreeRoots(string root)
-    {
-        Stack<string> pending = new();
-        pending.Push(root);
-        while (pending.Count > 0)
-        {
-            string dir = pending.Pop();
-            if (IsWorktreeMarker(dir))
-            {
-                yield return dir;
-                continue;
-            }
-
-            List<string> children;
-            try
-            {
-                children = Directory.EnumerateDirectories(dir).ToList();
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                continue;
-            }
-
-            foreach (string child in children) pending.Push(child);
-        }
-    }
-
-    /// <summary>目录是不是一棵 worktree 的根：create 写的标记，或 git worktree 的 .git（文件/目录都算）</summary>
-    private static bool IsWorktreeMarker(string dir) =>
-        File.Exists(Path.Combine(dir, WorktreeLayout.MarkerFileName)) ||
-        File.Exists(Path.Combine(dir, ".git")) ||
-        Directory.Exists(Path.Combine(dir, ".git"));
 
     /// <summary>create 完成后在纯副本根写标记，供枚举认领（复制已完成，不会被同步带进副本）</summary>
     private static void WriteWorktreeMarker(string target) =>
@@ -1031,9 +1012,10 @@ internal sealed class WorktreeGitService
     private static string ClaimPlainCopy(ChatSession session, string workspaceFull, string root, string lead)
     {
         session.AddSessionApprovedWorktreeRoot(root);
+        session.SetActiveWorktreeRoot(root, register: false);
         bool inRoot = AgentPathResolver.IsUnder(root, WorktreeLayout.GetWorktreesRoot(workspaceFull));
         string markNote = string.Empty;
-        if (inRoot && !IsWorktreeMarker(root))
+        if (inRoot && !WorktreeCatalog.IsWorktreeMarker(root))
         {
             try
             {
@@ -1044,14 +1026,14 @@ internal sealed class WorktreeGitService
                 markNote = $"（补写目录标记失败：{e.Message}；可重新 set 一次）";
             }
         }
-        return $"{lead}：{root}{markNote}\n" +
+        return $"{lead}（已切换）：{root}{markNote}\n" +
                (inRoot
                    ? "它落在项目 Worktrees 根内，里面的文件写入天然免审批（AutoEdit/FullAuto 档）。\n"
                    : "它在项目 Worktrees 根外，认领后里面的文件写入免审批（AutoEdit/FullAuto 档）。\n") +
                "认领只标记本会话归属（决定无参 worktree.sync 的范围），子代理派活时继承。\n" +
-               $"注意：本会话的工作目录（相对路径基准）没有变，仍是 {workspaceFull}；" +
-               "在 worktree 里干活请用绝对路径。草稿目录 $DRAFT 与记忆目录 $MEMORY 都不变。\n" +
-               "用 worktree.status 查询状态，用 worktree.reset 动态切回，用 worktree.remove 清理磁盘。";
+               $"本会话已切换到这棵树：相对路径、Shell、文件工具与后台任务都以 {root} 为基准；" +
+               "草稿目录 $DRAFT 与记忆目录 $MEMORY 都不变。\n" +
+               "用 worktree.use main 切回主工作区，worktree.status 查询当前基准，worktree.remove 清理磁盘。";
     }
 
     /// <summary>路径规范化：绝对化 + 去尾分隔符；失败返回空串</summary>
@@ -1131,7 +1113,7 @@ internal sealed class WorktreeGitService
             if (!existed) return $"Error: 没有登记过 {wanted}。用 worktree.status 查询当前登记。";
 
             session.RemoveSessionApprovedWorktreeRoot(wanted);
-            return $"已取消登记 worktree：{wanted}。恢复为仅工作目录内免审批。\n" +
+            return $"已取消登记 worktree：{wanted}。该目录不再免审批，若它正是当前生效目录则已切回主工作区。\n" +
                    $"提示：{wanted} 目录还在磁盘上；不用了就 worktree.remove {wanted} 清理。";
         }
 
@@ -1141,7 +1123,7 @@ internal sealed class WorktreeGitService
         string cleared = string.Join("、", session.SnapshotSessionApprovedWorktreeRoots().Select(x => x.Root));
         session.ClearSessionApprovedWorktreeRoots();
         session.SaveMeta(); // Clear 不落盘，这里补
-        return $"已取消全部 {count} 个 worktree 登记，恢复为仅工作目录内免审批。\n" +
+        return $"已取消全部 {count} 个 worktree 登记，当前生效目录已切回主工作区。\n" +
                $"提示：目录仍在磁盘上（{cleared}）；不用了就 worktree.remove 清理。";
     }
 
@@ -1159,16 +1141,22 @@ internal sealed class WorktreeGitService
         IReadOnlyList<ProjectWorktree> worktrees =
             await CollectProjectWorktreesAsync(session, workspaceFull, cancellationToken).ConfigureAwait(false);
 
+        string active = session.EffectiveWorktreeRoot() ?? string.Empty;
+        string effective = active.Length > 0 ? active : workspace?.Trim() ?? string.Empty;
         StringBuilder sb = new();
-        sb.AppendLine($"会话工作目录（相对路径基准）：{(workspace?.Length > 0 ? workspace : "（未绑定）")}");
+        sb.AppendLine($"当前有效工作目录（相对路径基准）：{(effective.Length > 0 ? effective : "（未绑定）")}");
+        sb.AppendLine($"主工作区：{(workspace?.Length > 0 ? workspace : "（未绑定）")}");
+        if (active.Length > 0) sb.AppendLine($"已激活 worktree：{active}（用 worktree.use main 切回主工作区）");
         sb.Append(worktrees.Count == 0
             ? "当前项目的 worktree：无\n"
             : "当前项目的 worktree（[已登记] = 本会话写入免审批）：\n  " +
-              string.Join("\n  ", worktrees.Select(x => $"{Display(workspaceFull, x.Root)} {(x.Registered ? "[已登记]" : "[未登记]")}")) + "\n");
+              string.Join("\n  ", worktrees.Select(x => $"{Display(workspaceFull, x.Root)} {(x.Registered ? "[已登记]" : "[未登记]")}" +
+                                                        (RootComparer.Equals(x.Root, active) ? " [当前]" : string.Empty))) + "\n");
         if (paths.DraftRoot.Length > 0) sb.AppendLine($"草稿目录 $DRAFT：{paths.DraftRoot}");
         if (paths.MemoryRoot.Length > 0) sb.AppendLine($"记忆目录 $MEMORY：{paths.MemoryRoot}");
-        sb.AppendLine("说明：只有已登记的 worktree 内写入免审批，未登记的可照常用（写入走正常审批）；" +
-                      "工作目录本身未变，worktree 内干活用绝对路径或 $WORKTREES/名字 简写；草稿与记忆不变。");
+        sb.AppendLine("说明：相对路径、Shell、文件工具与后台任务都以当前有效工作目录为基准；" +
+                      "项目 Worktrees 根内与已登记的根外 worktree 写入免审批，主工作区与其它目录的写入走正常审批；" +
+                      "草稿与记忆不变。用 worktree.use <path|main> 切换基准。");
         return sb.ToString();
     }
 
@@ -1181,9 +1169,14 @@ internal sealed class WorktreeGitService
         new(workspaceFull, worktreesRoot: WorktreeLayout.GetWorktreesRoot(workspaceFull));
 
     /// <summary>解析一个路径参数；失败时 Error 非空，它是能直接回给模型的错因</summary>
-    private static (string Path, string Error) ResolvePath(string workspaceFull, string path)
+    private static (string Path, string Error) ResolvePath(string workspaceFull, string path) =>
+        ResolvePath(workspaceFull, null, path);
+
+    /// <summary>同上，相对路径按 <paramref name="effectiveRoot"/> 解析（已切到 worktree 时以它为基准）</summary>
+    private static (string Path, string Error) ResolvePath(string workspaceFull, string? effectiveRoot, string path)
     {
-        AgentPathResolver paths = PathsOf(workspaceFull);
+        AgentPathResolver paths = new(effectiveRoot ?? workspaceFull,
+            worktreesRoot: WorktreeLayout.GetWorktreesRoot(workspaceFull));
         return paths.TryResolve(path, out string full, out string error) ? (full, string.Empty) : (string.Empty, error);
     }
 

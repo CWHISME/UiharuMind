@@ -126,6 +126,9 @@
             <!-- 工作区段：只有智能体档有这概念，普通对话整段不出。与群卡共用同一个组件 -->
             <panels:WorkspacePickerView DataContext="{Binding Conversation.Workspace}"
                                         IsVisible="{Binding ((pages:ConversationPageData)DataContext).IsAgentType, RelativeSource={RelativeSource AncestorType=StackPanel}}" />
+            <!-- 工作目录下方的 worktree 切换：当前工作区有 worktree 才显示 -->
+            <panels:WorktreePickerView DataContext="{Binding Conversation.Worktree}"
+                                       IsVisible="{Binding HasWorktrees}" />
         </StackPanel>
     </Border>
 </UserControl>

@@ -38,7 +38,9 @@ public static class AgentToolPrompts
         StringBuilder sb = new();
         if (hasWorkingDirectory)
         {
-            sb.AppendLine($"你正在借助 UiharuMind 客户端与用户对话，当前的工作目录是【{workingDirectory}】");
+            // 不写绝对路径（ADR 0080）：模型照抄它就会绕过 worktree 切换；
+            // 当前基准由 worktree.status 在工具结果里回报，系统提示保持静态、前缀缓存不失效
+            sb.AppendLine("你正在借助 UiharuMind 客户端与用户对话。");
             sb.AppendLine("调用的命令和文件工具都以工作目录为基准，路径默认写相对路径即可；只有工作目录之外的东西时才必须使用绝对路径。");
         }
 

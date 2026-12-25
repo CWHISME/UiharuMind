@@ -71,9 +71,11 @@ public partial class ApprovalRequestItem : ConversationItemBase
     /// <param name="browser">浏览器宿主;缺省时浏览器调用用全应用那一个(测试传假的)</param>
     /// <param name="desktop">桌面宿主;缺省时桌面调用用全应用那一个</param>
     /// <param name="worktreeGrantsSource">会话登记的 worktree 来源：落在里面且同工作区的本地文件页面算界内，与规则侧同一份判据（现取，不在造卡时拍照）；可空</param>
+    /// <param name="grantWorkspaceRoot">登记带的工作区守卫（主工作区）；active worktree 时与有效目录不同</param>
     public ApprovalRequestItem(ToolApprovalRequestContent request, AgentPathResolver? paths = null,
         string? sessionId = null, IBrowserHost? browser = null, DesktopHost? desktop = null,
-        Func<IReadOnlyList<ChatSession.SessionWorktreeGrant>?>? worktreeGrantsSource = null)
+        Func<IReadOnlyList<ChatSession.SessionWorktreeGrant>?>? worktreeGrantsSource = null,
+        string? grantWorkspaceRoot = null)
     {
         _request = request;
         _sessionId = sessionId;
@@ -85,7 +87,8 @@ public partial class ApprovalRequestItem : ConversationItemBase
                 ? null
                 : new ExtensionRiskContext
                 {
-                    IsPathInScope = ApprovalModeMapper.InScopePredicate(paths, worktreeGrantsSource),
+                    IsPathInScope = ApprovalModeMapper.InScopePredicate(paths, worktreeGrantsSource,
+                        grantWorkspaceRoot),
                 };
             AsksEveryTime = ExtensionRisk.AlwaysAsks(raw, riskContext);
             NeedsSessionWideApproval = ExtensionRisk.NeedsSessionWideApproval(raw, riskContext);

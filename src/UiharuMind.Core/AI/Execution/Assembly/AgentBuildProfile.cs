@@ -62,8 +62,18 @@ public class AgentBuildProfile
     /// </summary>
     public string? CacheAffinity { get; init; }
 
-    /// <summary>绑定的工作目录;为空表示通用助手模式(文件/shell 工具落到沙箱目录)</summary>
+    /// <summary>绑定的工作目录（主工作区）;为空表示通用助手模式(文件/shell 工具落到沙箱目录)</summary>
     public string? WorkspacePath { get; init; }
+
+    /// <summary>
+    /// 活的有效工作目录来源：每次现取当前生效的 worktree 或主工作区（<c>ChatSession.EffectiveWorkingDirectory</c>）。
+    /// <b>不进 <see cref="AgentAssemblyFacts"/></b>——切换 worktree 不改系统提示与工具定义，前缀缓存不失效。
+    /// 为 null 时退回 <see cref="WorkspacePath"/>
+    /// </summary>
+    public Func<string>? EffectiveWorkingDirectorySource { get; init; }
+
+    /// <summary>派活者此刻激活的 worktree 根；子代理据此继承同一条工作目录（空串 = 主工作区）</summary>
+    public Func<string?>? ActiveWorktreeRootSource { get; init; }
 
     /// <summary>
     /// 子会话身份。非 null 表示这次装配的是一个<b>子代理</b>，
@@ -256,6 +266,8 @@ public class AgentBuildProfile
             IsAgentForm = session.IsAgentForm,
             // 群成员的工作区与权限档跟群走，现取、不存副本（GroupChatSessions.WorkspaceOf / PermissionOf）
             WorkspacePath = GroupChatSessions.WorkspaceOf(session),
+            EffectiveWorkingDirectorySource = () => session.EffectiveWorkingDirectory,
+            ActiveWorktreeRootSource = () => session.EffectiveWorktreeRoot(),
             SubAgent = session.IsSubSession
                 ? new SubAgentIdentity(session.ParentSessionId!, session.SubAgentType, session.SubAgentName, session.SubAgentRole)
                 : null,
@@ -375,10 +387,11 @@ public class AgentBuildProfile
     {
         string? workspace = GroupChatSessions.WorkspaceOf(session);
         string folder = OutputFolderNameOf(session);
-        return new AgentPathResolver(workspace, AgentOutputLayout.GetRoomAbsolutePath(folder),
+        return new AgentPathResolver(session.EffectiveWorkingDirectory, AgentOutputLayout.GetRoomAbsolutePath(folder),
             MemoryLayout.GetMemoryDirectory(workspace, folder),
             transcriptPath: SessionManager.TranscriptPathOf(session.SessionId),
-            worktreesRoot: WorktreeLayout.GetWorktreesRoot(workspace));
+            worktreesRoot: WorktreeLayout.GetWorktreesRoot(workspace),
+            workspaceRootSource: () => session.EffectiveWorkingDirectory);
     }
 
     /// <summary>
