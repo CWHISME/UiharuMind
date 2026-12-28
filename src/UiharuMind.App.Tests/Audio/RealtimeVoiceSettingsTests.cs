@@ -4,24 +4,34 @@ using UiharuMind.Features.Settings.Audio;
 
 namespace UiharuMind.App.Tests.Audio;
 
-/// <summary>实时语音判停档位的设置页数据：读配置、改即写回、可恢复默认，档位照旧映射到总静音</summary>
+/// <summary>实时语音判停静音滑条的设置页数据：读配置、改即写回、可恢复默认</summary>
 public class RealtimeVoiceSettingsTests
 {
     [Fact]
-    public void PresetChange_WritesBackToSettings_AndResetGoesBackToSteady()
+    public void SilenceChange_WritesBackToSettings_AndResetGoesBackToDefault()
     {
-        RealtimeVoiceSettingConfig settings = new() { CommitSilencePreset = ECommitSilencePreset.Fast };
+        RealtimeVoiceSettingConfig settings = new() { CommitSilenceMs = 600 };
         RealtimeVoiceSettingsViewData viewData = new(settings);
-        Assert.Equal((int)ECommitSilencePreset.Fast, viewData.CommitSilencePresetIndex);
-        Assert.True(viewData.IsCommitSilencePresetNotDefault);
+        Assert.Equal(600, viewData.CommitSilenceMs);
+        Assert.True(viewData.IsCommitSilenceNotDefault);
 
-        viewData.CommitSilencePresetIndex = (int)ECommitSilencePreset.Balanced;
-        Assert.Equal(ECommitSilencePreset.Balanced, settings.CommitSilencePreset);
-        Assert.Equal(900, settings.CommitSilenceMs); // 推导属性跟着档位走
+        viewData.CommitSilenceMs = 6000;
+        Assert.Equal(6000, settings.CommitSilenceMs);
+        Assert.Equal(5600, settings.CommitAfterSilenceMs);
+        Assert.True(viewData.IsCommitSilenceNotDefault);
 
-        viewData.ResetCommitSilencePresetCommand.Execute(null);
-        Assert.Equal(ECommitSilencePreset.Steady, settings.CommitSilencePreset);
-        Assert.False(viewData.IsCommitSilencePresetNotDefault);
+        viewData.ResetCommitSilenceCommand.Execute(null);
+        Assert.Equal(1200, settings.CommitSilenceMs);
+        Assert.False(viewData.IsCommitSilenceNotDefault);
+    }
+
+    [Fact]
+    public void SliderRange_ExposesConfigBounds()
+    {
+        RealtimeVoiceSettingsViewData viewData = new(new RealtimeVoiceSettingConfig());
+        Assert.Equal(RealtimeVoiceSettingConfig.CommitSilenceMinMs, viewData.CommitSilenceMinMs);
+        Assert.Equal(RealtimeVoiceSettingConfig.CommitSilenceMaxMs, viewData.CommitSilenceMaxMs);
+        Assert.Equal(RealtimeVoiceSettingConfig.CommitSilenceStepMs, viewData.CommitSilenceStepMs);
     }
 
     [Fact]

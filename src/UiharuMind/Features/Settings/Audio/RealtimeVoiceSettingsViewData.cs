@@ -11,7 +11,7 @@ using UiharuMind.Shared.Utils;
 namespace UiharuMind.Features.Settings.Audio;
 
 /// <summary>
-/// 实时语音的判停档位（总静音：快 600 / 均衡 900 / 稳 1200 ms）与 M3 语音打断开关。改一项即落盘，下次进入实时语音生效
+/// 实时语音的判停静音滑条（0.4–10 秒，默认 1.2 秒）与 M3 语音打断开关。改一项即落盘，下次进入实时语音生效
 /// </summary>
 public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposable
 {
@@ -20,7 +20,7 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
     private readonly IMessageService? _messages;
     private bool _fastModeConfirmed; // 确认框已过，避免回写时再弹
 
-    [ObservableProperty] private int _commitSilencePresetIndex;
+    [ObservableProperty] private double _commitSilenceMs;
     [ObservableProperty] private bool _bargeInEnabled;
     [ObservableProperty] private int _bargeInTimingIndex;
     [ObservableProperty] private bool _bargeInFastMode;
@@ -41,7 +41,7 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
         // 回填照常走属性：闸门关着，不会在打开设置页的瞬间把配置重写一遍
         using (_writeBack.BeginLoad())
         {
-            CommitSilencePresetIndex = (int)settings.CommitSilencePreset;
+            CommitSilenceMs = settings.CommitSilenceMs;
             BargeInEnabled = settings.BargeInMode == ERealtimeBargeInMode.VoiceWithHeadphones;
             BargeInTimingIndex = (int)settings.BargeInTiming;
             BargeInFastMode = settings.BargeInFastMode;
@@ -49,8 +49,21 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
         }
     }
 
-    /// <summary>是否不是默认的稳态档（单项恢复默认按钮显隐用）</summary>
-    public bool IsCommitSilencePresetNotDefault => CommitSilencePresetIndex != (int)ECommitSilencePreset.Steady;
+    /// <summary>静音滑条下限（毫秒）</summary>
+    public double CommitSilenceMinMs => RealtimeVoiceSettingConfig.CommitSilenceMinMs;
+
+    /// <summary>静音滑条上限（毫秒）</summary>
+    public double CommitSilenceMaxMs => RealtimeVoiceSettingConfig.CommitSilenceMaxMs;
+
+    /// <summary>静音滑条步长（毫秒）</summary>
+    public double CommitSilenceStepMs => RealtimeVoiceSettingConfig.CommitSilenceStepMs;
+
+    /// <summary>滑条右侧的秒数文案</summary>
+    public string CommitSilenceText => Loc.Text(LangKey.RealtimeSilenceValue, CommitSilenceMs / 1000.0);
+
+    /// <summary>是否不是默认静音时长（单项恢复默认按钮显隐用）</summary>
+    public bool IsCommitSilenceNotDefault =>
+        (int)Math.Round(CommitSilenceMs) != RealtimeVoiceSettingConfig.DefaultCommitSilenceMs;
 
     /// <summary>是否开启了语音打断（单项恢复默认按钮显隐用）</summary>
     public bool IsBargeInNotDefault => BargeInEnabled;
@@ -65,10 +78,11 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
     /// <summary>是否开启了极速打断（单项恢复默认按钮显隐用）</summary>
     public bool IsBargeInFastNotDefault => BargeInFastMode;
 
-    partial void OnCommitSilencePresetIndexChanged(int value)
+    partial void OnCommitSilenceMsChanged(double value)
     {
         _writeBack.Save();
-        OnPropertyChanged(nameof(IsCommitSilencePresetNotDefault));
+        OnPropertyChanged(nameof(CommitSilenceText));
+        OnPropertyChanged(nameof(IsCommitSilenceNotDefault));
     }
 
     partial void OnBargeInEnabledChanged(bool value)
@@ -129,9 +143,9 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
         }
     }
 
-    /// <summary>恢复默认档位（稳态）</summary>
+    /// <summary>恢复默认静音时长（1.2 秒）</summary>
     [RelayCommand]
-    private void ResetCommitSilencePreset() => CommitSilencePresetIndex = (int)ECommitSilencePreset.Steady;
+    private void ResetCommitSilence() => CommitSilenceMs = RealtimeVoiceSettingConfig.DefaultCommitSilenceMs;
 
     /// <summary>恢复默认打断方式（仅按钮，语音打断关闭）</summary>
     [RelayCommand]
@@ -147,8 +161,8 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
 
     private void Apply()
     {
-        _settings.CommitSilencePreset =
-            (ECommitSilencePreset)Math.Clamp(CommitSilencePresetIndex, 0, (int)ECommitSilencePreset.Steady);
+        _settings.CommitSilenceMs = (int)Math.Clamp(Math.Round(CommitSilenceMs),
+            RealtimeVoiceSettingConfig.CommitSilenceMinMs, RealtimeVoiceSettingConfig.CommitSilenceMaxMs);
         _settings.BargeInMode = BargeInEnabled
             ? ERealtimeBargeInMode.VoiceWithHeadphones
             : ERealtimeBargeInMode.ButtonOnly;

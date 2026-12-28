@@ -6918,16 +6918,10 @@ Enable it?</value>
         <value>Real-time voice response speed</value>
     </data>
     <data name="RealtimeSilencePresetDesc" xml:space="preserve">
-        <value>How long a pause counts as end of turn: faster reacts sooner but truncates pause-heavy sentences more often; steadier commits less early with a slightly slower first response. Takes effect on next real-time session.</value>
+        <value>How long a pause counts as end of turn: smaller values react sooner but truncate pause-heavy sentences more often; larger values commit less early at the cost of a slower first response. Freely adjustable from 0.4 to 10 s in 0.1 s steps, default 1.2 s. Takes effect on next real-time session.</value>
     </data>
-    <data name="RealtimeSilenceFast" xml:space="preserve">
-        <value>Fast (about 0.6 s)</value>
-    </data>
-    <data name="RealtimeSilenceBalanced" xml:space="preserve">
-        <value>Balanced (about 0.9 s)</value>
-    </data>
-    <data name="RealtimeSilenceSteady" xml:space="preserve">
-        <value>Steady (about 1.2 s)</value>
+    <data name="RealtimeSilenceValue" xml:space="preserve">
+        <value>{0:0.0} s</value>
     </data>
 
     <data name="RealtimeBargeIn" xml:space="preserve">

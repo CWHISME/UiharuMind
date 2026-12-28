@@ -10,7 +10,7 @@ using UiharuMind.Features.Audio;
 
 namespace UiharuMind.App.Tests.AI;
 
-/// <summary>实时语音 App 层：闸门互斥标志、配置默认档、停止失败仍释放闸门与文件锁</summary>
+/// <summary>实时语音 App 层：闸门互斥标志、配置默认静音、停止失败仍释放闸门与文件锁</summary>
 public class RealtimeVoiceTests
 {
     /// <summary>P1-1：session 停止/释放抛异常时，闸门与跨进程锁仍要释放，状态仍回 Idle 并通知</summary>
@@ -126,7 +126,6 @@ public class RealtimeVoiceTests
     public void Settings_DefaultPreset_MapsToSteadySilence()
     {
         RealtimeVoiceSettingConfig settings = new();
-        Assert.Equal(ECommitSilencePreset.Steady, settings.CommitSilencePreset);
         Assert.Equal(1200, settings.CommitSilenceMs);
         Assert.Equal(400, settings.VadMinSilenceMs);
         Assert.Equal(150, settings.VadMinSpeechMs);
@@ -138,12 +137,15 @@ public class RealtimeVoiceTests
     }
 
     [Theory]
-    [InlineData(ECommitSilencePreset.Fast, 600)]
-    [InlineData(ECommitSilencePreset.Balanced, 900)]
-    [InlineData(ECommitSilencePreset.Steady, 1200)]
-    public void Settings_Preset_MapsToTotalSilence(ECommitSilencePreset preset, int expected)
+    [InlineData(400, 400)]
+    [InlineData(1200, 1200)]
+    [InlineData(6000, 6000)]
+    [InlineData(10_000, 10_000)]
+    [InlineData(100, 400)]
+    [InlineData(20_000, 10_000)]
+    public void Settings_CommitSilence_ClampsToSliderRange(int requested, int expected)
     {
-        RealtimeVoiceSettingConfig settings = new() { CommitSilencePreset = preset };
+        RealtimeVoiceSettingConfig settings = new() { CommitSilenceMs = requested };
         Assert.Equal(expected, settings.CommitSilenceMs);
     }
 
@@ -154,14 +156,16 @@ public class RealtimeVoiceTests
         Assert.Equal(ERealtimeProviderScope.LocalWithRemoteFallback, settings.ProviderScope);
     }
 
-    // P0#1：追加静音 = 总静音 − VAD 边界，三档必须不同，且不再重复计入 VAD 边界
+    // P0#1：追加静音 = 总静音 − VAD 边界，不再重复计入 VAD 边界
     [Theory]
-    [InlineData(ECommitSilencePreset.Fast, 200)]
-    [InlineData(ECommitSilencePreset.Balanced, 500)]
-    [InlineData(ECommitSilencePreset.Steady, 800)]
-    public void Settings_CommitAfterSilence_IsTotalMinusVadBoundary(ECommitSilencePreset preset, int expected)
+    [InlineData(600, 200)]
+    [InlineData(900, 500)]
+    [InlineData(1200, 800)]
+    [InlineData(6000, 5600)]
+    [InlineData(10_000, 9600)]
+    public void Settings_CommitAfterSilence_IsTotalMinusVadBoundary(int silenceMs, int expected)
     {
-        RealtimeVoiceSettingConfig settings = new() { CommitSilencePreset = preset };
+        RealtimeVoiceSettingConfig settings = new() { CommitSilenceMs = silenceMs };
         Assert.Equal(expected, settings.CommitAfterSilenceMs);
     }
 }

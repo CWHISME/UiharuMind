@@ -192,20 +192,19 @@ public class SaveUtilitySourceGenGuardTests
     /// <summary>
     /// 实时语音档位要能在设置页落盘：类型漏登记 SaveJsonContext 时 Save 会抛
     /// 「JsonTypeInfo metadata ... was not provided」（真机日志里踩过），读则只回落默认值。
-    /// 推导属性（CommitSilenceMs / CommitAfterSilenceMs）不进文件
+    /// 推导属性（CommitAfterSilenceMs）不进文件
     /// </summary>
     [Fact]
     public void RealtimeVoiceSettingConfig_RoundTrips_ViaSourceGen()
     {
-        RealtimeVoiceSettingConfig setting = new() { CommitSilencePreset = ECommitSilencePreset.Steady };
+        RealtimeVoiceSettingConfig setting = new() { CommitSilenceMs = 6000 };
 
         string json = SaveUtility.SaveToString<RealtimeVoiceSettingConfig>(setting);
         RealtimeVoiceSettingConfig restored = SaveUtility.LoadFromString<RealtimeVoiceSettingConfig>(json,
             SaveUtility.SaveJsonOptions);
 
-        Assert.Equal(ECommitSilencePreset.Steady, restored.CommitSilencePreset);
-        Assert.Equal(1200, restored.CommitSilenceMs);
-        Assert.DoesNotContain(nameof(RealtimeVoiceSettingConfig.CommitSilenceMs), json);
+        Assert.Equal(6000, restored.CommitSilenceMs);
+        Assert.Contains(nameof(RealtimeVoiceSettingConfig.CommitSilenceMs), json);
         Assert.DoesNotContain(nameof(RealtimeVoiceSettingConfig.CommitAfterSilenceMs), json);
     }
 }

@@ -3,16 +3,33 @@ using UiharuMind.Core.Configs;
 
 namespace UiharuMind.Core.AI.Audio;
 
-/// <summary>实时语音对话的判停/VAD/回退参数。设置页只暴露响应快慢三档（<see cref="CommitSilencePreset"/>），其余供配置文件手调。</summary>
+/// <summary>实时语音对话的判停/VAD/回退参数。设置页只暴露响应快慢滑条（<see cref="CommitSilenceMs"/>），其余供配置文件手调。</summary>
 public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig>
 {
-    /// <summary>提交静音档位：快 600 / 均衡 900 / 稳 1200 ms（总静音；默认稳）</summary>
-    public ECommitSilencePreset CommitSilencePreset { get; set; } = ECommitSilencePreset.Steady;
+    /// <summary>提交静音下限（毫秒）</summary>
+    public const int CommitSilenceMinMs = 400;
+
+    /// <summary>提交静音上限（毫秒）</summary>
+    public const int CommitSilenceMaxMs = 10_000;
+
+    /// <summary>提交静音步长（毫秒）</summary>
+    public const int CommitSilenceStepMs = 100;
+
+    /// <summary>提交静音默认值（毫秒）</summary>
+    public const int DefaultCommitSilenceMs = 1200;
+
+    private int _commitSilenceMs = DefaultCommitSilenceMs; //当前总提交静音
+
+    /// <summary>总提交静音（毫秒）：说完后等多久算这段说完，设置页滑条可调</summary>
+    public int CommitSilenceMs
+    {
+        get => _commitSilenceMs;
+        set => _commitSilenceMs = Math.Clamp(value, CommitSilenceMinMs, CommitSilenceMaxMs);
+    }
 
     /// <summary>
     /// VAD 静音边界之后客户端追加的静音（毫秒）= 总提交静音 − VAD 静音边界。
-    /// VAD 发 SpeechEnded 前已等过 VadMinSilenceMs，这里只补差额，三档才真正生效：
-    /// Fast=200 / Balanced=500 / Steady=800；不重复计入 VAD 边界。
+    /// VAD 发 SpeechEnded 前已等过 VadMinSilenceMs，这里只补差额，滑条各值才真正生效；不重复计入 VAD 边界。
     /// </summary>
     [JsonIgnore]
     public int CommitAfterSilenceMs => Math.Max(20, CommitSilenceMs - VadMinSilenceMs);
@@ -178,28 +195,6 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
 
     /// <summary>回声探针判定「仍在说话」的块电平阈值（0..1 RMS）</summary>
     public float BargeInProbeLevel { get; set; } = 0.004f;
-
-    /// <summary>当前档位对应的总提交静音（毫秒）</summary>
-    [JsonIgnore]
-    public int CommitSilenceMs => CommitSilencePreset switch
-    {
-        ECommitSilencePreset.Fast => 600,
-        ECommitSilencePreset.Steady => 1200,
-        _ => 900
-    };
-}
-
-/// <summary>提交静音档位</summary>
-public enum ECommitSilencePreset
-{
-    /// <summary>快：600 ms</summary>
-    Fast,
-
-    /// <summary>均衡：900 ms</summary>
-    Balanced,
-
-    /// <summary>稳：1200 ms</summary>
-    Steady
 }
 
 /// <summary>识别来源</summary>

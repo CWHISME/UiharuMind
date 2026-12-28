@@ -6,17 +6,17 @@
              x:Class="UiharuMind.Features.Settings.Audio.RealtimeVoiceSettingsView"
              x:DataType="audio:RealtimeVoiceSettingsViewData">
     <StackPanel>
-        <!-- ComboBox 的顺序与 ECommitSilencePreset 枚举一一对应（Fast / Balanced / Steady） -->
         <controls:SettingsRow Header="{loc:Loc RealtimeSilencePreset}"
                               Description="{loc:Loc RealtimeSilencePresetDesc}"
-                              ResetCommand="{Binding ResetCommitSilencePresetCommand}"
-                              ResetVisible="{Binding IsCommitSilencePresetNotDefault}">
+                              ResetCommand="{Binding ResetCommitSilenceCommand}"
+                              ResetVisible="{Binding IsCommitSilenceNotDefault}">
             <controls:SettingsRow.Field>
-                <ComboBox SelectedIndex="{Binding CommitSilencePresetIndex}" MinWidth="220" VerticalAlignment="Center">
-                    <ComboBoxItem Content="{loc:Loc RealtimeSilenceFast}" />
-                    <ComboBoxItem Content="{loc:Loc RealtimeSilenceBalanced}" />
-                    <ComboBoxItem Content="{loc:Loc RealtimeSilenceSteady}" />
-                </ComboBox>
+                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                    <Slider Width="180" Minimum="{Binding CommitSilenceMinMs}" Maximum="{Binding CommitSilenceMaxMs}"
+                            TickFrequency="{Binding CommitSilenceStepMs}" IsSnapToTickEnabled="True"
+                            Value="{Binding CommitSilenceMs, Mode=TwoWay}" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding CommitSilenceText}" Width="64" VerticalAlignment="Center" />
+                </StackPanel>
             </controls:SettingsRow.Field>
         </controls:SettingsRow>
         <controls:SettingsRow Header="{loc:Loc RealtimeBargeIn}"

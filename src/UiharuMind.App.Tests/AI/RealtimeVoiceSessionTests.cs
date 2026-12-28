@@ -2103,7 +2103,7 @@ public class RealtimeVoiceSessionTests
         return await EnterSpeakingAsync(replyText, h =>
         {
             h.Settings.BargeInTiming = ERealtimeBargeInTiming.AfterRecognition;
-            h.Settings.CommitSilencePreset = ECommitSilencePreset.Fast; // 边界后 200 ms 即提交，缩短用例耗时
+            h.Settings.CommitSilenceMs = 600; // 边界后 200 ms 即提交，缩短用例耗时
             configure?.Invoke(h);
         });
     }
@@ -2217,7 +2217,7 @@ public class RealtimeVoiceSessionTests
         Harness h = new(true, false);
         h.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
         h.Settings.BargeInTiming = ERealtimeBargeInTiming.AfterRecognition;
-        h.Settings.CommitSilencePreset = ECommitSilencePreset.Fast;
+        h.Settings.CommitSilenceMs = 600;
         h.FallbackProvider.TranscribedText = "测试识别";
         h.Binding.ReplyChunks = ["今天天气真不错"];
         h.Binding.HoldReply = true; // 钉在 Thinking

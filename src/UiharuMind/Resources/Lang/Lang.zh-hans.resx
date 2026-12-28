@@ -6913,16 +6913,10 @@
         <value>实时语音响应速度</value>
     </data>
     <data name="RealtimeSilencePresetDesc" xml:space="preserve">
-        <value>说完后等多久算这段说完：快更跟手，但停顿多的句子更容易被截断；稳更少误提交，首响应略慢。下次进入实时语音生效。</value>
+        <value>说完后等多久算这段说完：数值越小越跟手，但停顿多的句子更容易被截断；数值越大越少误提交，首响应越慢。可在 0.4–10 秒间以 0.1 秒为单位自由调节，默认 1.2 秒。下次进入实时语音生效。</value>
     </data>
-    <data name="RealtimeSilenceFast" xml:space="preserve">
-        <value>快（约 0.6 秒）</value>
-    </data>
-    <data name="RealtimeSilenceBalanced" xml:space="preserve">
-        <value>均衡（约 0.9 秒）</value>
-    </data>
-    <data name="RealtimeSilenceSteady" xml:space="preserve">
-        <value>稳（约 1.2 秒）</value>
+    <data name="RealtimeSilenceValue" xml:space="preserve">
+        <value>{0:0.0} 秒</value>
     </data>
 
     <data name="RealtimeBargeIn" xml:space="preserve">
