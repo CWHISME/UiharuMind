@@ -1,3 +1,4 @@
+using System.Globalization;
 using UiharuMind.Core.Core.SimpleLog;
 
 namespace UiharuMind.Core.AI.Audio;
@@ -17,6 +18,7 @@ public sealed class AudioCppProvider : IAudioProvider, IStreamingTranscriber, IS
     private OpenAiCompatibleAudioClient? _client; //随 server 地址换，共用 _http，换掉不影响在途请求
 
     private const string StreamingFormatProbeText = "嗯"; //探测只为一字出 WAV 头，越短越快
+    private const string FallbackAsrMaxTokens = "8192"; //spec 没给上限时的兜底：带时间戳/说话人标记的输出容易顶到模型默认上限
 
     /// <summary>
     /// 走应用档案的那一个：朗读、听写、语音模型页签与智能体合成共用（第一次用才建）
@@ -64,7 +66,7 @@ public sealed class AudioCppProvider : IAudioProvider, IStreamingTranscriber, IS
         AudioCppFamily? family = _engine.Models.GetFamily(model);
         float speed = request.Speed ?? 1f;
         bool native = speed != 1f && family?.AcceptsSpeed == true;
-        Dictionary<string, string> options = TunedOptions(model, family);
+        Dictionary<string, string> options = TunedOptions(model, family, _engine.Settings);
         if (!string.IsNullOrWhiteSpace(request.Instruction) && family?.InstructionOption is { } option)
             options[option] = request.Instruction;
         AudioSynthesisResult result = await client.SynthesizeAsync(model.Id, request.Text, voice, EAudioFormat.Wav,
@@ -79,7 +81,7 @@ public sealed class AudioCppProvider : IAudioProvider, IStreamingTranscriber, IS
             ? _engine.Models.Resolve(EAudioCppTask.Asr)
             : FindModel(request.Model, EAudioCppTask.Asr);
         OpenAiCompatibleAudioClient client = await GetClientAsync(model, cancellationToken).ConfigureAwait(false);
-        Dictionary<string, string> options = TunedOptions(model, _engine.Models.GetFamily(model));
+        Dictionary<string, string> options = AsrOptions(model, _engine.Models.GetFamily(model), _engine.Settings);
         if (options.Count == 0)
             return await client.TranscribeAsync(model.Id, request.Audio, request.Format, cancellationToken)
                 .ConfigureAwait(false);
@@ -98,11 +100,25 @@ public sealed class AudioCppProvider : IAudioProvider, IStreamingTranscriber, IS
         }
     }
 
+    // 识别请求的参数：声明了 max_tokens 的家族按 spec 上限兜底（没给上限用宽裕值），用户改过的值优先
+    internal static Dictionary<string, string> AsrOptions(AudioCppModelEntry model, AudioCppFamily? family,
+        AudioCppSettingConfig settings)
+    {
+        Dictionary<string, string> options = TunedOptions(model, family, settings);
+        if (family?.RequestOptions.FirstOrDefault(x => x.Name == "max_tokens") is { } option &&
+            !options.ContainsKey("max_tokens"))
+            options["max_tokens"] = option.Max is { } max && max >= 1 && max <= int.MaxValue
+                ? ((int)max).ToString(CultureInfo.InvariantCulture)
+                : FallbackAsrMaxTokens;
+        return options;
+    }
+
     // 用户在参数窗里改过的；spec 已不认的（引擎升级后改了名）不发，免得 server 整个请求报错
-    private Dictionary<string, string> TunedOptions(AudioCppModelEntry model, AudioCppFamily? family)
+    internal static Dictionary<string, string> TunedOptions(AudioCppModelEntry model, AudioCppFamily? family,
+        AudioCppSettingConfig settings)
     {
         Dictionary<string, string> options = new(StringComparer.Ordinal);
-        if (family == null || _engine.Settings.ModelOptions.GetValueOrDefault(model.Id) is not { } tuned) return options;
+        if (family == null || settings.ModelOptions.GetValueOrDefault(model.Id) is not { } tuned) return options;
         foreach ((string name, string value) in tuned)
             if (family.Accepts(name))
                 options[name] = value;
@@ -169,7 +185,7 @@ public sealed class AudioCppProvider : IAudioProvider, IStreamingTranscriber, IS
     private Dictionary<string, string> StreamingOptions(AudioCppModelEntry model, AudioCppFamily family,
         string? instruction)
     {
-        Dictionary<string, string> options = TunedOptions(model, family);
+        Dictionary<string, string> options = TunedOptions(model, family, _engine.Settings);
         if (family.Family == "voxcpm2") options["retry_badcase"] = "false";
         if (!string.IsNullOrWhiteSpace(instruction) && family.InstructionOption is { } option)
             options[option] = instruction;

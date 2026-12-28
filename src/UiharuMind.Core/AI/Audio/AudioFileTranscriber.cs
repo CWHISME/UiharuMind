@@ -42,7 +42,8 @@ public interface IAudioFileReader : IDisposable
 
 /// <summary>
 /// 把音频文件转成文字（智能体用）：解成 16 kHz 单声道，按停顿切段逐段识别——段的起止就是字幕的时间轴，
-/// 与用哪家识别无关。字幕模式切得短（一段一两句），纯文字模式切得长（少发几次请求）。
+/// 与用哪家识别无关。统一切成 1.5–8 秒的短段（一段一两句），既给字幕用，也避免单次请求的输出过长
+/// 触发模型的 max_tokens 上限；是否导出 SRT 只由调用方的 subtitles 决定。
 /// 文件按窗口流式读，窗口之间留一点重叠给切段，长音频不整段进内存、也没有时长上限
 /// </summary>
 public sealed class AudioFileTranscriber
@@ -79,7 +80,7 @@ public sealed class AudioFileTranscriber
     /// 识别
     /// </summary>
     /// <param name="path">音频文件（wav / mp3 / flac）</param>
-    /// <param name="subtitles">切成字幕长短的段</param>
+    /// <param name="subtitles">是否额外导出带分段时间戳的 SRT；切段策略不变</param>
     /// <param name="cancellationToken">取消</param>
     /// <param name="progress">逐段进度；总量事先未知，Done 报已处理的音频秒数</param>
     /// <returns>结果</returns>
@@ -114,7 +115,7 @@ public sealed class AudioFileTranscriber
                     ? pending.Count
                     : Math.Max(0, pending.Count - overlapSamples);
                 float[] samples = pending.ToArray();
-                IReadOnlyList<AudioSpan> spans = Split(samples, subtitles);
+                IReadOnlyList<AudioSpan> spans = Split(samples);
                 int processed = 0;
                 foreach (AudioSpan span in spans)
                 {
@@ -149,10 +150,8 @@ public sealed class AudioFileTranscriber
         return new Transcript(segments, At(offset + pending.Count), false);
     }
 
-    private static IReadOnlyList<AudioSpan> Split(float[] samples, bool subtitles) =>
-        subtitles
-            ? SpeechSegmenter.Split(samples, SampleRate, TimeSpan.FromSeconds(1.5), TimeSpan.FromSeconds(8))
-            : SpeechSegmenter.Split(samples, SampleRate, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30));
+    private static IReadOnlyList<AudioSpan> Split(float[] samples) =>
+        SpeechSegmenter.Split(samples, SampleRate, TimeSpan.FromSeconds(1.5), TimeSpan.FromSeconds(8));
 
     private static TimeSpan At(long sample) => TimeSpan.FromSeconds(sample / (double)SampleRate);
 }

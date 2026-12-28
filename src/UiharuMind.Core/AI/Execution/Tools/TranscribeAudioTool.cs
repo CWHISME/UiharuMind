@@ -33,13 +33,13 @@ public static class TranscribeAudioTool
         return ToolJson.CreateFunction(
             async ([Description("音频文件的路径（wav、mp3 或 flac）。")]
                     string path,
-                    [Description("同时写出带分段时间戳的 SRT 字幕。")]
+                    [Description("同时写出带分段时间戳的 SRT 字幕。文本切段方式不变。")]
                     bool subtitles = false,
                     CancellationToken cancellationToken = default) =>
                 await TranscribeAsync(paths, transcriber, path, subtitles, cancellationToken).ConfigureAwait(false),
             ToolName,
             "把音频文件中的语音转写成文字，可选带 SRT 字幕。" +
-            "长音频会按窗口分段处理，没有时长限制。" +
+            "长音频整文件传入即可，内部自动按停顿分段处理，没有时长限制，不用预先拆分。" +
             "视频请先提取音频（如 ffmpeg -i in.mp4 -vn -ac 1 out.wav）。");
     }
 

@@ -53,11 +53,12 @@ public sealed class TranscribeAudioToolTests : IDisposable
     }
 
     [Fact]
-    public async Task PlainMode_SendsFewerLongerPieces()
+    public async Task PlainMode_UsesShortSegments_WithoutWritingSrt()
     {
         await Invoke("talk.wav", subtitles: false, [.. Speech(3), .. Silence(1), .. Speech(3), .. Silence(1), .. Speech(3)]);
 
-        Assert.Single(_sentLengths); //11 秒不到 30 秒上限，一次送完
+        Assert.True(_sentLengths.Count > 1); //与字幕模式一样按短段切，避免单次输出过长
+        Assert.All(_sentLengths, x => Assert.True(x <= 8 * Rate));
         Assert.False(File.Exists(Path.Combine(_root, "draft", "transcripts", "talk.srt")));
     }
 
@@ -114,7 +115,7 @@ public sealed class TranscribeAudioToolTests : IDisposable
     [Fact]
     public async Task ContinuousSpeech_WithSmallWindow_StillProgresses()
     {
-        // 全是语音、没有静音可下刀：段长卡在 maxLength=30s，窗口比它小，
+        // 全是语音、没有静音可下刀：段长卡在 maxLength=8s，窗口比它小，
         // 每个候选段的 End 都越过重叠边界。不能让待处理区无限涨，也不能丢文本。
         float[] audio = Speech(40);
         List<int> sent = [];

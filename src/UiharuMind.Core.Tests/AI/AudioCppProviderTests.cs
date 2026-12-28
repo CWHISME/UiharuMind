@@ -155,6 +155,24 @@ public class AudioCppProviderTests : IDisposable
     }
 
     [Fact]
+    public void AsrOptions_GivesMaxTokensUpToSpecLimit_UnlessUserOverrode()
+    {
+        AudioCppModelEntry model = new("moss-a", "moss_transcribe_diarize", "/models/m.gguf", "asr");
+        AudioCppFamily noMax = Family("moss_transcribe_diarize", IntOption("max_tokens"));
+        AudioCppFamily withMax = Family("moss_transcribe_diarize", IntOption("max_tokens", 16384));
+        AudioCppFamily without = Family("moonshine_asr", IntOption("num_beams"));
+
+        Assert.Equal("8192", AudioCppProvider.AsrOptions(model, noMax, _settings)["max_tokens"]);
+        Assert.Equal("16384", AudioCppProvider.AsrOptions(model, withMax, _settings)["max_tokens"]);
+        Assert.False(AudioCppProvider.AsrOptions(model, without, _settings).ContainsKey("max_tokens"));
+
+        _settings.ModelOptions["moss-a"] = new() { ["max_tokens"] = "2048", ["unknown"] = "1" };
+        Dictionary<string, string> tuned = AudioCppProvider.AsrOptions(model, withMax, _settings);
+        Assert.Equal("2048", tuned["max_tokens"]);
+        Assert.False(tuned.ContainsKey("unknown"));
+    }
+
+    [Fact]
     public async Task NoEngineInstalled_FailsAsNotReady()
     {
         using AudioCppEngine engine = CreateEngine(installed: false);
@@ -230,6 +248,13 @@ public class AudioCppProviderTests : IDisposable
 
         Assert.Equal(expected, engine.Models.Resolve(EAudioCppTask.Tts, language).Id);
     }
+
+    private static AudioCppFamily Family(string family, params AudioCppOption[] options) => new(
+        family, EAudioCppTask.Asr, family, "", "supported", [], ["asr"], ["offline"], [], [],
+        "", false, [], options);
+
+    private static AudioCppOption IntOption(string name, double? max = null) =>
+        new(name, EAudioCppOptionType.Integer, "", null, 1, max, []);
 
     private static string Spec(string family, params string[] languages) =>
         "{\"family\":\"" + family + "\",\"category\":\"tts\",\"languages\":[" +
