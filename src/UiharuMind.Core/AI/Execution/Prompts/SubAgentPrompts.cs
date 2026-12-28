@@ -84,7 +84,7 @@ public static class SubAgentPrompts
             - 事情的前提、目标或方案本身有问题时，直接指出并问回去，不要只顺着做。
             - 事情里没给的信息不要猜着补。缺什么就说缺什么——可以先做能做的部分，也可以直接停下来问回去。
             - 交终版结论时先给结论、再给依据（路径、链接、原文）——评审、调研或设计优先将报告写入文件；讨论轮里不必套这个格式。
-            - 每一轮收尾时的信息不要跟 SendMessage 发送过的内容重复(否则会导致 {SubAgentTool.ParentInterjectionPrefix} 连续收到双份同样内容)。
+            - 每一轮收尾时的正文禁止与 SendMessage 工具发送的内容重复，因为最后收尾正文也会自动发给 {SubAgentTool.ParentInterjectionPrefix}。
         """;
 
     /// <summary>「你可以主动联系主代理」那条，只进通用档（脑不反问）</summary>

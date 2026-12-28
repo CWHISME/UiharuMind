@@ -48,6 +48,7 @@ public static class AgentToolPrompts
         {
             // 文件内容不展开:实机见过模型把 "$DRAFT/x.png" 写进 Python 脚本(含引号 heredoc 写完即跑),跑起来才发现是字面量
             sb.Append($"- 草稿目录 {draftToken}{(forSubAgent ? "（与派活者共用）" : string.Empty)}：免审批写入。" +
+                      "草稿目录也不要直接平铺乱放，否则会让以后的你混淆。可使用规范格式：「主题/你的文件」。" +
                       "测试、验证用的临时脚本，以及不该进项目的中间文件都可以放这里，不要散进项目——但是避免把大文件复制到这里，因为这里是在用户的C盘。");
             // 图片用裸图:渲染库给图片设了 HRef,点得开;别的文件套图片语法只会显示成一张坏图
             sb.AppendLine(forSubAgent
@@ -96,7 +97,7 @@ public static class AgentToolPrompts
                 "- 文件系统层面的操作——移动、改名、删除、新建目录——用 `Shell` 做。");
             // 刻意不举 cat/sed/awk 这些具体命令:框架按平台解析 shell(bash/sh/PowerShell/cmd 四种),
             sb.AppendLine(
-                "- 文件内容的搜索、读写走内置文件工具：UiharuMind 为你提供方便的 `Glob`、`Grep` 搜索、`Read` 读取，`Edit` 修改（每次改动可见、可审计）工具。");
+                "- 如无特殊需求，不要使用 Shell 的搜索，文件内容的搜索、读写走内置文件工具：UiharuMind 为你提供方便的 `Glob`、`Grep` 搜索、`Read` 读取，`Edit` 修改（每次改动可见、可审计）工具。");
             sb.AppendLine("搜索工具：命中数量过多时，会自动生成搜索地图，方便你逐步缩小范围；");
             sb.AppendLine("读取工具：自动处理字符编码问题，并提供了大纲模式方便查看文件结构；");
             sb.AppendLine("编辑工具：提供了三种匹配模式方便替换，当你感觉可能会抄错的时候，请优先使用工具提供的两种正则匹配模式而非精确文本替换。");
