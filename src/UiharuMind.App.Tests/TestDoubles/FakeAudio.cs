@@ -211,7 +211,34 @@ internal sealed class FakeAudioOutput : IAudioOutput
         Muted = muted;
     }
 
-    public void Clear() => ClearCount++;
+    /// <summary>当前是否暂停（延迟打断：起音只暂停朗读）</summary>
+    public bool Paused { get; private set; }
+
+    /// <summary>Pause 调用次数</summary>
+    public int PauseCount { get; private set; }
+
+    /// <summary>Resume 调用次数</summary>
+    public int ResumeCount { get; private set; }
+
+    public void Pause()
+    {
+        if (Paused) return;
+        Paused = true;
+        PauseCount++;
+    }
+
+    public void Resume()
+    {
+        if (!Paused) return;
+        Paused = false;
+        ResumeCount++;
+    }
+
+    public void Clear()
+    {
+        ClearCount++;
+        Paused = false;
+    }
 
     public ValueTask DisposeAsync()
     {

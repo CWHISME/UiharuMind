@@ -11,7 +11,9 @@ internal sealed partial class RealtimeVoiceSession
     /// <summary>手动打断：按固定顺序清理——过期 → 静音 → 停合成 → 取消 Agent 轮 → 回听</summary>
     public async Task RequestInterruptAsync()
     {
-        if (_state is not (ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking)) return;
+        bool deferred;
+        lock (_turnGate) deferred = _deferredTurn;
+        if (_state is not (ERealtimeVoiceState.Thinking or ERealtimeVoiceState.Speaking) && !deferred) return;
         int gen = Volatile.Read(ref _generation);
         try
         {

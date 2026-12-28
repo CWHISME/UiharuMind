@@ -53,6 +53,7 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
     private float _playbackSpeed = 1f; //残差语速，设给播放器 WSOLA
     private int _clearCount; // Clear 次数：等排空的一方据此提前退出
     private int _enqueueActive; // 正在入队的调用数（可能阻塞在满队列上）
+    private bool _paused; // 暂停中：播放器停转，队列与位置保留
     private volatile bool _disposed;
 
     /// <summary></summary>
@@ -173,10 +174,19 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
             cancellationToken.ThrowIfCancellationRequested();
             if (Volatile.Read(ref _clearCount) != startClears) return; // 被 Clear 打断：已静音，无尾音可等
             bool drained;
+            bool paused;
             lock (_gate)
             {
                 if (_disposed) return;
+                paused = _paused;
                 drained = _provider.SamplesAvailable == 0 && _provider.Position >= _provider.TotalSamplesEnqueued;
+            }
+            if (paused)
+            {
+                // 暂停期间队列不会排空，也不该按超时收尾；等恢复后再重新计时
+                await Task.Delay(20, cancellationToken).ConfigureAwait(false);
+                deadline = Environment.TickCount64 + (long)(Backlog + TailDrain + DrainGrace).TotalMilliseconds;
+                continue;
             }
             if (drained) break;
             if (Environment.TickCount64 >= deadline)
@@ -199,7 +209,29 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
         }
     }
 
-    /// <summary>立刻静音并丢弃未播内容；设备保持打开。不取 _gate：入队阻塞在满队列上时也要能立刻返回并把它叫醒</summary>
+    /// <summary>暂停播放并保留队列与播放位置</summary>
+    public void Pause()
+    {
+        lock (_gate)
+        {
+            if (_disposed || _paused) return;
+            _paused = true;
+            _player.Pause();
+        }
+    }
+
+    /// <summary>从暂停位置继续播放</summary>
+    public void Resume()
+    {
+        lock (_gate)
+        {
+            if (_disposed || !_paused) return;
+            _paused = false;
+            _player.Play();
+        }
+    }
+
+    /// <summary>立刻静音并丢弃未播内容；暂停状态一并解除。先 Reset 叫醒可能阻塞在满队列上的入队调用，再切回播放</summary>
     public void Clear()
     {
         Interlocked.Increment(ref _clearCount);
@@ -210,6 +242,12 @@ internal sealed class SoundFlowAudioOutput : IAudioOutput
         catch (ObjectDisposedException)
         {
             // 已经收尾
+        }
+        lock (_gate)
+        {
+            if (_disposed || !_paused) return;
+            _paused = false;
+            _player.Play();
         }
     }
 

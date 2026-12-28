@@ -23,6 +23,8 @@ internal sealed partial class RealtimeVoiceSession
                 if (gen != Volatile.Read(ref _generation)) return;
                 if (string.IsNullOrWhiteSpace(sentence)) continue;
 
+                await WaitWhileSpeakPausedAsync(gen, cancellationToken).ConfigureAwait(false);
+                if (gen != Volatile.Read(ref _generation)) return;
                 bool ok = await SynthesizeAndEnqueueAsync(sentence, gen, cancellationToken).ConfigureAwait(false);
                 if (gen != Volatile.Read(ref _generation)) return;
                 if (!ok)
@@ -35,6 +37,8 @@ internal sealed partial class RealtimeVoiceSession
                 }
             }
 
+            if (gen != Volatile.Read(ref _generation)) return;
+            await WaitWhileSpeakPausedAsync(gen, cancellationToken).ConfigureAwait(false);
             if (gen != Volatile.Read(ref _generation)) return;
             Volatile.Write(ref _replyChunksDone, true); // 队尾 drain 期间 M3 不判抢话
             if (_output != null) await _output.WaitDrainedAsync(cancellationToken).ConfigureAwait(false);
@@ -58,6 +62,23 @@ internal sealed partial class RealtimeVoiceSession
     private void FinishSpeaking(int gen)
     {
         if (gen != Volatile.Read(ref _generation)) return;
+        bool deferredListening;
+        lock (_turnGate)
+        {
+            deferredListening = _deferredTurn;
+            if (deferredListening)
+            {
+                // 旧轮已自然播完：Listening 话轮继续，不切 Idle、不走忙态候选接续
+                _deferredOldTurnFinished = true;
+                ResetSpeakPauseLocked();
+            }
+        }
+        if (deferredListening)
+        {
+            try { _output?.Resume(); }
+            catch (Exception e) { Log.Warning($"Realtime output resume failed: {e.Message}"); }
+            return;
+        }
         byte[]? seed = null;
         bool endedByVad = false;
         string reference = "";
@@ -108,6 +129,8 @@ internal sealed partial class RealtimeVoiceSession
             await foreach (AudioChunk chunk in _speechChunks
                                .SynthesizeAsync(tts, request, allowStreaming, cancellationToken).ConfigureAwait(false))
             {
+                if (gen != Volatile.Read(ref _generation)) return false;
+                await WaitWhileSpeakPausedAsync(gen, cancellationToken).ConfigureAwait(false);
                 if (gen != Volatile.Read(ref _generation)) return false;
                 if (!sentenceNoted)
                 {

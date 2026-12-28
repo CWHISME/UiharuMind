@@ -65,6 +65,29 @@ public class RealtimeVoiceSettingsTests
     }
 
     [Fact]
+    public void BargeInTiming_WriteBackAndReset_DisablesFastModeToggle()
+    {
+        RealtimeVoiceSettingConfig settings = new();
+        RealtimeVoiceSettingsViewData viewData = new(settings);
+        Assert.Equal((int)ERealtimeBargeInTiming.Immediate, viewData.BargeInTimingIndex);
+        Assert.False(viewData.IsBargeInTimingNotDefault);
+        Assert.False(viewData.IsBargeInFastEnabled); // 语音打断没开时极速打断不可用
+
+        viewData.BargeInEnabled = true;
+        Assert.True(viewData.IsBargeInFastEnabled);
+
+        viewData.BargeInTimingIndex = (int)ERealtimeBargeInTiming.AfterRecognition;
+        Assert.Equal(ERealtimeBargeInTiming.AfterRecognition, settings.BargeInTiming);
+        Assert.True(viewData.IsBargeInTimingNotDefault);
+        Assert.False(viewData.IsBargeInFastEnabled); // 延迟打断下极速打断不适用
+
+        viewData.ResetBargeInTimingCommand.Execute(null);
+        Assert.Equal(ERealtimeBargeInTiming.Immediate, settings.BargeInTiming);
+        Assert.False(viewData.IsBargeInTimingNotDefault);
+        Assert.True(viewData.IsBargeInFastEnabled);
+    }
+
+    [Fact]
     public void BargeInFastMode_RequiresConfirmation_CancelKeepsSettings()
     {
         RealtimeVoiceSettingConfig settings = new();

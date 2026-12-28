@@ -27,13 +27,25 @@
                 <ToggleSwitch IsChecked="{Binding BargeInEnabled}" VerticalAlignment="Center" />
             </controls:SettingsRow.Field>
         </controls:SettingsRow>
+        <controls:SettingsRow Header="{loc:Loc RealtimeBargeInTiming}"
+                              Description="{loc:Loc RealtimeBargeInTimingDesc}"
+                              ResetCommand="{Binding ResetBargeInTimingCommand}"
+                              ResetVisible="{Binding IsBargeInTimingNotDefault}">
+            <controls:SettingsRow.Field>
+                <ComboBox SelectedIndex="{Binding BargeInTimingIndex}" MinWidth="220" VerticalAlignment="Center"
+                          IsEnabled="{Binding BargeInEnabled}">
+                    <ComboBoxItem Content="{loc:Loc RealtimeBargeInTimingImmediate}" />
+                    <ComboBoxItem Content="{loc:Loc RealtimeBargeInTimingAfterRecognition}" />
+                </ComboBox>
+            </controls:SettingsRow.Field>
+        </controls:SettingsRow>
         <controls:SettingsRow Header="{loc:Loc RealtimeBargeInFast}"
                               Description="{loc:Loc RealtimeBargeInFastDesc}"
                               ResetCommand="{Binding ResetBargeInFastCommand}"
                               ResetVisible="{Binding IsBargeInFastNotDefault}">
             <controls:SettingsRow.Field>
                 <ToggleSwitch IsChecked="{Binding BargeInFastMode}" VerticalAlignment="Center"
-                              IsEnabled="{Binding BargeInEnabled}" />
+                              IsEnabled="{Binding IsBargeInFastEnabled}" />
             </controls:SettingsRow.Field>
         </controls:SettingsRow>
         <controls:SettingsRow Header="{loc:Loc RealtimeBargeInWakeWord}"

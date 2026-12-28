@@ -69,6 +69,7 @@ internal sealed partial class RealtimeVoiceSession
             ERealtimeVoiceState.Speaking or ERealtimeVoiceState.Interrupted)
         {
             ObserveSpeechWhileTurnBusy();
+            if (TryStartDeferredBargeIn()) return;
             OnBargeInSpeechStarted();
             return;
         }
@@ -230,6 +231,7 @@ internal sealed partial class RealtimeVoiceSession
 
         if (gen != Volatile.Read(ref _generation)) return;
         Log.Debug($"realtime asr_text chars={text?.Length ?? 0} text={text}");
+        if (TryHandleDeferredFinalText(ref text)) return;
         if (stripWakeWord && !string.IsNullOrWhiteSpace(text))
         {
             // 唤醒词打断起头的新话轮：提交前去掉角色名，避免"小晴，帮我查…"整句连名一起发给模型
@@ -375,6 +377,20 @@ internal sealed partial class RealtimeVoiceSession
         long asrFallbackMs)
     {
         if (gen != Volatile.Read(ref _generation)) return;
+        bool deferred;
+        lock (_turnGate) deferred = _deferredTurn;
+        if (deferred)
+        {
+            // 延迟打断：整句识别有效才真正停掉暂停的朗读、取消仍在跑的 Agent 轮并等它收尾
+            int newGen = await InterruptForCleanupAsync().ConfigureAwait(false);
+            if (Volatile.Read(ref _generation) != newGen || _sessionCts.IsCancellationRequested) return;
+            lock (_turnGate)
+            {
+                ResetSpeakPauseLocked();
+                ClearDeferredStateLocked();
+            }
+            Log.Debug($"realtime deferred_bargein_submit interrupt_gen={newGen}");
+        }
         // ADR 0117：提交也自增 generation——让上一轮在途的 ASR/TTS/读句回调过期，
         // 防止两轮回复串音。本轮用新 gen 跑读句，旧轮会因 gen 不等而退出。
         int speakGen = Interlocked.Increment(ref _generation);
@@ -430,7 +446,7 @@ internal sealed partial class RealtimeVoiceSession
     }
 
     // 清话轮与判停状态、撤掉未收尾的 live 识别与预览（持 _turnGate）
-    private void ResetTurnState()
+    private void ResetTurnState(bool resetReferenceText = true, bool releaseSpeakPause = true)
     {
         _inTurn = false;
         _commitPending = false;
@@ -445,7 +461,8 @@ internal sealed partial class RealtimeVoiceSession
         CancelSemanticLocked();
         _turnBuffer.Reset();
         ResetBargeInState();
-        ResetReferenceText();
+        if (releaseSpeakPause) ResetSpeakPauseLocked();
+        if (resetReferenceText) ResetReferenceText();
         RealtimeLiveAsrTurn? asrTurn = _asrTurn;
         _asrTurn = null;
         asrTurn?.Abort();

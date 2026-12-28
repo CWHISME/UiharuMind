@@ -6936,11 +6936,23 @@ Enable it?</value>
     <data name="RealtimeBargeInDesc" xml:space="preserve">
         <value>While thinking or playing, speaking interrupts it and starts the next turn. On speakers this needs echo cancellation to be active; if echo cancellation falls back (you will see a notice when a session starts), use headphones instead. Takes effect on next real-time session.</value>
     </data>
+    <data name="RealtimeBargeInTiming" xml:space="preserve">
+        <value>Interruption timing</value>
+    </data>
+    <data name="RealtimeBargeInTimingDesc" xml:space="preserve">
+        <value>Immediate: interrupt and cancel the current reply as soon as speech is confirmed. After recognition: speech onset only pauses playback while the agent keeps generating; the current reply is cancelled and the new message is sent only after the full utterance is recognized as valid. False triggers such as coughs, fillers or echo resume playback from where it paused. Applies only when voice interruption is on; takes effect on the next real-time session.</value>
+    </data>
+    <data name="RealtimeBargeInTimingImmediate" xml:space="preserve">
+        <value>Immediate (default)</value>
+    </data>
+    <data name="RealtimeBargeInTimingAfterRecognition" xml:space="preserve">
+        <value>After recognition</value>
+    </data>
     <data name="RealtimeBargeInFast" xml:space="preserve">
         <value>Instant interruption</value>
     </data>
     <data name="RealtimeBargeInFastDesc" xml:space="preserve">
-        <value>Skip transcript review and interrupt as soon as the confirm window passes: faster, but more likely to false-trigger outside quiet environments. Off by default.</value>
+        <value>Skip transcript review and interrupt as soon as the confirm window passes: faster, but more likely to false-trigger outside quiet environments. Off by default. Only available with Immediate timing.</value>
     </data>
     <data name="RealtimeBargeInWakeWord" xml:space="preserve">
         <value>Wake word for interruption</value>

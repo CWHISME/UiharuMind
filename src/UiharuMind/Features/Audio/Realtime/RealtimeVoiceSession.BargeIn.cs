@@ -36,7 +36,7 @@ internal sealed partial class RealtimeVoiceSession
     private sealed class SpokenLine(string text, long startTick, long endTick)
     {
         public string Text { get; } = text;
-        public long StartTick { get; } = startTick;
+        public long StartTick { get; set; } = startTick;
         public long EndTick { get; set; } = endTick;
     }
 
@@ -69,9 +69,11 @@ internal sealed partial class RealtimeVoiceSession
     // 唤醒词快速通道（喊角色名/配置词可直接打断）；不是打断的必要条件
     private bool WakeWordBargeInActive => _settings.BargeInWakeWordEnabled && _wakeWords.Length > 0;
 
-    // 忙态语音打断是否可用：耳机档，或全双工 + AEC 已经真的生效（只决定能不能收候选）
+    // 忙态语音打断是否可用：耳机档，或全双工 + AEC 已经真的生效（只决定能不能收候选）。
+    // 延迟打断（AfterRecognition）走单独的暂停/恢复路径，不复用候选缓冲与提前确认
     private bool VoiceBargeInAvailable =>
-        _settings.BargeInMode == ERealtimeBargeInMode.VoiceWithHeadphones || _aecActive;
+        _settings.BargeInTiming == ERealtimeBargeInTiming.Immediate &&
+        (_settings.BargeInMode == ERealtimeBargeInMode.VoiceWithHeadphones || _aecActive);
 
     // 自动确认/复核打断是否开启：只有用户显式开了语音打断（耳机档）才算；AEC 自己不触发自动打断。
     // AEC 生效时还要累计播满 AecWarmupMs（收敛期）才放开；Thinking 期没有播报回声，不设此限
@@ -319,6 +321,7 @@ internal sealed partial class RealtimeVoiceSession
         CancelBargeReviewLocked();
         SetOutputMuted(false);
         _bargeBuffer.Reset();
+        ClearDeferredStateLocked();
     }
 
     // 后台任务：对候选段做一次短识别复核，按填充词/过短/回声重叠决定放行或丢弃
@@ -585,5 +588,19 @@ internal sealed partial class RealtimeVoiceSession
     private void ResetReferenceText()
     {
         lock (_refGate) _spokenLines.Clear();
+    }
+
+    // 延迟打断误触恢复：播放时间轴整体后移暂停时长，参考句的起止窗口跟着平移
+    private void ShiftSpokenLines(long deltaMs)
+    {
+        if (deltaMs <= 0) return;
+        lock (_refGate)
+        {
+            foreach (SpokenLine line in _spokenLines)
+            {
+                line.StartTick += deltaMs;
+                line.EndTick += deltaMs;
+            }
+        }
     }
 }

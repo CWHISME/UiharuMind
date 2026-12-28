@@ -22,6 +22,7 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
 
     [ObservableProperty] private int _commitSilencePresetIndex;
     [ObservableProperty] private bool _bargeInEnabled;
+    [ObservableProperty] private int _bargeInTimingIndex;
     [ObservableProperty] private bool _bargeInFastMode;
     [ObservableProperty] private string _extraWakeWordsText = "";
 
@@ -42,6 +43,7 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
         {
             CommitSilencePresetIndex = (int)settings.CommitSilencePreset;
             BargeInEnabled = settings.BargeInMode == ERealtimeBargeInMode.VoiceWithHeadphones;
+            BargeInTimingIndex = (int)settings.BargeInTiming;
             BargeInFastMode = settings.BargeInFastMode;
             ExtraWakeWordsText = string.Join("，", settings.BargeInWakeWords);
         }
@@ -52,6 +54,13 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
 
     /// <summary>是否开启了语音打断（单项恢复默认按钮显隐用）</summary>
     public bool IsBargeInNotDefault => BargeInEnabled;
+
+    /// <summary>是否不是默认的打断时机（立即打断；单项恢复默认按钮显隐用）</summary>
+    public bool IsBargeInTimingNotDefault => BargeInTimingIndex != (int)ERealtimeBargeInTiming.Immediate;
+
+    /// <summary>极速打断是否可用：仅立即打断时机下有效（延迟打断本来就不提前取消）</summary>
+    public bool IsBargeInFastEnabled =>
+        BargeInEnabled && BargeInTimingIndex == (int)ERealtimeBargeInTiming.Immediate;
 
     /// <summary>是否开启了极速打断（单项恢复默认按钮显隐用）</summary>
     public bool IsBargeInFastNotDefault => BargeInFastMode;
@@ -66,6 +75,14 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
     {
         _writeBack.Save();
         OnPropertyChanged(nameof(IsBargeInNotDefault));
+        OnPropertyChanged(nameof(IsBargeInFastEnabled));
+    }
+
+    partial void OnBargeInTimingIndexChanged(int value)
+    {
+        _writeBack.Save();
+        OnPropertyChanged(nameof(IsBargeInTimingNotDefault));
+        OnPropertyChanged(nameof(IsBargeInFastEnabled));
     }
 
     partial void OnExtraWakeWordsTextChanged(string value)
@@ -124,6 +141,10 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
     [RelayCommand]
     private void ResetBargeInFast() => BargeInFastMode = false;
 
+    /// <summary>恢复默认打断时机（立即打断）</summary>
+    [RelayCommand]
+    private void ResetBargeInTiming() => BargeInTimingIndex = (int)ERealtimeBargeInTiming.Immediate;
+
     private void Apply()
     {
         _settings.CommitSilencePreset =
@@ -131,6 +152,8 @@ public partial class RealtimeVoiceSettingsViewData : ObservableObject, IDisposab
         _settings.BargeInMode = BargeInEnabled
             ? ERealtimeBargeInMode.VoiceWithHeadphones
             : ERealtimeBargeInMode.ButtonOnly;
+        _settings.BargeInTiming =
+            (ERealtimeBargeInTiming)Math.Clamp(BargeInTimingIndex, 0, (int)ERealtimeBargeInTiming.AfterRecognition);
         _settings.BargeInFastMode = BargeInFastMode;
         _settings.BargeInWakeWords = ParseWakeWords(ExtraWakeWordsText);
         _settings.Save();

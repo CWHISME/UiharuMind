@@ -2095,4 +2095,152 @@ public class RealtimeVoiceSessionTests
         Assert.Equal(1, h.FullDuplex.Duplex.DisposeCount);
         Assert.False(output.IsOpen);
     }
+
+    // ---- 延迟打断（起音只暂停朗读，识别完成后再打断并提交）----
+
+    private static async Task<Harness> EnterSpeakingDeferredAsync(string replyText, Action<Harness>? configure = null)
+    {
+        return await EnterSpeakingAsync(replyText, h =>
+        {
+            h.Settings.BargeInTiming = ERealtimeBargeInTiming.AfterRecognition;
+            h.Settings.CommitSilencePreset = ECommitSilencePreset.Fast; // 边界后 200 ms 即提交，缩短用例耗时
+            configure?.Invoke(h);
+        });
+    }
+
+    /// <summary>延迟打断：起音只暂停朗读，不取消旧轮；整句识别有效后才取消旧轮并提交新消息</summary>
+    [Fact]
+    public async Task DeferredBargeIn_SpeechPausesPlayback_ThenSubmitInterruptsAndSends()
+    {
+        Harness h = await EnterSpeakingDeferredAsync("今天天气真不错");
+        h.FallbackProvider.TranscribedText = "等一下停下";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await h.PushSilenceFramesAsync(4);
+
+        await WaitUntilAsync(() => h.Output.Paused && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"延迟打断未暂停朗读或未回 Listening，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+        Assert.Equal(1, h.Output.PauseCount);
+        Assert.Equal(0, h.Binding.InterruptCount); // 识别完成前不取消旧轮
+        Assert.Single(h.Binding.SubmittedTexts);
+
+        h.Vad.LastSession.EmitSpeech(false);
+        await PushUntilSubmittedAsync(h, 2);
+        await WaitUntilAsync(() => h.Binding.InterruptCount == 1,
+            $"提交前未取消旧轮，打断次数 {h.Binding.InterruptCount}");
+
+        Assert.Equal("等一下停下", h.Binding.SubmittedTexts[1]);
+        Assert.True(h.Output.ClearCount >= 1);
+        Assert.False(h.Output.Paused); // Clear 解除暂停
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>延迟打断误触（回声/附和/空识别）：不取消旧轮，恢复播放并回到原状态</summary>
+    [Theory]
+    [InlineData("今天天气真不错")] // 与在播文本重叠：回声
+    [InlineData("嗯嗯")] // 附和/过短
+    [InlineData("")] // 空识别
+    public async Task DeferredBargeIn_Rejected_ResumesPlaybackWithoutInterrupt(string heard)
+    {
+        Harness h = await EnterSpeakingDeferredAsync("今天天气真不错");
+        h.FallbackProvider.TranscribedText = heard;
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await h.PushSilenceFramesAsync(4);
+        await WaitUntilAsync(() => h.Output.Paused && h.SessionState() == ERealtimeVoiceState.Listening,
+            $"延迟打断未暂停朗读或未回 Listening，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+
+        h.Vad.LastSession.EmitSpeech(false);
+        await PushUntilAsync(h, () => h.Output.ResumeCount >= 1, "误触未恢复播放");
+        await WaitUntilAsync(() => h.SessionState() == ERealtimeVoiceState.Speaking,
+            $"误触后未回到 Speaking，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Single(h.Binding.SubmittedTexts);
+        Assert.False(h.Output.Paused);
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>暂停期间不再开始下一句合成/入队；恢复后才继续念</summary>
+    [Fact]
+    public async Task DeferredBargeIn_Paused_DoesNotEnqueueNextSentence_UntilResumed()
+    {
+        Harness h = await EnterSpeakingDeferredAsync("今天天气真不错",
+            x => x.Binding.ReplyChunks = ["今天天气真不错", "第二句话也来了"]);
+        Assert.Equal(1, h.Output.EnqueueCount);
+        Assert.Equal(1, h.Synth.CallCount);
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await h.PushSilenceFramesAsync(4);
+        await WaitUntilAsync(() => h.Output.Paused, "延迟打断未暂停朗读");
+
+        h.Binding.ReleaseChunks(); // 第二句已可取，但暂停闸门应挡住合成
+        await Task.Delay(80);
+        Assert.Equal(1, h.Synth.CallCount);
+        Assert.Equal(1, h.Output.EnqueueCount);
+
+        h.FallbackProvider.TranscribedText = "今天天气真不错"; // 回声 → 误触恢复
+        h.Vad.LastSession.EmitSpeech(false);
+        await PushUntilAsync(h, () => h.Output.ResumeCount >= 1, "误触未恢复播放");
+        await WaitUntilAsync(() => h.Synth.CallCount >= 2 && h.Output.EnqueueCount >= 2,
+            "恢复后未继续合成下一句");
+        Assert.Equal(0, h.Binding.InterruptCount);
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>仅喊唤醒词：等同立即打断，取消旧轮并回 Idle，不提交消息</summary>
+    [Fact]
+    public async Task DeferredBargeIn_WakeWordOnly_InterruptsWithoutSubmitting()
+    {
+        Harness h = await EnterSpeakingDeferredAsync("今天天气真不错", x => x.Binding.VoiceWakeWord = "白露");
+        h.FallbackProvider.TranscribedText = "白露";
+
+        h.Vad.LastSession!.EmitSpeech(true);
+        await h.PushSilenceFramesAsync(4);
+        await WaitUntilAsync(() => h.Output.Paused && h.SessionState() == ERealtimeVoiceState.Listening,
+            "延迟打断未暂停朗读或未回 Listening");
+
+        h.Vad.LastSession.EmitSpeech(false);
+        await PushUntilAsync(h, () => h.Binding.InterruptCount >= 1, "仅唤醒词未打断旧轮");
+        await WaitUntilAsync(() => h.SessionState() == ERealtimeVoiceState.Idle,
+            $"仅唤醒词打断后未回 Idle，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+        Assert.Single(h.Binding.SubmittedTexts);
+        await h.Session.StopAsync();
+    }
+
+    /// <summary>思考期起音也暂停（防止首句入队就念），误触后恢复 Thinking</summary>
+    [Fact]
+    public async Task DeferredBargeIn_Thinking_RejectRestoresThinking()
+    {
+        Harness h = new(true, false);
+        h.Settings.BargeInMode = ERealtimeBargeInMode.VoiceWithHeadphones;
+        h.Settings.BargeInTiming = ERealtimeBargeInTiming.AfterRecognition;
+        h.Settings.CommitSilencePreset = ECommitSilencePreset.Fast;
+        h.FallbackProvider.TranscribedText = "测试识别";
+        h.Binding.ReplyChunks = ["今天天气真不错"];
+        h.Binding.HoldReply = true; // 钉在 Thinking
+        await h.Session.StartAsync(CancellationToken.None);
+        await h.PushSilenceFramesAsync(6);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Listening).WaitAsync(Timeout);
+        await PushUntilSubmittedAsync(h, 1);
+        await h.WaitForStateAsync(ERealtimeVoiceState.Thinking).WaitAsync(Timeout);
+
+        h.FallbackProvider.TranscribedText = ""; // 空识别 → 误触
+        h.Vad.LastSession!.EmitSpeech(true);
+        await h.PushSilenceFramesAsync(4);
+        await WaitUntilAsync(() => h.Output.Paused && h.SessionState() == ERealtimeVoiceState.Listening,
+            "思考期延迟打断未暂停或未回 Listening");
+
+        h.Vad.LastSession.EmitSpeech(false);
+        await PushUntilAsync(h, () => h.Output.ResumeCount >= 1, "思考期误触未恢复");
+        await WaitUntilAsync(() => h.SessionState() == ERealtimeVoiceState.Thinking,
+            $"思考期误触后未回到 Thinking，状态序列 [{string.Join(",", h.StateSnapshot())}]");
+        Assert.Equal(0, h.Binding.InterruptCount);
+        Assert.Single(h.Binding.SubmittedTexts);
+        h.Binding.ReleaseReply();
+        h.Binding.ReleaseChunks();
+        await h.Session.StopAsync();
+    }
 }

@@ -24,7 +24,13 @@ public interface IAudioOutput : IAsyncDisposable
     /// <summary>临时静音/恢复输出（不改队列）：抢话回声探针用</summary>
     void SetMuted(bool muted);
 
-    /// <summary>立刻静音并丢弃未播内容；设备保持打开</summary>
+    /// <summary>暂停播放并保留队列与播放位置；已暂停时重复调用无副作用</summary>
+    void Pause();
+
+    /// <summary>从暂停位置继续播放；未暂停时无副作用</summary>
+    void Resume();
+
+    /// <summary>立刻静音并丢弃未播内容；设备保持打开，暂停状态一并解除</summary>
     void Clear();
 }
 

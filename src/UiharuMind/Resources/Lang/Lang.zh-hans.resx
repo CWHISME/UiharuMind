@@ -6931,11 +6931,23 @@
     <data name="RealtimeBargeInDesc" xml:space="preserve">
         <value>思考或播报期间直接说话即可打断并开始下一句。外放需要回声消除生效；回声消除回退时（开始会话时会提示）建议戴耳机。下次进入实时语音生效。</value>
     </data>
+    <data name="RealtimeBargeInTiming" xml:space="preserve">
+        <value>打断时机</value>
+    </data>
+    <data name="RealtimeBargeInTimingDesc" xml:space="preserve">
+        <value>立即打断：确认抢话就停止朗读并取消当前回复。识别完成后打断：起音只暂停朗读，代理继续生成，整句识别确认有效后才取消当前回复并发送；咳嗽、附和或回声等误触会从暂停处继续朗读。仅开启语音打断时生效，下次进入实时语音生效。</value>
+    </data>
+    <data name="RealtimeBargeInTimingImmediate" xml:space="preserve">
+        <value>立即打断（默认）</value>
+    </data>
+    <data name="RealtimeBargeInTimingAfterRecognition" xml:space="preserve">
+        <value>识别完成后打断</value>
+    </data>
     <data name="RealtimeBargeInFast" xml:space="preserve">
         <value>极速打断</value>
     </data>
     <data name="RealtimeBargeInFastDesc" xml:space="preserve">
-        <value>跳过识别复核，确认窗一到就打断，响应更快，但安静环境以外更容易误打断。默认关闭。</value>
+        <value>跳过识别复核，确认窗一到就打断，响应更快，但安静环境以外更容易误打断。默认关闭。仅“立即打断”时机下可用。</value>
     </data>
     <data name="RealtimeBargeInWakeWord" xml:space="preserve">
         <value>打断唤醒词</value>

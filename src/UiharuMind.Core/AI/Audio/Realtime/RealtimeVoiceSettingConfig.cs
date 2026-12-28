@@ -89,6 +89,9 @@ public class RealtimeVoiceSettingConfig : TConfigBase<RealtimeVoiceSettingConfig
     /// <summary>打断方式：仅按钮 / 戴耳机语音（M3；M1 恒为 ButtonOnly）</summary>
     public ERealtimeBargeInMode BargeInMode { get; set; } = ERealtimeBargeInMode.ButtonOnly;
 
+    /// <summary>打断时机：立即取消代理轮（默认），或起音只暂停朗读、整句识别有效后才取消并提交</summary>
+    public ERealtimeBargeInTiming BargeInTiming { get; set; } = ERealtimeBargeInTiming.Immediate;
+
     /// <summary>M3 语音打断的候选确认窗（毫秒）：给复核多一点音频，ASR 才不至于靠 0.3 s 的片段瞎猜</summary>
     public int BargeInConfirmMs { get; set; } = 500;
 
@@ -243,4 +246,14 @@ public enum ERealtimeBargeInMode
 
     /// <summary>戴耳机时允许语音打断（需先确认无回声）</summary>
     VoiceWithHeadphones
+}
+
+/// <summary>语音打断时机</summary>
+public enum ERealtimeBargeInTiming
+{
+    /// <summary>确认抢话即打断并取消代理轮（默认）</summary>
+    Immediate,
+
+    /// <summary>起音只暂停朗读，整句识别确认有效后才取消旧轮并提交；误触恢复播放</summary>
+    AfterRecognition
 }
