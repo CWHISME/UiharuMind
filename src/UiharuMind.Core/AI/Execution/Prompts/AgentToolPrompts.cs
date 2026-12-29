@@ -69,7 +69,7 @@ public static class AgentToolPrompts
         if (worktreesToken != null)
         {
             sb.AppendLine($"- worktree 根 {worktreesToken}：已创建的隔离工作副本都落在这里面。" +
-                          $"worktree 内文件的路径写 {worktreesToken}/名字 这种简写即可，文件工具与命令行都解析它；" +
+                          $"worktree 内文件的路径写 {worktreesToken}/名字 这种简写即可，文件工具与命令行都解析它；同时也可以使用 worktree.use 直接将当前工作区切换到 worktree，避免长路径写错的问题。" +
                           "用 worktree.list / worktree.status 查看当前登记的 worktree。");
         }
 
@@ -93,15 +93,10 @@ public static class AgentToolPrompts
 
         if (fileAccessMounted)
         {
-            sb.AppendLine(
-                "- 文件系统层面的操作——移动、改名、删除、新建目录——用 `Shell` 做。");
+             sb.AppendLine("- 文件系统层面的操作——移动、改名、删除、新建目录用 `Shell` 做。");
             // 刻意不举 cat/sed/awk 这些具体命令:框架按平台解析 shell(bash/sh/PowerShell/cmd 四种),
             sb.AppendLine(
-                "- 如无特殊需求，不要使用 Shell 的搜索，文件内容的搜索、读写走内置文件工具：UiharuMind 为你提供方便的 `Glob`、`Grep` 搜索、`Read` 读取，`Edit` 修改（每次改动可见、可审计）工具。");
-            sb.AppendLine("搜索工具：命中数量过多时，会自动生成搜索地图，方便你逐步缩小范围；");
-            sb.AppendLine("读取工具：自动处理字符编码问题，并提供了大纲模式方便查看文件结构；");
-            sb.AppendLine("编辑工具：提供了三种匹配模式方便替换，当你感觉可能会抄错的时候，请优先使用工具提供的两种正则匹配模式而非精确文本替换。");
-        }
+                "- 但文件内容的搜索、读写依然走内置文件工具：`Glob`、`Grep` 进行文件或文件内容搜索，`Read` 读取，`Edit` 修改（每次改动可见、可审计）。"); }
 
         return sb.ToString();
     }
